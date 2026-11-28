@@ -387,6 +387,7 @@ final class KeyLink: NSObject, ObservableObject {
             return
         }
         add("Starting Bluetooth")
+        secondManager = false
         armTimeout(m == .probe ? 60 : 30, "Your KEY didn't answer. Check it's on its home screen in VAULT mode with Bluetooth on. If its Bluetooth is set to App and keyboard, press a button on it first.")
         if let c = central, c.state == .poweredOn { go(c) } else { central = CBCentralManager(delegate: self, queue: .main) }
     }
@@ -1020,7 +1021,29 @@ extension KeyLink {
 // MARK: - CBCentralManagerDelegate
 
 extension KeyLink: CBCentralManagerDelegate {
+    private var secondManager = false
+    private static func stateName(_ s: CBManagerState) -> String {
+        switch s {
+        case .poweredOn: return "on"
+        case .poweredOff: return "off"
+        case .unauthorized: return "not allowed"
+        case .unsupported: return "unsupported"
+        case .resetting: return "resetting"
+        default: return "unknown"
+        }
+    }
+    private static var allowedName: String {
+        switch CBCentralManager.authorization {
+        case .allowedAlways: return "allowed"
+        case .denied: return "denied"
+        case .restricted: return "restricted"
+        default: return "not asked yet"
+        }
+    }
+
     func centralManagerDidUpdateState(_ c: CBCentralManager) {
+        // 29 Nov: every state iOS reports goes in the log, with the permission.
+        if busy, c === central, mode != .pairApp { add("Bluetooth state from iOS: \(KeyLink.stateName(c.state)) (permission \(KeyLink.allowedName))") }
         switch c.state {
         case .poweredOn: if busy, c === central { go(c) }
         case .unauthorized: finish(.failed("Bluetooth permission is off for Favilla. Turn it on in Settings > Favilla."), "Bluetooth permission off")
@@ -1035,6 +1058,13 @@ extension KeyLink: CBCentralManagerDelegate {
             DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
                 guard let self, self.busy, self.linkGen == gen, c === self.central else { return }
                 if c.state == .poweredOn { return }          // its own update has started the request
+                if !self.secondManager {
+                    // Once: a manager made afresh, in case this one was handed a stale state.
+                    self.secondManager = true
+                    self.add("Still \(KeyLink.stateName(c.state)): asking iOS again with a new Bluetooth manager")
+                    self.central = CBCentralManager(delegate: self, queue: .main)
+                    return
+                }
                 self.finish(.failed(c.state == .poweredOff
                     ? "This iPhone says Bluetooth is off. If it is on, tap TRY AGAIN; if that fails too, turn Bluetooth off and on in Settings > Bluetooth."
                     : "Bluetooth isn't ready on this iPhone yet. Tap TRY AGAIN."), "Bluetooth still not on (state \(c.state.rawValue))")

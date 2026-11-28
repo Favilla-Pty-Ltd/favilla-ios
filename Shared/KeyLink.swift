@@ -1024,7 +1024,21 @@ extension KeyLink: CBCentralManagerDelegate {
         switch c.state {
         case .poweredOn: if busy, c === central { go(c) }
         case .unauthorized: finish(.failed("Bluetooth permission is off for Favilla. Turn it on in Settings > Favilla."), "Bluetooth permission off")
-        case .poweredOff: finish(.failed("Bluetooth is off on this iPhone. Turn it on in Control Centre."), "Bluetooth off")
+        case .poweredOff:
+            // Bench 29 Nov: a manager made a moment ago said "off" 21 ms in,
+            // with Bluetooth on. iOS can report off first and on straight
+            // after. So "off" is believed only if it still says so in 2.5 s,
+            // and only from the manager this request is using.
+            guard busy, c === central else { return }
+            add("Bluetooth reports off; checking again in a moment")
+            let gen = linkGen
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
+                guard let self, self.busy, self.linkGen == gen, c === self.central else { return }
+                if c.state == .poweredOn { return }          // its own update has started the request
+                self.finish(.failed(c.state == .poweredOff
+                    ? "This iPhone says Bluetooth is off. If it is on, tap TRY AGAIN; if that fails too, turn Bluetooth off and on in Settings > Bluetooth."
+                    : "Bluetooth isn't ready on this iPhone yet. Tap TRY AGAIN."), "Bluetooth still not on (state \(c.state.rawValue))")
+            }
         case .unsupported: finish(.failed("This device has no Bluetooth LE."), "No Bluetooth LE")
         default: break
         }

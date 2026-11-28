@@ -227,7 +227,12 @@ final class KeySession: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
                 }
             }
         case .unauthorized: failOpen("Bluetooth isn't allowed for Favilla. iPhone Settings > Favilla > Bluetooth.")
-        case .poweredOff: failOpen("Bluetooth is off on this iPhone.")
+        case .poweredOff:
+            // As KeyLink (29 Nov): "off" can come first and "on" straight after.
+            q.asyncAfter(deadline: .now() + 2.5) { [weak self] in
+                guard let self, !self.closed, c === self.central, c.state != .poweredOn, self.peripheral?.state != .connected else { return }
+                self.failOpen("This iPhone says Bluetooth is off. If it is on, try again; if that fails too, turn Bluetooth off and on in Settings > Bluetooth.")
+            }
         case .unsupported: failOpen("Bluetooth unsupported.")
         default: break
         }

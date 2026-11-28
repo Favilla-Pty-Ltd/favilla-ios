@@ -133,7 +133,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         }
         if let p = credentialRequest as? ASPasskeyCredentialRequest, let id = p.credentialIdentity as? ASPasskeyCredentialIdentity {
             signInWithPasskey(rp: id.relyingPartyIdentifier, user: id.userName, clientDataHash: p.clientDataHash,
-                              uv: p.userVerificationPreference, allow: [id.credentialID])
+                              uv: p.userVerificationPreference, allow: [id.credentialID], handle: id.userHandle)
         } else if let id = credentialRequest.credentialIdentity as? ASPasswordCredentialIdentity {
             let (site, isApp) = Self.pick([id.serviceIdentifier])
             link.given = Self.describe([id.serviceIdentifier])
@@ -379,7 +379,8 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     // MARK: - Passkeys
 
     private func signInWithPasskey(rp: String, user wanted: String, clientDataHash cdh: Data,
-                                   uv: ASAuthorizationPublicKeyCredentialUserVerificationPreference, allow: [Data]) {
+                                   uv: ASAuthorizationPublicKeyCredentialUserVerificationPreference, allow: [Data],
+                                   handle known: Data = Data()) {
         purpose = .passkeySignIn(rp: rp)
         user = wanted
         link.site = rp
@@ -391,7 +392,16 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
             do {
                 let a = try Ctap.parseAssertion(body)
                 guard self.passes(authData: a.authenticatorData, rp: rp, uvRequired: uv == .required, creating: false, title: title) else { return }
-                let cred = ASPasskeyAssertionCredential(userHandle: a.userHandle, relyingParty: rp, signature: a.signature,
+                // With an allow list the KEY names no user (CTAP2), but a site that
+                // was given no username finds the account by the user handle alone,
+                // so give it the one iOS or the account list holds (29 Nov).
+                var handle = a.userHandle
+                if handle.isEmpty { handle = known }
+                if handle.isEmpty {
+                    handle = AccountList.entries.first { $0.passkey && $0.site == rp && $0.credentialID == a.credentialID }?.userHandle ?? Data()
+                }
+                self.link.note(a.userHandle.isEmpty ? (handle.isEmpty ? "No user handle from the KEY or the list" : "User handle from the iPhone's list (\(handle.count) bytes)") : "User handle from the KEY (\(handle.count) bytes)")
+                let cred = ASPasskeyAssertionCredential(userHandle: handle, relyingParty: rp, signature: a.signature,
                                                         clientDataHash: cdh, authenticatorData: a.authenticatorData,
                                                         credentialID: a.credentialID)
                 self.link.note("Handed to iOS")

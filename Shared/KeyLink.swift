@@ -443,6 +443,7 @@ final class KeyLink: NSObject, ObservableObject {
 
     private var rejected: Set<UUID> = []      // KEYs let go in this request: not this iPhone's
     private var toldOther = false
+    private var secondManager = false    // one new Bluetooth manager per request, if the first says off
     private var pendingMine: CBPeripheral?    // the paired KEY's connect, still waiting while another is tried
 
     private func verdict(_ id: UUID) -> KeyTrust.Verdict {
@@ -1021,17 +1022,6 @@ extension KeyLink {
 // MARK: - CBCentralManagerDelegate
 
 extension KeyLink: CBCentralManagerDelegate {
-    private var secondManager = false
-    private static func stateName(_ s: CBManagerState) -> String {
-        switch s {
-        case .poweredOn: return "on"
-        case .poweredOff: return "off"
-        case .unauthorized: return "not allowed"
-        case .unsupported: return "unsupported"
-        case .resetting: return "resetting"
-        default: return "unknown"
-        }
-    }
     private static var allowedName: String {
         switch CBCentralManager.authorization {
         case .allowedAlways: return "allowed"

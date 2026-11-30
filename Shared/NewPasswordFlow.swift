@@ -115,6 +115,8 @@ final class ChangeJob: ObservableObject {
         let change = !isNew
         let user = self.user
         phase = .making
+        NewPassword.holdKey(240)
+        defer { NewPassword.releaseKey() }
         do {
             // 1. The password, from the KEY's generator. (The sheet may have sat
             // on the choice for a while: a link that went is opened again.)

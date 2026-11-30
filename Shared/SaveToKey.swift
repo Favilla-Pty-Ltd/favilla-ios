@@ -55,7 +55,8 @@ final class SaveJob: ObservableObject {
     }
 
     func run() async {
-        defer { pass = ""; session?.close(); session = nil }
+        NewPassword.holdKey(240)
+        defer { pass = ""; session?.close(); session = nil; NewPassword.releaseKey() }
         do {
             guard let c = Credentials.load() else { phase = .failed("Pair the app with the KEY first: open Favilla and follow Your KEY."); return }
             let s = KeySession(c)

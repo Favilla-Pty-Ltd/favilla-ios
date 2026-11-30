@@ -69,6 +69,10 @@ final class AccountsModel: ObservableObject {
     /// QR, the KEY's own scoring, and names that finish loading.
     func peek() {
         guard Demo.mode == nil, busy.isEmpty, !peeking else { return }
+        // Only with the app open and in front (30 Nov): from the background it
+        // read the list while an AutoFill sheet was saving, which put "Sharing
+        // list" on the KEY over its question. And never while a sheet is saving.
+        guard UIApplication.shared.applicationState == .active, !NewPassword.keyHeld else { return }
         guard session != nil || Date() < settleUntil else { return }
         peeking = true
         Task {
@@ -205,6 +209,9 @@ final class AccountsModel: ObservableObject {
     private var checkStop = false
     /// The owner's Stop: the check ends after the bucket it is on.
     func stopCheck() { if checkFraction != nil { checkStop = true } }
+
+    /// The app went to the background: close the link unless a job is running.
+    func leave() { if busy.isEmpty, !peeking { close() } }
 
     func checkBreaches() {
         guard busy.isEmpty else { return }
@@ -934,6 +941,8 @@ struct AccountsView: View {
             .onChange(of: phase) { _, p in
                 // One LIST_STATE (11gm): a changed list is read, a locked KEY empties it.
                 if home, p == .active, m.busy.isEmpty { m.load() }
+                // Out of sight: let the KEY go, so the AutoFill sheets have it to themselves.
+                if p == .background { m.leave() }
             }
     }
 

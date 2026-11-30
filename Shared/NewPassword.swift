@@ -179,6 +179,13 @@ enum NewPassword {
         return (site, user)
     }
 
+    /// An AutoFill sheet is saving to the KEY (the KEY is asking for ENTER):
+    /// the app keeps its own list reads away until it is done (30 Nov). A
+    /// list read puts "Sharing list" on the KEY's screen over the question.
+    static func holdKey(_ seconds: Double) { store.set(Date().timeIntervalSince1970 + seconds, forKey: "keyHeldUntil") }
+    static func releaseKey() { store.removeObject(forKey: "keyHeldUntil") }
+    static var keyHeld: Bool { store.double(forKey: "keyHeldUntil") > Date().timeIntervalSince1970 }
+
     private static let savedKey = "savedMemo"
 
     /// A password the KEY has just saved for this site (30 Nov): iOS asks to

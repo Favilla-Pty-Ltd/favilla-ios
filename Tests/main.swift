@@ -456,7 +456,14 @@ do {
     check(Bunker.decodeInfo(Data(repeating: 0xDC, count: 32) + hex("00")) == nil, "bunker: 0xBA with no relays refused")
     var bad = Data(repeating: 0xDC, count: 32) + Data([1]); bad.append(9); bad.append(Data("evil host".utf8))
     check(Bunker.decodeInfo(bad) == nil, "bunker: 0xBA host with a space refused")
-    check(Bunker.decodeInfo(info + hex("00")) == nil, "bunker: 0xBA trailing byte refused")
+    // 11hf (issue #103): [key count][pubkey 32 x n] after the relays.
+    check(Bunker.decodeInfo(info + hex("00")) == Bunker.Info(pubkey: String(repeating: "dc", count: 32), relays: ["wss://relay.favillakey.io", "wss://nos.lol"], keys: []), "bunker: 0xBA with no bunker keys")
+    let twoKeys = info + hex("02") + Data(repeating: 0xA1, count: 32) + Data(repeating: 0xB2, count: 32)
+    check(Bunker.decodeInfo(twoKeys)?.keys == [String(repeating: "a1", count: 32), String(repeating: "b2", count: 32)], "bunker: 0xBA two bunker keys")
+    check(Bunker.decodeInfo(twoKeys)?.all.count == 3, "bunker: listens for the Nostr key and both bunker keys")
+    check(Bunker.decodeInfo(twoKeys + hex("00")) == nil, "bunker: 0xBA trailing byte after the keys refused")
+    check(Bunker.decodeInfo(info + hex("02") + Data(repeating: 0xA1, count: 32)) == nil, "bunker: 0xBA short key list refused")
+    check(Bunker.infoWithKeys == hex("01"), "bunker: BUNKER_INFO asks with bit 0")
 
     // serve(): two requests, the second needs an approval on the KEY; the poll brings its reply.
     final class FakeKey: ChannelCaller, @unchecked Sendable {

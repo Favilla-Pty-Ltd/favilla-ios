@@ -116,7 +116,7 @@ final class NotificationService: UNNotificationServiceExtension {
         let title = "Favilla bunker"
         quiet = true
         best = (title, "Signing request from a Nostr app. Open Favilla to answer it.")
-        guard Bunker.on, let info = Bunker.Info.load(), info.pubkey == pk else {
+        guard Bunker.on, let info = Bunker.Info.load(), info.all.contains(pk) else {
             deliver(title, "Signing for other apps is off on this iPhone."); return
         }
         if Bunker.appActive {

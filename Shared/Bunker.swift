@@ -64,6 +64,11 @@ enum Bunker {
     struct Info: Codable, Equatable {
         var pubkey: String        // hex
         var relays: [String]      // wss:// URLs
+        /// KEY 11hf (issue #103): the bunker keys, one per bunker link, hex.
+        /// Requests to any of them are the KEY's to answer. nil: an older KEY.
+        var keys: [String]? = nil
+        /// Every pubkey to listen for: the Nostr key, then the bunker keys.
+        var all: [String] { [pubkey] + (keys ?? []).filter { $0 != pubkey } }
 
         static let key = "bunkerInfo"
         static func load() -> Info? { store.data(forKey: key).flatMap { try? JSONDecoder().decode(Info.self, from: $0) } }
@@ -95,9 +100,18 @@ enum Bunker {
             relays.append("wss://" + h)
             off += n
         }
-        guard off == v.count, !relays.isEmpty else { return nil }
-        return Info(pubkey: pk, relays: relays)
+        guard !relays.isEmpty else { return nil }
+        if off == v.count { return Info(pubkey: pk, relays: relays) }
+        // 11hf: [key count 1] then [pubkey 32] per key, only when asked with bit 0.
+        let n = Int(v[off]); off += 1
+        guard off + n * 32 == v.count else { return nil }
+        var keys: [String] = []
+        for i in 0..<n { keys.append(v[(off + i * 32)..<(off + (i + 1) * 32)].map { String(format: "%02x", $0) }.joined()) }
+        return Info(pubkey: pk, relays: relays, keys: keys)
     }
+
+    /// BUNKER_INFO's request body: bit 0, this app listens for the bunker keys (11hf).
+    static let infoWithKeys = Data([0x01])
 
     // MARK: - Requests already handled (app and extension share this)
 

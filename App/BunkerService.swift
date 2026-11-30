@@ -58,7 +58,10 @@ final class BunkerService: ObservableObject {
             }
         }
         linkObserver = NotificationCenter.default.addObserver(forName: NostrLink.linked, object: nil, queue: .main) { _ in
-            Task { @MainActor in BunkerService.shared.cipherDay(fresh: false, why: "on connect") }
+            Task { @MainActor in
+                BunkerService.shared.refreshKeys(why: "on connect")
+                BunkerService.shared.cipherDay(fresh: false, why: "on connect")
+            }
         }
         NostrLink.shared.stayUp()
     }
@@ -104,13 +107,13 @@ final class BunkerService: ObservableObject {
             }
             // The relays: saved when the bunker was turned on, else asked now.
             var known = info
-            if known == nil, let a = try? await NostrLink.shared.call(Bunker.cInfo, Data()), a.rsp == Bunker.rInfo, let got = Bunker.decodeInfo(a.body) {
+            if known == nil, let got = try? await askInfo().get() {
                 got.save(); info = got; known = got
             }
             let i = known ?? Bunker.Info(pubkey: "", relays: ["wss://relay.favillakey.io"])
             var reqs: [(String, Data)] = []
             if on, !active, !i.pubkey.isEmpty {
-                reqs = ((try? await Bunker.pending(pubkey: i.pubkey, link: true)) ?? []).filter { r in !queue.contains { $0.0 == r.0 } }
+                reqs = await pendingAll(i, link: true).filter { r in !queue.contains { $0.0 == r.0 } }
             }
             guard !reqs.isEmpty || waiting > 0 else { return }
             if !reqs.isEmpty { Bunker.log("nudge: \(reqs.count) request\(reqs.count == 1 ? "" : "s") from the bridge") }
@@ -125,7 +128,8 @@ final class BunkerService: ObservableObject {
             var quietAt = Date().addingTimeInterval(6)
             while on, !active, o.sent > 0, o.error == nil, !o.waiting, !i.pubkey.isEmpty, Date() < min(stop, quietAt) {
                 try? await Task.sleep(nanoseconds: 400_000_000)
-                let next = ((try? await Bunker.pending(pubkey: i.pubkey, link: true)) ?? []).filter { r in !queue.contains { $0.0 == r.0 } }
+                // Only the keys just spoken to: the bridge allows 120 asks a minute.
+                let next = await pendingAll(i, link: true, only: BunkerService.targets(of: reqs)).filter { r in !queue.contains { $0.0 == r.0 } }
                 guard !next.isEmpty else { continue }
                 Bunker.log("follow-on: \(next.count) request\(next.count == 1 ? "" : "s") from the bridge")
                 reqs += next
@@ -177,10 +181,10 @@ final class BunkerService: ObservableObject {
         Task {
             defer { busy = false }
             do {
-                let a = try await NostrLink.shared.call(Bunker.cInfo, Data())
-                if a.rsp == AppChannel.rErr { status = Bunker.refusal(a.body.first ?? 0xFF); return }
-                guard a.rsp == Bunker.rInfo, let i = Bunker.decodeInfo(a.body) else {
-                    status = String(format: "The KEY answered type %02x. It needs the Bluetooth bunker drop (firmware issue #11).", a.rsp); return
+                let i: Bunker.Info
+                switch try await askInfo() {
+                case .success(let got): i = got
+                case .failure(let why): status = why.text; return
                 }
                 i.save(); info = i
                 Bunker.on = true; on = true
@@ -197,10 +201,71 @@ final class BunkerService: ObservableObject {
         }
     }
 
+    // MARK: - The KEY's bunker keys (KEY 11hf, issue #103)
+
+    struct InfoRefusal: Error { let text: String }
+
+    /// BUNKER_INFO with bit 0: the Nostr key, the relays and every bunker key.
+    /// A KEY that refuses the flag byte as a bad request is asked the old way.
+    private func askInfo() async throws -> Result<Bunker.Info, InfoRefusal> {
+        var a = try await NostrLink.shared.call(Bunker.cInfo, Bunker.infoWithKeys)
+        if a.rsp == AppChannel.rErr, a.body.first == 0x07 { a = try await NostrLink.shared.call(Bunker.cInfo, Data()) }
+        if a.rsp == AppChannel.rErr { return .failure(InfoRefusal(text: Bunker.refusal(a.body.first ?? 0xFF))) }
+        guard a.rsp == Bunker.rInfo, let i = Bunker.decodeInfo(a.body) else {
+            return .failure(InfoRefusal(text: String(format: "The KEY answered type %02x. It needs the Bluetooth bunker drop (firmware issue #11).", a.rsp)))
+        }
+        return .success(i)
+    }
+
+    /// The requests waiting at the bridge for any of the KEY's keys.
+    private func pendingAll(_ i: Bunker.Info, link: Bool = false, only: Set<String> = []) async -> [(String, Data)] {
+        var out: [(String, Data)] = []
+        let asked = i.all.filter { only.contains($0) }
+        for pk in asked.isEmpty ? i.all : asked {
+            for r in (try? await Bunker.pending(pubkey: pk, link: link)) ?? [] where !out.contains(where: { $0.0 == r.0 }) { out.append(r) }
+        }
+        return out
+    }
+
+    /// The keys these requests were sent to (their "p" tags).
+    static func targets(of reqs: [(String, Data)]) -> Set<String> {
+        var out = Set<String>()
+        for (_, d) in reqs {
+            guard let ev = try? JSONSerialization.jsonObject(with: d) as? [String: Any], let tags = ev["tags"] as? [[Any]] else { continue }
+            for t in tags where t.count >= 2 && t[0] as? String == "p" { if let pk = t[1] as? String { out.insert(pk) } }
+        }
+        return out
+    }
+
+    private var refreshing = false
+    /// Ask the KEY for its keys again: on each connect and after the client
+    /// made a bunker link (a new key) or revoked an app. When the list
+    /// changed, listen again with the new list and tell the push bridge. A
+    /// request for a key this iPhone does not list never reaches the KEY.
+    func refreshKeys(why: String) {
+        guard on, !refreshing, KeyRoute.current == .bluetooth, Credentials.isPaired else { return }
+        refreshing = true
+        Task {
+            defer { refreshing = false }
+            guard let got = try? await askInfo().get() else { return }
+            let old = info
+            guard got != old else { return }
+            got.save(); info = got
+            let n = got.keys?.count ?? 0
+            Bunker.log("bunker keys \(why): listening for \(n) app key\(n == 1 ? "" : "s") and the Nostr key")
+            // Keys that went (an app revoked on the KEY): the bridge forgets them.
+            let tok = PushTest.shared.token
+            if !tok.isEmpty { for gone in (old?.all ?? []) where !got.all.contains(gone) { await Bunker.unregister(token: tok, pubkey: gone) } }
+            if active { stop(); startIfReady() }
+            await registerPush()
+            reloadLog()
+        }
+    }
+
     func turnOff() {
         NostrLink.shared.setNudges(false)   // the KEY stops nudging; on again in the same connection sends it again (#102)
         let tok = PushTest.shared.token
-        if let i = info, !tok.isEmpty { Task { await Bunker.unregister(token: tok, pubkey: i.pubkey) } }
+        if let i = info, !tok.isEmpty { Task { for pk in i.all { await Bunker.unregister(token: tok, pubkey: pk) } } }
         Bunker.on = false; on = false
         Bunker.log("turned off")
         stop()
@@ -231,6 +296,12 @@ final class BunkerService: ObservableObject {
         let voip = CallRing.shared.voipToken
         do {
             try await Bunker.register(token: tok, env: BunkerService.env, info: Bunker.Info(pubkey: pk, relays: relays), voip: voip)
+            // 11hf: one registration per bunker key, on the KEY's bunker relays (no call ring: calls go to the Nostr key).
+            if on, let i = info {
+                for key in i.all where key != pk {
+                    try await Bunker.register(token: tok, env: BunkerService.env, info: Bunker.Info(pubkey: key, relays: i.relays))
+                }
+            }
             if on { status = "On. Other apps can reach your KEY through this iPhone, even with Favilla closed." }
             Bunker.log("push bridge: registered" + (voip.isEmpty ? " (no call ring token yet)" : ", calls ring"))
         } catch {
@@ -275,10 +346,11 @@ final class BunkerService: ObservableObject {
         Bunker.beat()
         beatTimer?.invalidate()
         beatTimer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { _ in Bunker.beat() }
-        for r in i.relays { if let u = URL(string: r) { listen(u, pubkey: i.pubkey) } }
+        for r in i.relays { if let u = URL(string: r) { listen(u, pubkeys: i.all) } }
         // Anything the extension missed, and replies the KEY finished after it stopped.
         Task {
-            if let missed = try? await Bunker.pending(pubkey: i.pubkey), !missed.isEmpty {
+            let missed = await pendingAll(i)
+            if !missed.isEmpty {
                 Bunker.log("app: \(missed.count) missed request\(missed.count == 1 ? "" : "s") from the bridge")
                 enqueue(missed)
             } else {
@@ -296,18 +368,18 @@ final class BunkerService: ObservableObject {
         listening = 0
     }
 
-    private func listen(_ url: URL, pubkey: String) {
+    private func listen(_ url: URL, pubkeys: [String]) {
         let ws = URLSession.shared.webSocketTask(with: url)
         sockets.append(ws)
         ws.resume()
-        let sub: [Any] = ["REQ", "fvbunker", ["kinds": [24133], "#p": [pubkey], "since": Int(Date().timeIntervalSince1970) - 10]]
+        let sub: [Any] = ["REQ", "fvbunker", ["kinds": [24133], "#p": pubkeys, "since": Int(Date().timeIntervalSince1970) - 10]]
         guard let d = try? JSONSerialization.data(withJSONObject: sub), let s = String(data: d, encoding: .utf8) else { return }
         ws.send(.string(s)) { _ in }
         listening += 1
-        receive(ws, url: url, pubkey: pubkey, gen: gen)
+        receive(ws, url: url, pubkeys: pubkeys, gen: gen)
     }
 
-    private func receive(_ ws: URLSessionWebSocketTask, url: URL, pubkey: String, gen g: Int) {
+    private func receive(_ ws: URLSessionWebSocketTask, url: URL, pubkeys: [String], gen g: Int) {
         ws.receive { [weak self] r in
             Task { @MainActor in
                 guard let self, self.sockets.contains(where: { $0 === ws }) else { return }
@@ -317,20 +389,20 @@ final class BunkerService: ObservableObject {
                     self.sockets.removeAll { $0 === ws }
                     self.listening = max(0, self.listening - 1)
                     try? await Task.sleep(nanoseconds: 5_000_000_000)
-                    if self.gen == g, self.active, self.on { self.listen(url, pubkey: pubkey) }
+                    if self.gen == g, self.active, self.on { self.listen(url, pubkeys: pubkeys) }
                 case .success(let m):
-                    if case .string(let s) = m { self.relayMessage(s, pubkey: pubkey) }
-                    self.receive(ws, url: url, pubkey: pubkey, gen: g)
+                    if case .string(let s) = m { self.relayMessage(s, pubkeys: pubkeys) }
+                    self.receive(ws, url: url, pubkeys: pubkeys, gen: g)
                 }
             }
         }
     }
 
-    private func relayMessage(_ s: String, pubkey: String) {
+    private func relayMessage(_ s: String, pubkeys: [String]) {
         guard let j = try? JSONSerialization.jsonObject(with: Data(s.utf8)) as? [Any], j.count >= 3,
               j[0] as? String == "EVENT", let ev = j[2] as? [String: Any],
               let id = ev["id"] as? String, id.count == 64, ev["kind"] as? Int == 24133,
-              let tags = ev["tags"] as? [[Any]], tags.contains(where: { $0.count >= 2 && $0[0] as? String == "p" && $0[1] as? String == pubkey }),
+              let tags = ev["tags"] as? [[Any]], tags.contains(where: { $0.count >= 2 && $0[0] as? String == "p" && ($0[1] as? String).map(pubkeys.contains) == true }),
               !Bunker.seen(id), !queue.contains(where: { $0.0 == id }),
               let d = try? JSONSerialization.data(withJSONObject: ev) else { return }
         enqueue([(id, d)])

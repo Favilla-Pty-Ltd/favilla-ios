@@ -351,6 +351,8 @@ struct NostrClientView: UIViewRepresentable {
                 await MainActor.run {
                     self?.tasks[id] = nil
                     replyHandler(reply.0, reply.1)
+                    // KEY 11hf (issue #103): a bunker link is a new key, a revoke takes one away.
+                    if path.hasPrefix("/api/bunker") { BunkerService.shared.refreshKeys(why: "after \(path.split(separator: "?").first ?? "")") }
                 }
             }
         }

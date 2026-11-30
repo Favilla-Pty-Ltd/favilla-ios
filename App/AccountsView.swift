@@ -41,6 +41,8 @@ final class AccountsModel: ObservableObject {
     }
 
     private func open() async throws -> KeySession {
+        // A quiet check has the link for a moment: let it finish first.
+        for _ in 0..<140 where peeking { try? await Task.sleep(nanoseconds: 50_000_000) }
         if let s = session { return s }
         guard let c = Credentials.load() else { throw KeySession.Failure("Pair the app with the KEY first (PAIR THE APP on the home screen).") }
         let s = KeySession(c)
@@ -50,6 +52,47 @@ final class AccountsModel: ObservableObject {
     }
 
     func close() { session?.close(); session = nil }
+
+    // MARK: Keeping the list fresh (30 Nov)
+
+    private var peeking = false
+    /// After an import, a save, a delete or a check the KEY can take a few
+    /// seconds to settle (names loading, scoring): until then the quiet check
+    /// may open the link again if it dropped.
+    private var settleUntil = Date.distantPast
+    private func settling() { settleUntil = Date().addingTimeInterval(45) }
+
+    /// The quiet check, every few seconds while the list is on screen: one
+    /// LIST_STATE (nothing on the KEY's screen, nothing on this page). The
+    /// list is read again only when the KEY says it changed, was locked, or
+    /// was unlocked. Catches changes made on the KEY itself, a code added by
+    /// QR, the KEY's own scoring, and names that finish loading.
+    func peek() {
+        guard Demo.mode == nil, busy.isEmpty, !peeking else { return }
+        guard session != nil || Date() < settleUntil else { return }
+        peeking = true
+        Task {
+            var reload = false
+            do {
+                let s: KeySession
+                if let have = session { s = have } else {
+                    guard let c = Credentials.load() else { peeking = false; return }
+                    s = KeySession(c); try await s.open(); session = s
+                }
+                let a = try await s.request(AppChannel.cListState, Data(), timeout: 6)
+                if a.rsp == AppChannel.rListState, let st = a.body.first {
+                    if st == 0x00, a.body.count >= 17 { reload = Data([UInt8](a.body)[1..<17]) != memState }
+                    else if st == 0x05 { reload = memState != nil || !entries.isEmpty }
+                } else if a.rsp == AppChannel.rErr, a.body.first == 0x05 {
+                    reload = memState != nil || !entries.isEmpty
+                }
+            } catch {
+                close()
+            }
+            peeking = false
+            if reload, busy.isEmpty { note("the KEY's list changed: reading it again"); load() }
+        }
+    }
 
     /// LIST, SHOW and HEALTH are VAULT-side commands: the KEY's NOSTR Bluetooth
     /// life answers them 0x04 (not here), which the bunker wording would read
@@ -170,7 +213,8 @@ final class AccountsModel: ObservableObject {
         checkStop = false
         checkFraction = 0
         Task {
-            defer { busy = ""; checkFraction = nil }
+            var reload = false
+            defer { busy = ""; checkFraction = nil; if reload { settling(); load() } }   // load() needs busy clear: called inside the work it did nothing
             do {
                 let s = try await open()
                 // 11ab: have the KEY score the entries it has never assessed (24
@@ -194,14 +238,15 @@ final class AccountsModel: ObservableObject {
                 if checkStop {
                     status = "Stopped after \(buckets) bucket\(buckets == 1 ? "" : "s"). Tap Check breaches to carry on."
                     note("breach check stopped by the owner after \(buckets) buckets")
-                    load()
+                    reload = true
                     return
                 }
                 status = pending == 0 ? "Checked \(buckets) bucket\(buckets == 1 ? "" : "s"). Every password the KEY has seen this sitting is checked."
                     : "Checked \(buckets) bucket\(buckets == 1 ? "" : "s"). \(pending) account\(pending == 1 ? "" : "s") not scored yet" + (unseen > opening ? ": the KEY scores 24 per unlock. Lock and unlock the KEY and check again." : ". Check again in a moment.")
-                load()
+                reload = true
             } catch {
                 status = "\(error)"
+                reload = true                       // verdicts taken before it failed still show
                 note("breach check failed: \(error)")
             }
         }
@@ -215,18 +260,31 @@ final class AccountsModel: ObservableObject {
             if checkStop { return (buckets, max(lastPending, 0)) }
             let page = try await health(s, body: Data())
             if first < 0 { first = page.pending }
-            if first > 0 { checkFraction = min(1, max(checkFraction ?? 0, Double(first - page.pending) / Double(first))) }
+            // How far: the accounts with a verdict since the start, or the
+            // buckets done of this round, whichever is further (30 Nov: it
+            // only moved between rounds, and one round is the whole check).
+            let roundStart = checkFraction ?? 0
+            func progress(_ pending: Int, done: Int) {
+                var f = roundStart
+                if first > 0 { f = max(f, Double(first - pending) / Double(first)) }
+                if !page.prefixes.isEmpty { f = max(f, roundStart + (1 - roundStart) * Double(done) / Double(page.prefixes.count)) }
+                checkFraction = min(1, max(checkFraction ?? 0, f))
+            }
+            progress(page.pending, done: 0)
             if page.prefixes.isEmpty { return (buckets, page.pending) }
             if page.pending == lastPending, page.prefixes.isEmpty { return (buckets, page.pending) }
             lastPending = page.pending
+            let doneBefore = buckets
             for prefix in page.prefixes {
                 if checkStop { return (buckets, page.pending) }
                 let suffixes = try await hibp(prefix)
                 // 11bc (issue #32): parts of up to 1,000, bit 15 on all but the last.
                 // Issue #73: a bucket that could not be fetched is never sent.
                 guard let parts = AppChannel.healthParts(prefix: prefix, suffixes: suffixes) else { throw KeySession.Failure(AppChannel.hibpUnreached) }
-                for body in parts { _ = try await health(s, body: body) }
+                var left = page.pending
+                for body in parts { left = try await health(s, body: body).pending }
                 buckets += 1
+                progress(left, done: buckets - doneBefore)
                 note("bucket \(prefix): \(suffixes.count) hashes to the KEY in \(parts.count) part\(parts.count == 1 ? "" : "s")")
             }
         }
@@ -270,6 +328,7 @@ final class AccountsModel: ObservableObject {
         NotificationCenter.default.removeObserver(bgObs)
         hold.end()
         busy = ""
+        settling()
         load()
     }
 
@@ -455,7 +514,7 @@ final class AccountsModel: ObservableObject {
         do { (out, reload) = try await work(try await open()) }
         catch { out = "\(error)"; note("\(label) failed: \(error)") }
         busy = ""; asking = ""
-        if reload { load() }
+        if reload { settling(); load() }
         return out
     }
 
@@ -857,6 +916,14 @@ struct AccountsView: View {
                 if d == "vault-import" { importing = true }
                 if d == "vault-voice" || d == "vault-voice-key" { voice = true }
             }
+            .task {
+                // The quiet check (30 Nov): the list follows the KEY without a tap.
+                guard Demo.mode == nil else { return }
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 8_000_000_000)
+                    if phase == .active { m.peek() }
+                }
+            }
             .onDisappear { m.close() }
             .onChange(of: life.life) { _, l in
                 // The KEY dropped the link (it may have restarted): read again in a
@@ -1168,8 +1235,15 @@ private struct Pill: View {
 // MARK: - One account: tap-to-fix
 
 private struct AccountSheet: View {
-    let e: AppChannel.ListEntry
+    /// The login as it was tapped; the page shows it as the list has it now
+    /// (30 Nov: a check or an edit showed the old health until reopened).
+    private let tapped: AppChannel.ListEntry
     @ObservedObject var model: AccountsModel
+    init(e: AppChannel.ListEntry, model: AccountsModel) { tapped = e; _model = ObservedObject(wrappedValue: model) }
+    private var e: AppChannel.ListEntry {
+        guard let id = tapped.id else { return tapped }
+        return model.entries.first { $0.id == id } ?? tapped
+    }
     @Environment(\.dismiss) private var dismiss
     @State private var status = ""
     @State private var working = false

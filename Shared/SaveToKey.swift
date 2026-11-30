@@ -85,6 +85,12 @@ final class SaveJob: ObservableObject {
                 if !page.more || page.entries.isEmpty { break }
                 start += page.entries.count
             }
+            // A change form has no username box. The login just filled from the
+            // KEY for this site (the current password) is the one being changed.
+            if user.isEmpty, let last = NewPassword.lastFill(within: 900), NewPassword.same(last.site, site, isApp: isApp),
+               here.contains(where: { $0.user.lowercased() == last.user.lowercased() }) {
+                user = last.user
+            }
             if user.isEmpty {
                 if here.count == 1 {
                     user = here[0].user          // the site's one login: this is its new password
@@ -125,6 +131,7 @@ final class SaveJob: ObservableObject {
                 case 0x01:
                     // iOS can ask again for the same form: that one is skipped.
                     NewPassword.recordFill(site: site, user: user, password: pass)
+                    NewPassword.recordSaved(site: site, password: pass)
                     phase = .saved(change: change); return
                 case 0x02: phase = .failed("Cancelled on the KEY. Nothing was saved."); return
                 case 0x03: phase = .failed("No answer on the KEY in time. Nothing was saved."); return

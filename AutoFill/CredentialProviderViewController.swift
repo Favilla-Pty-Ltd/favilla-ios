@@ -190,12 +190,17 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         }
     }
 
-    // iOS's save after a form: always needs the KEY's ENTER, so the sheet; except
-    // a generated password just filled (wait for the form to be sent) and a login
-    // the KEY itself just sent (its NEW LOGIN / NEW PASSWORD already saved it).
+    // iOS's save: always needs the KEY's ENTER, so the sheet; except a login the
+    // KEY itself just sent or just saved. A strong password is saved when it is
+    // filled (30 Nov): waiting for the form to be sent lost it on pages iOS
+    // never sees being sent (a change-password page that stays where it is),
+    // and the only copy of the new password was then the one in the form.
     @available(iOS 26.2, *)
     override func performWithoutUserInteractionIfPossible(savePasswordRequest request: ASSavePasswordRequest) {
-        if request.event == .generatedPasswordFilled || alreadyOnKey(request) {
+        let known = alreadyOnKey(request)
+        LastRequest.save("Save asked by iOS for \(request.serviceIdentifier.identifier)",
+                         ["event \(request.event.rawValue)\(request.event == .generatedPasswordFilled ? " (strong password filled)" : ""), username \(request.credential.user.isEmpty ? "empty" : "given"), \(known ? "already on the KEY: skipped" : "opening the save sheet")"])
+        if known {
             extensionContext.completeSavePasswordRequest(completionHandler: nil)
             return
         }
@@ -204,7 +209,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
 
     @available(iOS 26.2, *)
     override func prepareInterface(for request: ASSavePasswordRequest) {
-        if request.event == .generatedPasswordFilled || alreadyOnKey(request) {
+        if alreadyOnKey(request) {
             extensionContext.completeSavePasswordRequest(completionHandler: nil)
             return
         }
@@ -231,7 +236,9 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     @available(iOS 26.2, *)
     private func alreadyOnKey(_ r: ASSavePasswordRequest) -> Bool {
         let (site, isApp) = Self.pick([r.serviceIdentifier])
-        return NewPassword.justFilled(site: NewPassword.name(site, isApp: isApp), user: r.credential.user, password: r.credential.password)
+        let name = NewPassword.name(site, isApp: isApp)
+        return NewPassword.justFilled(site: name, user: r.credential.user, password: r.credential.password)
+            || NewPassword.justSaved(site: name, password: r.credential.password)
     }
 
     // Settings > AutoFill & Passwords > Favilla: the link check (and pairing).

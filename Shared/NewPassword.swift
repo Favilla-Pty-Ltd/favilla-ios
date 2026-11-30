@@ -179,6 +179,27 @@ enum NewPassword {
         return (site, user)
     }
 
+    private static let savedKey = "savedMemo"
+
+    /// A password the KEY has just saved for this site (30 Nov): iOS asks to
+    /// save a strong password when it is filled and again when the form is
+    /// sent, sometimes with a different username. The second ask is skipped.
+    /// Only a keyed tag is kept, never the password.
+    static func recordSaved(site: String, password: String) {
+        var key = Data(count: 32)
+        _ = key.withUnsafeMutableBytes { SecRandomCopyBytes(kSecRandomDefault, 32, $0.baseAddress!) }
+        store.set(["k": key, "m": tag(key, site, "", password), "at": Date().timeIntervalSince1970], forKey: savedKey)
+    }
+
+    static func justSaved(site: String, password: String) -> Bool {
+        guard let m = store.dictionary(forKey: savedKey), let k = m["k"] as? Data, let mac = m["m"] as? Data,
+              let at = m["at"] as? Double, Date().timeIntervalSince1970 - at < 900 else {
+            store.removeObject(forKey: savedKey)
+            return false
+        }
+        return tag(k, site, "", password) == mac
+    }
+
     /// True when this exact login was filled from the KEY in the last two minutes.
     static func justFilled(site: String, user: String, password: String) -> Bool {
         guard let m = store.dictionary(forKey: memoKey), let k = m["k"] as? Data, let mac = m["m"] as? Data,

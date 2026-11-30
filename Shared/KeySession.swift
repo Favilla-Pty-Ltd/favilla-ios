@@ -231,7 +231,7 @@ final class KeySession: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
             // As KeyLink (29 Nov): "off" can come first and "on" straight after.
             q.asyncAfter(deadline: .now() + 2.5) { [weak self] in
                 guard let self, !self.closed, c === self.central, c.state != .poweredOn, self.peripheral?.state != .connected else { return }
-                self.failOpen("This iPhone says Bluetooth is off. If it is on, try again; if that fails too, turn Bluetooth off and on in Settings > Bluetooth.")
+                self.failOpen("iOS is telling apps Bluetooth is off. If Settings shows it on, it is paused: open Control Centre and tap the Bluetooth button so it turns blue (or Settings > Bluetooth > Allow New Connections), then try again.")
             }
         case .unsupported: failOpen("Bluetooth unsupported.")
         default: break

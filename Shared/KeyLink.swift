@@ -1065,7 +1065,7 @@ extension KeyLink: CBCentralManagerDelegate {
                     return
                 }
                 self.finish(.failed(c.state == .poweredOff
-                    ? "This iPhone says Bluetooth is off. If it is on, tap TRY AGAIN; if that fails too, turn Bluetooth off and on in Settings > Bluetooth."
+                    ? "iOS is telling apps Bluetooth is off. If Settings shows it on, it is paused: open Control Centre and tap the Bluetooth button so it turns blue (or Settings > Bluetooth > Allow New Connections), then tap TRY AGAIN."
                     : "Bluetooth isn't ready on this iPhone yet. Tap TRY AGAIN."), "Bluetooth still not on (state \(c.state.rawValue))")
             }
         case .unsupported: finish(.failed("This device has no Bluetooth LE."), "No Bluetooth LE")

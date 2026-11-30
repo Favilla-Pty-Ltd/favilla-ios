@@ -41,6 +41,10 @@ struct DemoGallery: View {
             case "x-signin-name":
                 SignInView(link: link, purpose: .password, onName: { _ in }, onNewPassword: {}, onClose: {})
                     .onAppear { link.given = "nothing (no site, no app name)" }
+            case "x-passkey-none":
+                // A passkey sign-in the KEY has no passkey for (issue #104).
+                SignInView(link: link, purpose: .passkeySignIn(rp: "login.example.com"), onPassword: {}, onClose: {})
+                    .onAppear { link.site = "login.example.com"; link.showFailure("There's no passkey on your KEY for this site.") }
             case "x-newpw-choose": NewPasswordView(job: change(.choose, matches: 2), onCancel: {})
             case "x-newpw-new": NewPasswordView(job: change(.choose, matches: 0), onCancel: {})
             case "x-newpw-asking": NewPasswordView(job: change(.asking(change: true), matches: 1), onCancel: {})

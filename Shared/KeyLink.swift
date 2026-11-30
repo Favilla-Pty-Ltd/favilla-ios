@@ -300,11 +300,20 @@ final class KeyLink: NSObject, ObservableObject {
     func note(_ s: String) { add(s) }
 
     /// Show a failure found after the reply came back (e.g. a refusal in the body).
+    ///
+    /// The sheets call this from inside their watch on `outcome`, which runs
+    /// while finish() is still setting the reply: `busy` is still true there,
+    /// and a value set from inside the watch is overwritten by the reply when
+    /// finish() carries on. So the failure is set on the next turn of the main
+    /// queue (30 Nov, firmware issue #104: a refused passkey showed three ticks).
     func showFailure(_ why: String) {
-        guard !busy else { return }
         add("Refused: \(why)")
-        result = why
-        outcome = .failed(why)
+        let run = linkGen
+        DispatchQueue.main.async {
+            guard !self.busy, self.linkGen == run else { return }   // a new request has started: it owns the sheet
+            self.result = why
+            self.outcome = .failed(why)
+        }
     }
 
     func cancel() {

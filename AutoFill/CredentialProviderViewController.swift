@@ -38,6 +38,10 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     /// iOS named nothing the KEY can take: the owner types the app's name, and
     /// this runs the request with it.
     private var onName: ((String) -> Void)?
+    /// A passkey sign-in from the generic entry, where iOS also takes a
+    /// password: the password route for the same page (issue #104).
+    private var passwordRoute: (() -> Void)?
+    private var offerPassword = false
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -53,6 +57,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
             ? AnyView(ProbeView(link: link, onClose: onClose))
             : AnyView(SignInView(link: link, purpose: purpose, user: user, notice: notice, onRetry: onRetry, onName: onName,
                                  onNewPassword: purpose == .password && notice == nil ? { [weak self] in self?.startNewPassword() } : nil,
+                                 onPassword: offerPassword ? passwordRoute : nil,
                                  onClose: onClose))
         let host = UIHostingController(rootView: root)
         host.view.backgroundColor = UIColor(Brand.bg)
@@ -105,6 +110,13 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     // Passkey sign-in, the generic entry (Other Options > Favilla).
     override func prepareCredentialList(for serviceIdentifiers: [ASCredentialServiceIdentifier],
                                         requestParameters: ASPasskeyCredentialRequestParameters) {
+        let (site, isApp) = Self.pick(serviceIdentifiers)
+        let given = Self.describe(serviceIdentifiers)
+        passwordRoute = { [weak self] in
+            guard let self else { return }
+            self.link.given = given
+            self.fillPassword(site: site.isEmpty ? requestParameters.relyingPartyIdentifier : site, user: "", isApp: isApp)
+        }
         signInWithPasskey(rp: requestParameters.relyingPartyIdentifier, user: "", clientDataHash: requestParameters.clientDataHash,
                           uv: requestParameters.userVerificationPreference, allow: requestParameters.allowedCredentials)
     }
@@ -298,6 +310,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
 
     private func fillPassword(site: String, user wanted: String, isApp: Bool = false, insertText: Bool = false) {
         purpose = .password
+        offerPassword = false
         user = wanted
         link.site = site
         link.siteIsAppName = isApp
@@ -409,6 +422,8 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
                 self.closed = true
                 self.extensionContext.completeAssertionRequest(using: cred)
             } catch {
+                // No passkey on the KEY for this site: offer its password, where iOS takes one.
+                if case Ctap.Failure.status(0x2E) = error, self.passwordRoute != nil { self.offerPassword = true; self.show() }
                 self.fail(error, creating: false)
                 LastRequest.save(title, self.link.lines)
             }

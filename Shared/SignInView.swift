@@ -31,6 +31,8 @@ struct SignInView: View {
     @FocusState private var typing: Bool
     /// Passwords only: the app-run change (NEW PASSWORD FOR THIS SITE).
     var onNewPassword: (() -> Void)? = nil
+    /// A passkey sign-in the KEY had no passkey for: ask for the site's password instead.
+    var onPassword: (() -> Void)? = nil
     var onClose: () -> Void
 
     private var creating: Bool { if case .passkeyCreate = purpose { return true }; return false }
@@ -187,6 +189,9 @@ struct SignInView: View {
             } else if notice == nil {
                 if link.busy {
                     BrandButton(title: "CANCEL", filled: false) { link.cancel() }
+                } else if failed != nil, let onPassword {
+                    BrandButton(title: "USE A PASSWORD INSTEAD", filled: true, action: onPassword)
+                    BrandButton(title: "TRY AGAIN", filled: false, action: onRetry)
                 } else if failed != nil || link.outcome == .cancelled {
                     BrandButton(title: "TRY AGAIN", filled: true, action: onRetry)
                 }

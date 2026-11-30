@@ -186,6 +186,8 @@ final class BunkerService: ObservableObject {
                 Bunker.on = true; on = true
                 start()
                 NostrLink.shared.stayUp()
+                NostrLink.shared.setNudges(true)        // the link is already up: don't wait for the next connect (#102)
+                active = UIApplication.shared.applicationState == .active   // the switch was tapped, so the app is open
                 Bunker.log("turned on: \(i.relays.joined(separator: ", "))")
                 await registerPush()
                 startIfReady()
@@ -196,7 +198,7 @@ final class BunkerService: ObservableObject {
     }
 
     func turnOff() {
-        Task { _ = try? await NostrLink.shared.call(Bunker.cNudgeSet, Data([0])) }   // the KEY stops nudging
+        NostrLink.shared.setNudges(false)   // the KEY stops nudging; on again in the same connection sends it again (#102)
         let tok = PushTest.shared.token
         if let i = info, !tok.isEmpty { Task { await Bunker.unregister(token: tok, pubkey: i.pubkey) } }
         Bunker.on = false; on = false

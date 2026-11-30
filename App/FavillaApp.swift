@@ -24,7 +24,7 @@ struct FavillaApp: App {
             RootView(link: link)
         }
         // The Bluetooth bunker listens to the relays itself while the app is open (BunkerService).
-        .onChange(of: phase) { _, p in BunkerService.shared.appActive(p == .active) }
+        .onChange(of: phase, initial: true) { _, p in BunkerService.shared.appActive(p == .active) }
     }
 }
 

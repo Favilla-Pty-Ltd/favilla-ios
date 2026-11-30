@@ -573,6 +573,25 @@ final class NostrLink: NSObject, ObservableObject, @unchecked Sendable {
         sendMessage(AppChannel.request(AppChannel.cTime, c, ctr: timeCtr, body: AppChannel.timeBody()))
     }
 
+    /// The bunker switch changed with the link already up (30 Nov, firmware
+    /// issue #102): tell the KEY now. Before this NUDGE_SET only went out when a
+    /// connection became ready, so turning the bunker on needed an app restart.
+    /// With no link, ready() sends it on the next connect.
+    func setNudges(_ on: Bool) {
+        DispatchQueue.main.async {
+            guard self.state == .ready else { self.nudgeSet = false; if on { self.stayUp() }; return }
+            if on, self.nudgeSet { return }
+            self.nudgeSet = on
+            Task {
+                do {
+                    let a = try await self.call(Bunker.cNudgeSet, Data([on ? Bunker.nudgeSeconds : 0]))
+                    let ok = a.rsp == AppChannel.rAck && a.body.first == 0
+                    LinkLog.shared.add(ok ? (on ? "nudges every \(Bunker.nudgeSeconds) s" : "nudges off") : String(format: "NUDGE_SET answered %02x", a.rsp))
+                } catch { LinkLog.shared.add("NUDGE_SET: \(error)") }
+            }
+        }
+    }
+
     private func ready() {
         timer?.cancel(); timer = nil
         timeCtr = 0

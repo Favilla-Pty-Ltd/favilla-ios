@@ -1485,4 +1485,5 @@ enum Demo {
         entry(5, "news.example.com", "reader", 0x4F),
         entry(6, "cloud.example.io", "you@example.com", 0x47),
     ]
+    static let passkeySites: Set<String> = ["example.io"]
 }

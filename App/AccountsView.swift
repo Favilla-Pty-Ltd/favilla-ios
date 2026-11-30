@@ -62,8 +62,18 @@ final class AccountsModel: ObservableObject {
     /// The KEY's LIST_STATE the list in memory was read at (11gm, issue #93).
     private var memState: Data?
 
+    /// The sites the KEY holds a passkey for (30 Nov, issue #101).
+    @Published private(set) var passkeySites: Set<String> = []
+    /// A passkey for this login's site: the same host, or the passkey's site is a parent of it.
+    func hasPasskey(_ e: AppChannel.ListEntry) -> Bool {
+        guard !passkeySites.isEmpty, !Self.isOld(e) else { return false }
+        let h = NewPassword.host(e.site)
+        return passkeySites.contains { h == $0 || h.hasSuffix("." + $0) }
+    }
+
     private func show(_ got: [AppChannel.ListEntry], keyboard: Bool) {
         entries = got.filter { !$0.passkey }
+        passkeySites = Set(got.filter { $0.passkey }.map { NewPassword.host($0.site) })
         oldFirmware = !entries.isEmpty && entries.allSatisfy { $0.health == nil }
         // The list above the keyboard (when on) follows the KEY's: this is
         // where iOS learns which sites have a code, so Favilla shows on
@@ -75,7 +85,7 @@ final class AccountsModel: ObservableObject {
     /// The list: from this iPhone's copy when the KEY says nothing changed
     /// (LIST_STATE, 11gm), else LIST with health, all pages.
     func load() {
-        if Demo.mode != nil { entries = Demo.accounts; return }
+        if Demo.mode != nil { entries = Demo.accounts; passkeySites = Demo.passkeySites; return }
         guard busy.isEmpty else { return }
         busy = "Reading the KEY's list…"
         status = ""
@@ -764,7 +774,7 @@ struct AccountsView: View {
                             let key = PickedAccount(e: e).id
                             Button {
                                 if selecting { toggle(key) } else { picked = PickedAccount(e: e) }
-                            } label: { AccountRow(e: e, selecting: selecting, selected: selected.contains(key), oldKept: m.oldCopy(of: e) != nil) }
+                            } label: { AccountRow(e: e, selecting: selecting, selected: selected.contains(key), oldKept: m.oldCopy(of: e) != nil, passkey: m.hasPasskey(e)) }
                             Divider().overlay(Brand.line).padding(.leading, 66)
                         }
                     }
@@ -951,7 +961,7 @@ struct AccountsView: View {
     }
 
     /// The top of the list (28 Nov): a ring for how much of the vault is in
-    /// good shape, how much of that the KEY made, and the breach check as one
+    /// good shape, what needs attention, and the breach check as one
     /// small button that shows how far it is and stops on a tap.
     private var summary: some View {
         let own = m.entries.filter { !m.isNested($0) }
@@ -959,15 +969,16 @@ struct AccountsView: View {
         let first = m.reading != nil && m.entries.isEmpty
         return VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .center, spacing: 12) {
-                if v.scored > 0 { HealthRing(strong: v.strongShare, made: v.madeShare) }
+                if v.scored > 0 { HealthRing(strong: v.strongShare) }
                 VStack(alignment: .leading, spacing: 3) {
                     if first {
                         Text("Accounts on the KEY").font(Brand.font(15, .semibold)).foregroundStyle(Brand.ink)
                     } else if v.scored > 0 {
                         Text("\(v.strong) of \(v.total) strong").font(Brand.font(15, .semibold)).foregroundStyle(Brand.ink).lineLimit(1).minimumScaleFactor(0.8)
-                        HStack(spacing: 6) {
-                            EmberCross(size: 10)
-                            Text("\(v.made) made by the KEY").font(Brand.small).foregroundStyle(Brand.brass).lineLimit(1).minimumScaleFactor(0.8)
+                        if v.attention > 0 {
+                            Text("\(v.attention) need\(v.attention == 1 ? "s" : "") attention").font(Brand.small).foregroundStyle(Brand.danger).lineLimit(1).minimumScaleFactor(0.8)
+                        } else if v.unchecked > 0 {
+                            Text("\(v.unchecked) not checked for breaches").font(Brand.small).foregroundStyle(Brand.grey).lineLimit(1).minimumScaleFactor(0.8)
                         }
                     } else {
                         Text("\(v.total) account\(v.total == 1 ? "" : "s")").font(Brand.font(15, .semibold)).foregroundStyle(Brand.ink)
@@ -1021,15 +1032,15 @@ struct AccountsView: View {
 /// Strong, on a password that is not reused, not in a breach, and has been
 /// checked against breaches: an unchecked password does not count as strong.
 struct VaultHealth {
-    var total = 0, scored = 0, strong = 0, made = 0, strongMade = 0, unchecked = 0
+    var total = 0, scored = 0, strong = 0, attention = 0, unchecked = 0
     init(_ entries: [AppChannel.ListEntry]) {
         total = entries.count
         for e in entries {
             guard let h = e.health else { continue }
             scored += 1
             if !h.checked { unchecked += 1 }
-            if h.origin == 1 { made += 1 }
-            if VaultHealth.isStrong(h) { strong += 1; if h.origin == 1 { strongMade += 1 } }
+            if VaultHealth.needsAttention(h) { attention += 1 }
+            if VaultHealth.isStrong(h) { strong += 1 }
         }
     }
     static func isStrong(_ h: AppChannel.Health) -> Bool { h.strength == 3 && !h.reused && !h.breached && h.checked }
@@ -1038,39 +1049,21 @@ struct VaultHealth {
         return h.breached || h.reused || h.strength == 1
     }
     var strongShare: Double { total > 0 ? Double(strong) / Double(total) : 0 }
-    var madeShare: Double { total > 0 ? Double(strongMade) / Double(total) : 0 }
 }
 
-/// The ring: all of it that is drawn is strong, the brass part is strong and
-/// made by the KEY.
+/// The ring: the share of accounts that are strong (30 Nov: one share; where a
+/// password was made is no longer scored).
 private struct HealthRing: View {
-    let strong: Double, made: Double
+    let strong: Double
     var body: some View {
         ZStack {
             Circle().stroke(Brand.line, lineWidth: 5)
-            Circle().trim(from: 0, to: strong).stroke(Brand.faint, style: StrokeStyle(lineWidth: 5, lineCap: .round)).rotationEffect(.degrees(-90))
-            Circle().trim(from: 0, to: made).stroke(Brand.brass, style: StrokeStyle(lineWidth: 5, lineCap: .round)).rotationEffect(.degrees(-90))
+            Circle().trim(from: 0, to: strong).stroke(Brand.brass, style: StrokeStyle(lineWidth: 5, lineCap: .round)).rotationEffect(.degrees(-90))
             Text("\(Int((strong * 100).rounded()))%").font(Brand.font(13, .bold)).foregroundStyle(Brand.ink).monospacedDigit()
         }
         .frame(width: 52, height: 52)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(Int((strong * 100).rounded())) percent of accounts are strong, \(Int((made * 100).rounded())) percent made by the KEY")
-    }
-}
-
-/// The five-cell cross at the heart of the Entropy Ember (Brand's EmberMark is
-/// the whole mark): a password the KEY made.
-struct EmberCross: View {
-    var size: CGFloat = 10
-    var color: Color = Brand.brass
-    var body: some View {
-        Canvas { ctx, sz in
-            let c = sz.width * 0.3, g = (sz.width - 3 * c) / 2
-            for (x, y) in [(1, 0), (0, 1), (1, 1), (2, 1), (1, 2)] {
-                ctx.fill(Path(CGRect(x: CGFloat(x) * (c + g), y: CGFloat(y) * (c + g), width: c, height: c)), with: .color(color))
-            }
-        }
-        .frame(width: size, height: size).accessibilityHidden(true)
+        .accessibilityLabel("\(Int((strong * 100).rounded())) percent of accounts are strong")
     }
 }
 
@@ -1079,7 +1072,6 @@ struct EmberCross: View {
 struct SiteTile: View {
     let site: String
     var size: CGFloat = 40
-    var made = false
     private static let tints: [UInt32] = [0x3A2E24, 0x24303A, 0x2F2A3A, 0x233530, 0x363022, 0x3A2630, 0x26323A]
     private static let light: [UInt32] = [0xEBDCC8, 0xD3DFE8, 0xDCD7EA, 0xD2E4DB, 0xE9E0C6, 0xEAD4DE, 0xD5E0E6]
     static func letter(_ site: String) -> String {
@@ -1097,12 +1089,6 @@ struct SiteTile: View {
         Text(SiteTile.letter(site)).font(Brand.font(size * 0.45, .bold)).foregroundStyle(Brand.ink)
             .frame(width: size, height: size).background(SiteTile.tint(site))
             .clipShape(RoundedRectangle(cornerRadius: size * 0.25))
-            .overlay(alignment: .bottomTrailing) {
-                if made {
-                    EmberCross(size: size * 0.25).frame(width: size * 0.45, height: size * 0.45)
-                        .background(Brand.card).clipShape(Circle()).offset(x: size * 0.12, y: size * 0.12)
-                }
-            }
             .accessibilityHidden(true)
     }
 }
@@ -1117,13 +1103,14 @@ private struct AccountRow: View {
     var selecting = false
     var selected = false
     var oldKept = false
+    var passkey = false
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
             if selecting {
                 Image(systemName: selected ? "checkmark.circle.fill" : "circle")
                     .font(.system(size: 20)).foregroundStyle(selected ? Brand.brass : Brand.faint)
             }
-            SiteTile(site: e.site, made: e.health?.origin == 1)
+            SiteTile(site: e.site)
             VStack(alignment: .leading, spacing: 3) {
                 Text(e.site).font(Brand.font(16, .semibold)).foregroundStyle(Brand.ink).lineLimit(1)
                 if !second.isEmpty { Text(second).font(Brand.small).foregroundStyle(Brand.grey).lineLimit(1) }
@@ -1145,8 +1132,8 @@ private struct AccountRow: View {
     private var second: String {
         var parts: [String] = []
         if !e.user.isEmpty { parts.append(e.user) }
-        if e.health?.origin == 1 { parts.append("made by the KEY") }
-        if e.health?.hasCode == true { parts.append("has a code") }
+        if e.health?.hasCode == true { parts.append("2FA code linked") }
+        if passkey { parts.append("Passkey") }
         return parts.joined(separator: " · ")
     }
     /// One status, the worst one; the rest is on the account's page.
@@ -1211,7 +1198,7 @@ private struct AccountSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     HStack(alignment: .center, spacing: 14) {
-                        SiteTile(site: e.site, size: 60, made: e.health?.origin == 1)
+                        SiteTile(site: e.site, size: 60)
                         VStack(alignment: .leading, spacing: 4) {
                             Text(e.site).font(Brand.headline).foregroundStyle(Brand.ink).lineLimit(2).minimumScaleFactor(0.7)
                             if !e.user.isEmpty { Text(e.user).font(Brand.body).foregroundStyle(Brand.grey).lineLimit(1) }
@@ -1232,13 +1219,10 @@ private struct AccountSheet: View {
                             if h.breached { Line("Seen in a breach", "This password appears in a known data breach. Change it on the site: the first step under Fix it says how.", bad: true) }
                             if h.reused { Line("Reused", "The same password is on another account on the KEY. Each site should have its own.", bad: true) }
                             if h.strength == 1 { Line("Weak", "Short or guessable. A password made on the KEY is long and random.", bad: true) }
-                            if h.origin == 1 {
-                                HStack(alignment: .top, spacing: 8) {
-                                    EmberCross(size: 12).padding(.top, 3)
-                                    Line("Made by the KEY", "The KEY generated this one; it was never typed anywhere.", bad: false)
-                                }
-                            }
+                            if h.hasCode { Line("2FA code linked", "The setup key for this login's codes is on the KEY.", bad: false) }
+                            if model.hasPasskey(e) { Line("Passkey", "The KEY also holds a passkey for this site. Where the site offers it, sign in with that.", bad: false) }
                             if h.origin == 3 { Line("Imported", "Came in from another password manager. The KEY has scored it like any other.", bad: false) }
+                            if h.origin == 1 { Text("Made on this KEY").font(Brand.small).foregroundStyle(Brand.grey) }
                         }
                     }
                     if let old = model.oldCopy(of: e) { oldSection(old) }

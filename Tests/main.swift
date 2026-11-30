@@ -464,6 +464,13 @@ do {
     check(Bunker.decodeInfo(twoKeys + hex("00")) == nil, "bunker: 0xBA trailing byte after the keys refused")
     check(Bunker.decodeInfo(info + hex("02") + Data(repeating: 0xA1, count: 32)) == nil, "bunker: 0xBA short key list refused")
     check(Bunker.infoWithKeys == hex("01"), "bunker: BUNKER_INFO asks with bit 0")
+    // One login is one family (1 Dec): the KEY's savedName rule.
+    check(NewPassword.family("https://accounts.google.com/signin") == "google.com", "family: accounts.google.com")
+    check(NewPassword.family("myaccount.google.com") == "google.com" && NewPassword.family("www.google.com") == "google.com", "family: myaccount and www")
+    check(NewPassword.family("www.bbc.co.uk") == "bbc.co.uk" && NewPassword.family("shop.ecocell.com.au") == "ecocell.com.au", "family: two-part endings")
+    check(NewPassword.family("192.168.1.20") == "192.168.1.20" && NewPassword.family("localhost") == "localhost", "family: an address and a bare name stay whole")
+    check(NewPassword.sameFamily("google.com", "accounts.google.com", isApp: false) && !NewPassword.sameFamily("google.com", "googleusercontent.com", isApp: false), "family: same and not the same")
+    check(!NewPassword.sameFamily("github.com", "gitlab.com", isApp: false), "family: github is not gitlab")
 
     // serve(): two requests, the second needs an approval on the KEY; the poll brings its reply.
     final class FakeKey: ChannelCaller, @unchecked Sendable {

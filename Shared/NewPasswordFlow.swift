@@ -95,7 +95,7 @@ final class ChangeJob: ObservableObject {
                 if a.rsp == AppChannel.rErr { phase = .failed(ChangeJob.vaultOnly(a.body.first ?? 0xFF)); close(); return }
                 let page = try AppChannel.parseList(a.body)
                 for e in page.entries where !e.passkey && !e.user.isEmpty { seen[e.user, default: 0] += 1 }
-                found += page.entries.filter { !$0.passkey && $0.id != nil && !$0.site.hasSuffix(" (old)") && NewPassword.same($0.site, site, isApp: isApp) }
+                found += page.entries.filter { !$0.passkey && $0.id != nil && !$0.site.hasSuffix(" (old)") && NewPassword.sameFamily($0.site, site, isApp: isApp) }
                 if !page.more || page.entries.isEmpty { break }
                 start += page.entries.count
             }
@@ -140,7 +140,7 @@ final class ChangeJob: ObservableObject {
             if change, ListCache.waiting.contains(user.lowercased()) { flags = nil }
             send: for round in 0..<2 {
             let body: Data
-            switch AppChannel.pwSaveBody(id: entry?.id, site: entry?.site ?? site, user: user, pass: pass, note: "", flags: flags) {
+            switch AppChannel.pwSaveBody(id: entry?.id, site: entry?.site ?? (isApp ? site : NewPassword.family(site)), user: user, pass: pass, note: "", flags: flags) {
             case .success(let b): body = b
             case .failure(let p): phase = .failed(AppChannel.pwProblemText(p)); close(); return
             }

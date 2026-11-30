@@ -86,7 +86,7 @@ final class SaveJob: ObservableObject {
                 }
                 let page = try AppChannel.parseList(a.body)
                 for e in page.entries where !e.passkey && !e.site.hasSuffix(" (old)") {
-                    if NewPassword.same(e.site, site, isApp: isApp) { here.append(e) }
+                    if NewPassword.sameFamily(e.site, site, isApp: isApp) { here.append(e) }
                     if !e.user.isEmpty { seen[e.user, default: 0] += 1 }
                 }
                 if !page.more || page.entries.isEmpty { break }
@@ -94,7 +94,7 @@ final class SaveJob: ObservableObject {
             }
             // A change form has no username box. The login just filled from the
             // KEY for this site (the current password) is the one being changed.
-            if user.isEmpty, let last = NewPassword.lastFill(within: 900), NewPassword.same(last.site, site, isApp: isApp),
+            if user.isEmpty, let last = NewPassword.lastFill(within: 900), NewPassword.sameFamily(last.site, site, isApp: isApp),
                here.contains(where: { $0.user.lowercased() == last.user.lowercased() }) {
                 user = last.user
             }
@@ -117,7 +117,7 @@ final class SaveJob: ObservableObject {
             send: for round in 0..<2 {
             for _ in 0..<2 {
                 let body: Data
-                switch AppChannel.pwSaveBody(id: found?.id, site: found?.site ?? site, user: user, pass: pass, note: "", flags: flags) {
+                switch AppChannel.pwSaveBody(id: found?.id, site: found?.site ?? (isApp ? site : NewPassword.family(site)), user: user, pass: pass, note: "", flags: flags) {
                 case .success(let b): body = b
                 case .failure(let p): phase = .failed(AppChannel.pwProblemText(p)); return
                 }

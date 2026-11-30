@@ -234,6 +234,24 @@ enum NewPassword {
         return Data(h.finalize())
     }
 
+    /// The registrable name of a site, by the KEY's own rule (login_qr.h
+    /// savedName): "google.com" for accounts.google.com and myaccount.google.com,
+    /// "bbc.co.uk" for www.bbc.co.uk. An address or a name with no dot is kept
+    /// whole. One login is one family (1 Dec): a save on any of a family's
+    /// hosts changes the login already there instead of adding another.
+    static func family(_ s: String) -> String {
+        let h = host(s)
+        let lab = h.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
+        if lab.count < 2 || lab.contains("") || h.allSatisfy({ $0.isNumber || $0 == "." }) || h.contains(":") { return h }
+        var m = lab.count - 2
+        if lab.count >= 3, lab[lab.count - 1].count == 2, lab[lab.count - 2].count <= 3 { m = lab.count - 3 }
+        return lab[m...].joined(separator: ".")
+    }
+    /// Whether a KEY entry belongs to the family of the page asked about.
+    static func sameFamily(_ entrySite: String, _ name: String, isApp: Bool) -> Bool {
+        isApp ? same(entrySite, name, isApp: true) : family(entrySite) == family(name)
+    }
+
     /// The host the KEY lists a site under: lower case, no scheme, no "www.".
     static func host(_ s: String) -> String {
         var h = s.trimmingCharacters(in: .whitespaces).lowercased()

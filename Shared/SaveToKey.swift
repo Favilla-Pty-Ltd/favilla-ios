@@ -18,6 +18,12 @@ final class SaveJob: ObservableObject {
     /// gives one (needUser) before the KEY is asked.
     @Published var user: String
     @Published var suggestions: [String] = []
+    /// An earlier change to this login is still unconfirmed: the KEY keeps the
+    /// old copy it already has and this save replaces the unconfirmed password
+    /// (30 Nov: it used to refuse, which left a reset password nowhere to go).
+    @Published var keptEarlier = false
+    /// The KEY refused the first ask for that reason; it is asking again.
+    @Published var askedTwice = false
     private var waiter: CheckedContinuation<Void, Never>?
     private var abandoned = false
     func confirmUser() { waiter?.resume(); waiter = nil }
@@ -106,6 +112,8 @@ final class SaveJob: ObservableObject {
             found = here.first { $0.user.lowercased() == user.lowercased() }
             let change = found?.id != nil
             var flags: UInt8? = change ? 0x01 : nil
+            if change, ListCache.waiting.contains(user.lowercased()) { flags = nil; keptEarlier = true }
+            send: for round in 0..<2 {
             for _ in 0..<2 {
                 let body: Data
                 switch AppChannel.pwSaveBody(id: found?.id, site: found?.site ?? site, user: user, pass: pass, note: "", flags: flags) {
@@ -137,14 +145,20 @@ final class SaveJob: ObservableObject {
                 case 0x03: phase = .failed("No answer on the KEY in time. Nothing was saved."); return
                 case 0x04: phase = .failed("That login changed on the KEY meanwhile. Nothing was saved."); return
                 case 0x05:
-                    phase = .failed(r.reason == 0x17
-                        ? "An old copy of this login is already waiting on the KEY. Finish it first (open Favilla's Accounts and tap It works, or on the KEY the copy's MORE: NEW ONE WORKS), then save again."
-                        : AppChannel.pwFailedText(r.reason))
+                    // An old copy is already waiting: save again without asking
+                    // for another, so the KEY keeps the copy it has.
+                    if r.reason == 0x17, flags != nil, round == 0 {
+                        flags = nil; keptEarlier = true; askedTwice = true
+                        continue send
+                    }
+                    phase = .failed(AppChannel.pwFailedText(r.reason))
                     return
                 default: phase = .failed("The KEY lost the request. Nothing was saved."); return
                 }
             }
             phase = .failed("No answer on the KEY in time. Nothing was saved.")
+            return
+            }
         } catch {
             phase = .failed("\(error)")
         }
@@ -178,7 +192,7 @@ struct SaveToKeyView: View {
         let change: Bool = { if case .asking(let c) = job.phase { return c }; if case .saved(let c) = job.phase { return c }; return false }()
         return [("Connected to your KEY", connected ? 2 : 1),
                 (change ? "CHANGE ENTRY on the KEY: hold ENTER" : "NEW ENTRY on the KEY: hold ENTER", done ? 2 : (asked ? 1 : 0)),
-                (change ? "The old password is kept as an (old) copy" : "Favilla offers it at your next sign-in", done ? 2 : 0)]
+                (change ? (job.keptEarlier ? "The KEY keeps the older copy it already has" : "The old password is kept as an (old) copy") : "Favilla offers it at your next sign-in", done ? 2 : 0)]
     }
 
     var body: some View {
@@ -212,6 +226,10 @@ struct SaveToKeyView: View {
                     ForEach(Array(steps.enumerated()), id: \.offset) { _, s in StepRow(text: s.0, state: s.1) }
                 }
                 .padding(.horizontal, 2)
+                if case .asking(true) = job.phase, job.askedTwice {
+                    Text("An earlier change to this login was never confirmed, so the KEY asked again. Hold ENTER once more: it keeps the older copy it has and saves this password.")
+                        .font(Brand.small).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true)
+                }
                 if case .asking(true) = job.phase {
                     Text("Once you've signed in with the new password, open Favilla's Accounts and tap It works: the KEY then drops the old copy.")
                         .font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)

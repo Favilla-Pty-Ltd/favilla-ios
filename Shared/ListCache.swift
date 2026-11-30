@@ -157,7 +157,11 @@ enum ListCache {
 
     /// FIND for one site. With "names still loading" and nothing matched, once
     /// more about a second later.
+    /// Usernames of the site last asked about that have an old copy waiting.
+    static var waiting: Set<String> = []
+
     static func find(_ s: KeySession, site: String, isApp: Bool) async throws -> Found {
+        waiting = []
         guard let name = KeyLink.siteBytes(site: site, appName: isApp), !name.isEmpty, name.count <= 100 else { return .old }
         for attempt in 0..<2 {
             let a = try await s.request(AppChannel.cFind, Data([UInt8(name.count)]) + name, timeout: 8)
@@ -171,6 +175,9 @@ enum ListCache {
             // The KEY matches as FILL does; a close name alone (score 1) is not this site.
             var hits: [AppChannel.ListEntry] = []
             for (e, score) in zip(page.hits, page.scores) where !e.site.hasSuffix(" (old)") && (score >= 2 || NewPassword.same(e.site, site, isApp: isApp)) { hits.append(e) }
+            // Logins of this site with an old copy still waiting (30 Nov): a new
+            // change to one of them is saved without asking for a second copy.
+            waiting = Set(page.hits.filter { $0.site.hasSuffix(" (old)") && NewPassword.same(String($0.site.dropLast(6)), site, isApp: isApp) }.map { $0.user.lowercased() })
             if hits.isEmpty, page.loading, attempt == 0 {
                 try await Task.sleep(nanoseconds: 1_000_000_000)
                 continue

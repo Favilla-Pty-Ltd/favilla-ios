@@ -20,6 +20,8 @@ final class ChangeJob: ObservableObject {
     // pick (below): an index into matches; matches.count = a new login
     @Published var newUser = ""
     @Published var suggestions: [String] = []   // usernames the KEY already holds, to tap
+    /// The KEY refused the first ask (an earlier change is unconfirmed) and is asking again.
+    @Published var askedTwice = false
     @Published var plain = false       // letters and digits only, for sites that refuse symbols
     /// iOS puts a login into the form's first password box, whichever box was
     /// tapped. Right for a sign-up; wrong for a change form whose first box is
@@ -130,8 +132,13 @@ final class ChangeJob: ObservableObject {
             }
             // 2. Save it: CHANGE ENTRY keeping the old one as (old), or NEW ENTRY.
             let entry = change ? matches[pick] : nil
+            // An earlier change still unconfirmed: the KEY keeps the old copy it
+            // has and this one replaces the unconfirmed password (30 Nov).
+            var flags: UInt8? = change ? 0x01 : nil
+            if change, ListCache.waiting.contains(user.lowercased()) { flags = nil }
+            send: for round in 0..<2 {
             let body: Data
-            switch AppChannel.pwSaveBody(id: entry?.id, site: entry?.site ?? site, user: user, pass: pass, note: "", flags: change ? 0x01 : nil) {
+            switch AppChannel.pwSaveBody(id: entry?.id, site: entry?.site ?? site, user: user, pass: pass, note: "", flags: flags) {
             case .success(let b): body = b
             case .failure(let p): phase = .failed(AppChannel.pwProblemText(p)); close(); return
             }
@@ -157,15 +164,19 @@ final class ChangeJob: ObservableObject {
                 case 0x02: phase = .failed("Cancelled on the KEY. Nothing was changed."); close(); return
                 case 0x03: phase = .failed("No answer on the KEY in time. Nothing was changed."); close(); return
                 case 0x05:
-                    phase = .failed(r.reason == 0x17
-                        ? "An earlier change to this login is still waiting. Open Favilla's Accounts and tap It works for it (or put the old one back on the KEY), then try again."
-                        : AppChannel.pwFailedText(r.reason))
+                    if r.reason == 0x17, flags != nil, round == 0 {
+                        flags = nil; askedTwice = true
+                        continue send
+                    }
+                    phase = .failed(AppChannel.pwFailedText(r.reason))
                     close(); return
                 default: phase = .failed("The KEY lost the request. Nothing was changed."); close(); return
                 }
             }
             phase = .failed("No answer on the KEY in time. Nothing was changed.")
             close()
+            return
+            }
         } catch {
             phase = .failed("\(error)")
             close()
@@ -233,6 +244,10 @@ struct NewPasswordView: View {
                     ForEach(Array(steps.enumerated()), id: \.offset) { _, s in StepRow(text: s.0, state: s.1) }
                 }
                 .padding(.horizontal, 2)
+                if case .asking(true) = job.phase, job.askedTwice {
+                    Text("An earlier change to this login was never confirmed, so the KEY asked again. Hold ENTER once more: it keeps the older copy it has and saves this password.")
+                        .font(Brand.small).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true)
+                }
                 if case .asking(true) = job.phase {
                     Text("The KEY keeps the old password until you tell Favilla the new one works.")
                         .font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)

@@ -198,7 +198,7 @@ final class KeyLink: NSObject, ObservableObject {
     /// Forget all phones gives the KEY a new address and name, and iOS keeps
     /// the dead entry, which no app can remove (issue #83, 27 Nov).
     @Published private(set) var pairTried = false
-    static let oldEntries = "Open Settings > Bluetooth on this iPhone, remove any old Favilla KEY entries (tap the i, then Forget This Device), then pair again."
+    static let oldEntries = "If the KEY says No phones are paired, it has nothing to forget and this iPhone is holding an old pairing: open Settings > Bluetooth on this iPhone, tap the i beside each Favilla KEY, tap Forget This Device, then pair again."
     private var adsSeen = 0, adsMatched = 0
     private var searchGen = 0
 
@@ -756,7 +756,7 @@ final class KeyLink: NSObject, ObservableObject {
     // Issue #83 (27 Nov): Forget all phones gives the KEY a new Bluetooth
     // address, so the iPhone's stale entry for the old one stops mattering.
     // The old text sent the owner through iPhone Settings first.
-    static let forgetOnPhone = "Your KEY no longer has this iPhone's pairing. On the KEY: Settings > Forget all phones, then PAIR A PHONE. Then tap PAIR here."
+    static let forgetOnPhone = "Your KEY no longer has this iPhone's pairing. On the KEY open Settings, then Forget phones (under Bluetooth in VAULT mode, under Network in NOSTR mode), then Pair a phone. Then tap PAIR here."
     static let oldFirmware = "Your KEY needs firmware 9g or later for this. If it has it, restart the KEY."
     static let unreadable = "The KEY's reply didn't make sense. Try again."
 

@@ -73,7 +73,7 @@ jobs:
           xcrun simctl install "$UDID" "$APP"
           BID=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP/Info.plist")
           mkdir -p shots
-          for m in unknown home-vault to-nostr vault vault-sheet vault-add vault-import vault-voice vault-voice-key settings-vault settings-nostr x-signin x-signin-name x-passkey-none x-newpw-choose x-newpw-new x-newpw-asking x-newpw-done x-save-user x-save-asking x-wait-key x-waits x-pair-search x-pair-none nostr nostr-connect nostr-profile; do
+          for m in unknown home-vault to-nostr vault vault-sheet vault-add vault-import vault-tidy vault-voice vault-voice-key settings-vault settings-nostr x-signin x-signin-name x-passkey-none x-newpw-choose x-newpw-new x-newpw-asking x-newpw-done x-save-user x-save-asking x-wait-key x-waits x-pair-search x-pair-none nostr nostr-connect nostr-profile; do
             xcrun simctl launch --terminate-running-process "$UDID" "$BID" -FavillaDemo "$m"
             # The profile run opens a profile at 14 s and its fetch can take 13 s more.
             if [ "$m" = nostr-profile ]; then sleep 40; elif [ "$m" = nostr-profiles ]; then sleep 175; else sleep 10; fi
@@ -81,7 +81,7 @@ jobs:
           done
           # Light mode (28 Nov): the screens that carry the palette.
           xcrun simctl ui "$UDID" appearance light || true
-          for m in home-vault vault vault-sheet vault-voice-key settings-vault x-signin x-newpw-choose; do
+          for m in home-vault vault vault-tidy vault-sheet vault-voice-key settings-vault x-signin x-newpw-choose; do
             xcrun simctl launch --terminate-running-process "$UDID" "$BID" -FavillaDemo "$m"
             sleep 10
             xcrun simctl io "$UDID" screenshot "shots/light-$m.png"

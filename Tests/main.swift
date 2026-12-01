@@ -476,6 +476,14 @@ do {
     check(Bunker.decodeInfo(twoKeys + hex("00")) == nil, "bunker: 0xBA trailing byte after the keys refused")
     check(Bunker.decodeInfo(info + hex("02") + Data(repeating: 0xA1, count: 32)) == nil, "bunker: 0xBA short key list refused")
     check(Bunker.infoWithKeys == hex("01"), "bunker: BUNKER_INFO asks with bit 0")
+    // Tidy duplicates (KEY 11hl, issue #107).
+    if case .success(let c)? = AppChannel.parseDupCount(hex("00 0300 0100 0c00".replacingOccurrences(of: " ", with: ""))) {
+        check(c == AppChannel.DupCount(extras: 3, choices: 1, unknown: 12), "tidy: DUP_COUNT read")
+    } else { check(false, "tidy: DUP_COUNT read") }
+    if case .failure(.status(0x06))? = AppChannel.parseDupCount(hex("06")) {} else { check(false, "tidy: DUP_COUNT busy") }
+    check(AppChannel.parseDupGroups(hex("0001") + hex("02") + Data(repeating: 0xA1, count: 8) + Data(repeating: 0xB2, count: 8)) == [[Data(repeating: 0xA1, count: 8), Data(repeating: 0xB2, count: 8)]], "tidy: DUP_GROUPS one group of two")
+    check(AppChannel.parseDupGroups(hex("0001") + hex("02") + Data(repeating: 0xA1, count: 8)) == nil && AppChannel.parseDupGroups(hex("0000")) == [], "tidy: DUP_GROUPS short refused, none is empty")
+    check(AppChannel.parsePwResult(hex("01") + Data(repeating: 0, count: 8) + hex("00") + hex("0300"))?.deleted == 3 && AppChannel.parsePwResult(hex("01") + Data(repeating: 0, count: 9))?.deleted == 0, "tidy: PW_RESULT's deleted count, and an older KEY's 10 bytes")
     // One login is one family (1 Dec): the KEY's savedName rule.
     check(NewPassword.family("https://accounts.google.com/signin") == "google.com", "family: accounts.google.com")
     check(NewPassword.family("myaccount.google.com") == "google.com" && NewPassword.family("www.google.com") == "google.com", "family: myaccount and www")

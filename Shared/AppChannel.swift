@@ -121,7 +121,7 @@ enum AppChannel {
     static let rErr: UInt8 = 0xBF
 
     /// Answers whose body is encrypted.
-    static let encrypted: Set<UInt8> = [rLogin, rCtap, rList, rOtp, rApi, rHealth, rGenPw, rFind, rListState, rListAnswer]
+    static let encrypted: Set<UInt8> = [rLogin, rCtap, rList, rOtp, rApi, rHealth, rGenPw, rFind, rListState, rListAnswer, rDupCount, rDupGroups]
 
     // The account list cache (KEY 11gm, issues #92 and #93). VAULT mode, VAULT
     // PIN in; none of the three shows anything on the KEY.
@@ -131,6 +131,51 @@ enum AppChannel {
     static let rFind: UInt8 = 0xC2
     static let rListState: UInt8 = 0xC3
     static let rListAnswer: UInt8 = 0xC4
+
+    // Tidy duplicates (KEY 11hl, issue #107). VAULT mode, VAULT PIN in. The
+    // KEY compares the passwords; none leaves it.
+    static let cDupCount: UInt8 = 0x55     // none -> rDupCount [status][extras 2][choices 2][unknown 2], no screen
+    static let cDupTidy: UInt8 = 0x56      // none -> 0xB1 [status], a held ENTER, then PW_RESULT
+    static let cDupGroups: UInt8 = 0x57    // none -> rDupGroups [status][n] then [k][id 8 x k] per group
+    static let rDupCount: UInt8 = 0xC5
+    static let rDupGroups: UInt8 = 0xC6
+
+    /// What the KEY counts: copies a tidy would delete, groups with the same
+    /// site and username but different passwords (never touched), and logins
+    /// it has not read since the unlock and so could not compare.
+    struct DupCount: Equatable { var extras = 0, choices = 0, unknown = 0 }
+    /// nil: the body is not a DUP_COUNT answer. `.failure`: the KEY's status.
+    static func parseDupCount(_ b: Data) -> Result<DupCount, BodyFailure>? {
+        let v = [UInt8](b)
+        guard let st = v.first else { return nil }
+        guard st == 0x00 else { return .failure(.status(st)) }
+        guard v.count >= 7 else { return nil }
+        func u16(_ i: Int) -> Int { Int(v[i]) | Int(v[i + 1]) << 8 }
+        return .success(DupCount(extras: u16(1), choices: u16(3), unknown: u16(5)))
+    }
+    /// The choice groups, each a list of LIST v2 ids. nil: unreadable or refused.
+    static func parseDupGroups(_ b: Data) -> [[Data]]? {
+        let v = [UInt8](b)
+        guard v.count >= 2, v[0] == 0x00 else { return nil }
+        var out: [[Data]] = [], o = 2
+        for _ in 0..<Int(v[1]) {
+            guard o < v.count else { return nil }
+            let k = Int(v[o]); o += 1
+            guard k <= 16, o + k * 8 <= v.count else { return nil }
+            out.append((0..<k).map { Data(v[(o + $0 * 8)..<(o + ($0 + 1) * 8)]) })
+            o += k * 8
+        }
+        return o == v.count ? out : nil
+    }
+    static func dupTidyAck(_ st: UInt8) -> String {
+        switch st {
+        case 0x03: return "Nothing to tidy: the KEY found no extra copies."
+        case 0x05: return "Your KEY is locked. Enter the VAULT PIN on it."
+        case 0x06: return "The KEY is busy with another job. Try again in a moment."
+        case 0x04: return "The KEY isn't in VAULT mode."
+        default: return String(format: "The KEY refused (0x%02X). Tidying needs KEY firmware 11hl or later.", st)
+        }
+    }
 
     struct FindPage: Equatable {
         var flags: UInt8
@@ -483,11 +528,12 @@ enum AppChannel {
         var state: UInt8      // 0 asking, 1 done, 2 declined, 3 timed out, 4 changed meanwhile, 5 failed, 6 no job
         var id: Data
         var reason: UInt8
+        var deleted = 0       // 11hl: the copies a delete or a tidy removed
     }
     static func parsePwResult(_ b: Data) -> PwResult? {
         let v = [UInt8](b)
         guard v.count >= 10 else { return nil }
-        return PwResult(state: v[0], id: Data(v[1..<9]), reason: v[9])
+        return PwResult(state: v[0], id: Data(v[1..<9]), reason: v[9], deleted: v.count >= 12 ? Int(v[10]) | Int(v[11]) << 8 : 0)
     }
 
     /// Why a save ended as failed (PW_RESULT state 5). 11eo (issue #75): the

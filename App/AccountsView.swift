@@ -53,6 +53,75 @@ final class AccountsModel: ObservableObject {
 
     func close() { session?.close(); session = nil }
 
+    // MARK: Tidy duplicates (KEY 11hl, issue #107)
+
+    /// What the KEY counted last. nil: not asked yet, or an older KEY.
+    @Published private(set) var dup: AppChannel.DupCount?
+    /// The logins saved with different passwords, in the KEY's groups.
+    @Published private(set) var dupGroups: [[Data]] = []
+    var dupIds: Set<Data> { Set(dupGroups.joined()) }
+    @Published var tidyNote = ""
+    private var lastDeleted = 0
+    private var counting = false
+
+    /// Ask the KEY how many extra copies it holds, once the list is in. Quiet:
+    /// nothing on the KEY's screen, and nothing here unless there is something.
+    func countDups() {
+        if Demo.mode != nil { if Demo.mode == "vault-tidy" { dup = .init(extras: 3, choices: 1, unknown: 12) }; return }
+        guard !counting else { return }
+        counting = true
+        Task {
+            defer { counting = false }
+            for _ in 0..<40 where !busy.isEmpty || peeking { try? await Task.sleep(nanoseconds: 250_000_000) }
+            guard busy.isEmpty, !peeking, session != nil, UIApplication.shared.applicationState == .active else { return }
+            peeking = true
+            defer { peeking = false }
+            guard let s = session else { return }
+            do {
+                var got: AppChannel.DupCount?
+                for round in 0..<2 {
+                    let a = try await s.request(AppChannel.cDupCount, Data(), timeout: 8)
+                    guard a.rsp == AppChannel.rDupCount, let r = AppChannel.parseDupCount(a.body) else { dup = nil; dupGroups = []; return }   // an older KEY
+                    if case .success(let c) = r { got = c; break }
+                    if case .failure(.status(0x06)) = r, round == 0 { try await Task.sleep(nanoseconds: 1_500_000_000); continue }
+                    return
+                }
+                guard let c = got else { return }
+                var groups: [[Data]] = []
+                if c.choices > 0 {
+                    let g = try await s.request(AppChannel.cDupGroups, Data(), timeout: 8)
+                    if g.rsp == AppChannel.rDupGroups { groups = AppChannel.parseDupGroups(g.body) ?? [] }
+                }
+                dup = c; dupGroups = groups
+                note("duplicates: \(c.extras) extra, \(c.choices) with different passwords, \(c.unknown) not compared")
+            } catch {
+                note("duplicates: \(error)")
+            }
+        }
+    }
+
+    /// DUP_TIDY: one held ENTER on the KEY deletes every extra copy.
+    func tidy() {
+        tidyNote = ""
+        Task {
+            lastDeleted = 0
+            let why = await job("Tidying…") { s in
+                let a = try await s.request(AppChannel.cDupTidy, Data(), timeout: 10)
+                guard a.rsp == AppChannel.rAck, let st = a.body.first else {
+                    return ("Tidying needs KEY firmware 11hl or later.", false)
+                }
+                guard st == 0x00 else { return (AppChannel.dupTidyAck(st), st == 0x03) }
+                self.asking = "It shows TIDY DUPLICATES with the number of extra copies. Hold ENTER there for 2 seconds to delete them, or BACK to keep them."
+                self.note("tidy: asked on the KEY")
+                let r = try await self.result(s)
+                self.note("tidy: " + (r ?? "done, \(self.lastDeleted) deleted"))
+                return (r, true)
+            }
+            tidyNote = why ?? (lastDeleted > 0 ? "Deleted \(lastDeleted) extra cop\(lastDeleted == 1 ? "y" : "ies")." : "Tidied.")
+            if why == nil { dup = nil }       // counted again when the list is back in
+        }
+    }
+
     // MARK: Keeping the list fresh (30 Nov)
 
     private var peeking = false
@@ -121,6 +190,7 @@ final class AccountsModel: ObservableObject {
     private func show(_ got: [AppChannel.ListEntry], keyboard: Bool) {
         entries = got.filter { !$0.passkey }
         passkeySites = Set(got.filter { $0.passkey }.map { NewPassword.host($0.site) })
+        countDups()
         oldFirmware = !entries.isEmpty && entries.allSatisfy { $0.health == nil }
         // The list above the keyboard (when on) follows the KEY's: this is
         // where iOS learns which sites have a code, so Favilla shows on
@@ -132,7 +202,7 @@ final class AccountsModel: ObservableObject {
     /// The list: from this iPhone's copy when the KEY says nothing changed
     /// (LIST_STATE, 11gm), else LIST with health, all pages.
     func load() {
-        if Demo.mode != nil { entries = Demo.accounts; passkeySites = Demo.passkeySites; return }
+        if Demo.mode != nil { entries = Demo.accounts; passkeySites = Demo.passkeySites; countDups(); return }
         guard busy.isEmpty else { return }
         busy = "Reading the KEY's list…"
         status = ""
@@ -617,7 +687,7 @@ final class AccountsModel: ObservableObject {
             guard a.rsp == AppChannel.rAck, let r = AppChannel.parsePwResult(a.body) else { return "The KEY's answer couldn't be read." }
             switch r.state {
             case 0x00: continue
-            case 0x01: return nil
+            case 0x01: lastDeleted = r.deleted; return nil
             case 0x02: return "Cancelled on the KEY. Nothing was changed."
             case 0x03: return "No answer on the KEY in time. Nothing was changed."
             case 0x04: return "That entry changed on the KEY meanwhile. The list has been read again."
@@ -764,7 +834,7 @@ struct AccountsView: View {
     @StateObject private var m = AccountsModel()
     @State private var picked: PickedAccount?
     @State private var filter = ""
-    enum Scope { case all, attention, code }
+    enum Scope { case all, attention, code, dups }
     @State private var scope: Scope = .all
     @State private var qr: SetupKeyQR.Prefill?
     @State private var adding = false
@@ -785,6 +855,13 @@ struct AccountsView: View {
             case .all: return true
             case .attention: return VaultHealth.needsAttention(e.health)
             case .code: return e.health?.hasCode == true
+            case .dups: return e.id.map(m.dupIds.contains) == true
+            }
+        }
+        if scope == .dups {   // the copies of one login side by side
+            return scoped.sorted { a, b in
+                let fa = NewPassword.family(a.site), fb = NewPassword.family(b.site)
+                return fa != fb ? fa < fb : (a.user.lowercased(), a.site) < (b.user.lowercased(), b.site)
             }
         }
         let list = f.isEmpty ? scoped : scoped.filter { $0.site.lowercased().contains(f) || $0.user.lowercased().contains(f) }
@@ -813,6 +890,7 @@ struct AccountsView: View {
                     if !m.status.isEmpty {
                         Text(m.status).font(Brand.small).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true).padding(.horizontal, 16)
                     }
+                    if !selecting { tidyCard }
                     if !selecting { changesCard }
                     if m.entries.count > 8 {
                         HStack(spacing: 10) {
@@ -832,6 +910,7 @@ struct AccountsView: View {
                             chip("All", nil, .all)
                             chip("Needs attention", n > 0 ? n : nil, .attention)
                             chip("Has a code", nil, .code)
+                            if scope == .dups { chip("Different passwords", m.dupIds.isEmpty ? nil : m.dupIds.count, .dups) }
                         }
                         .padding(.horizontal, 16)
                     }
@@ -948,6 +1027,61 @@ struct AccountsView: View {
 
     /// Password changes still holding their old copy (18 Nov): one tap to say
     /// the new one works, right at the top, instead of finding the login.
+    /// Extra copies of logins (KEY 11hl, issue #107): one login saved under
+    /// several of a site's addresses. The KEY compares; one held ENTER tidies.
+    @ViewBuilder private var tidyCard: some View {
+        if let d = m.dup, d.extras > 0 || d.choices > 0 || !m.tidyNote.isEmpty {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("TIDY UP").font(Brand.label).tracking(2).foregroundStyle(Brand.brass)
+                if d.extras > 0 {
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("\(d.extras) extra cop\(d.extras == 1 ? "y" : "ies")").font(Brand.font(16, .semibold)).foregroundStyle(Brand.ink)
+                            Text("of logins you already have").font(Brand.small).foregroundStyle(Brand.grey)
+                        }
+                        Spacer()
+                        Button { m.tidy() } label: {
+                            Text("Tidy up").font(Brand.font(13, .semibold)).foregroundStyle(Brand.onBrass)
+                                .padding(.horizontal, 14).frame(minHeight: 36)
+                                .background(Brand.brassFill).clipShape(Capsule())
+                        }
+                        .disabled(!m.busy.isEmpty)
+                    }
+                }
+                if !m.asking.isEmpty && m.busy == "Tidying…" { WaitCard(title: "Check your KEY", detail: m.asking) }
+                if d.choices > 0 {
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("\(d.choices) login\(d.choices == 1 ? "" : "s") saved with different passwords").font(Brand.font(16, .semibold)).foregroundStyle(Brand.ink)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Text("Yours to choose: the KEY never deletes these").font(Brand.small).foregroundStyle(Brand.grey)
+                        }
+                        Spacer()
+                        Button { scope = scope == .dups ? .all : .dups } label: {
+                            Text(scope == .dups ? "Show all" : "Show").font(Brand.font(13, .semibold)).foregroundStyle(Brand.brass)
+                                .padding(.horizontal, 14).frame(minHeight: 36)
+                                .overlay(Capsule().stroke(Brand.brass, lineWidth: 1))
+                        }
+                        .disabled(m.dupIds.isEmpty)
+                    }
+                }
+                if !m.tidyNote.isEmpty { Text(m.tidyNote).font(Brand.small).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true) }
+                if d.extras > 0 {
+                    Text("An extra copy has the same site, username and password as another. The KEY compares them itself, keeps one of each and deletes the rest when you hold ENTER on it.")
+                        .font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
+                }
+                if d.unknown > 0 {
+                    Text("\(d.unknown) login\(d.unknown == 1 ? " has" : "s have") not been compared yet: the KEY has not opened \(d.unknown == 1 ? "it" : "them") since it was unlocked. Check breaches opens more of them.")
+                        .font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(16)
+            .background(Brand.card)
+            .clipShape(RoundedRectangle(cornerRadius: 14))
+            .padding(.horizontal, 16)
+        }
+    }
+
     @ViewBuilder private var changesCard: some View {
         let waiting = m.entries.compactMap { e in m.oldCopy(of: e).map { (login: e, old: $0) } }
         if !waiting.isEmpty {

@@ -381,6 +381,18 @@ do {   // issue #9: a 1.2 KB answer in three notifications (MTU 527: 8 + 8 + 4 r
         check(p.items.first?.site == "github.com" && p.items.first?.note == "two / lines", "11bf: site normalised, note line break folded")
         check(p.items.contains { $0.kind == .code && $0.site == "github.com" && $0.user == "favillakey" }, "11bf: code saved under the login's site")
         check(p.skipped.contains { $0.why == "already on the KEY" } && p.skipped.contains { $0.why.contains("HOTP") }, "11bf: duplicate and HOTP skipped")
+        // 1 Dec: one login listed under several of a site's addresses is one entry.
+        let fam = [VaultImport.Row(url: "https://accounts.google.com/signin", user: "me@x.com", pass: "pw1", otp: "JBSWY3DPEHPK3PXP"),
+                   VaultImport.Row(url: "https://myaccount.google.com", user: "ME@x.com", pass: "pw1"),
+                   VaultImport.Row(url: "https://www.google.com", user: "me@x.com", pass: "other"),
+                   VaultImport.Row(url: "https://mail.example.com", user: "me", pass: "pw")]
+        var held = VaultImport.OnKey(); held.pairs.insert(VaultImport.key("example.com", "me"))
+        let fp = VaultImport.plan(fam, source: "t", onKey: held)
+        check(fp.items.filter { $0.kind == .password }.map(\.site) == ["accounts.google.com", "google.com"], "family: the same password twice is one entry; a different password keeps its own")
+        check(fp.skipped.contains { $0.why.hasPrefix("same login as") } && fp.skipped.contains { $0.why == "already on the KEY" }, "family: twin skipped, and a login the KEY holds under the main name")
+        let fp2 = VaultImport.plan(Array(fam.prefix(2)), source: "t", onKey: VaultImport.OnKey())
+        check(fp2.passwords == 1 && fp2.items.first?.site == "google.com", "family: the one entry takes the site's main name")
+        check(fp2.items.contains { $0.kind == .code && $0.site == "google.com" }, "family: the code follows its login")
         let apple = VaultImport.rows(csv: "Title,URL,Username,Password,Notes,OTPAuth\r\nX,https://x.com/,a,b,,\r\n")
         check(apple?.source == "Apple Passwords" && apple?.rows.first?.url == "https://x.com/", "11bf: Apple Passwords CSV read")
         let st = VaultImport.parseStatus(Data([2, 0, 3, 0, 1, 0, 0x12]))

@@ -92,11 +92,17 @@ enum VaultImport {
         init() {}
     }
 
-    static func key(_ site: String, _ user: String) -> String { site.lowercased() + "\u{1}" + user.lowercased() }
+    /// One login is one site family and username (1 Dec): accounts.google.com
+    /// and myaccount.google.com are both google.com. A name that is not a host
+    /// is its own family.
+    static func key(_ site: String, _ user: String) -> String { NewPassword.family(site) + "\u{1}" + user.lowercased() }
 
     static func plan(_ rows: [Row], source: String, onKey: OnKey) -> Plan {
         var p = Plan(source: source)
         var seen = onKey.pairs, codeSeen = onKey.codeSites
+        // Logins taken from this file: family and username, to each password and the item that holds it.
+        var taken: [String: [(pass: String, item: Int, site: String)]] = [:]
+        var merged: [Int: String] = [:]      // items that stand for several addresses, and the site's main name
         for r in rows {
             let site = normSite(r.url, r.name)
             let label = r.user.isEmpty ? (site.isEmpty ? "(no name)" : site) : "\(site.isEmpty ? "(no name)" : site) (\(r.user))"
@@ -109,12 +115,21 @@ enum VaultImport {
             } else if seen.contains(key(site, r.user)) {
                 p.skipped.append(Skipped(label: label, why: "already on the KEY"))
                 passwordSite = site      // a code can still link to the existing entry
+            } else if let twin = taken[key(site, r.user)]?.first(where: { $0.pass == r.pass }) {
+                // The same login listed under another of the site's addresses:
+                // one entry, under the site's main name where that fits.
+                p.skipped.append(Skipped(label: label, why: "same login as \(twin.site)"))
+                merged[twin.item] = NewPassword.family(site)
+                passwordSite = p.items[twin.item].site
+            } else if taken[key(site, r.user)]?.contains(where: { $0.site.lowercased() == site.lowercased() }) == true {
+                p.skipped.append(Skipped(label: label, why: "listed twice with different passwords: the first is kept"))
+                passwordSite = site
             } else {
                 var it = Item(kind: .password, site: site, user: r.user, pass: r.pass)
                 (it.note, it.noteCut) = fitNote(r.note.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n"),
                                                  room: min(AppChannel.pwFieldMax, AppChannel.pwAllMax - bytes(site) - bytes(r.user) - bytes(r.pass)))
                 p.items.append(it)
-                seen.insert(key(site, r.user))
+                taken[key(site, r.user), default: []].append((r.pass, p.items.count - 1, site))
                 passwordSite = site
             }
             // The one-time code, saved under the same site so the login links to it.
@@ -135,6 +150,15 @@ enum VaultImport {
                 p.items.append(Item(kind: .code, site: s, user: account, digits: c.digits, period: c.period, secret: c.secret))
                 codeSeen.insert(s.lowercased())
             }
+        }
+        // An entry that stands for several of a site's addresses takes the site's
+        // main name, unless another entry already has that name and username.
+        for (i, main) in merged.sorted(by: { $0.key < $1.key }) {
+            let it = p.items[i]
+            guard main != it.site, fitWhy(site: main, user: it.user, pass: it.pass) == nil,
+                  !p.items.contains(where: { $0.kind == .password && $0.site.lowercased() == main && $0.user.lowercased() == it.user.lowercased() }) else { continue }
+            for k in p.items.indices where p.items[k].kind == .code && p.items[k].site == it.site { p.items[k].site = main }
+            p.items[i].site = main
         }
         if p.items.count > maxItems {
             for it in p.items[maxItems...] { p.skipped.append(Skipped(label: it.label + (it.kind == .code ? ", code" : ""), why: "over the 300 the KEY takes in one import")) }

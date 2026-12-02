@@ -93,6 +93,7 @@ struct ModeHome: View {
     var route: KeyRoute
     var onSettings: () -> Void
     var open: (Door) -> Void
+    var openBitcoin: () -> Void = {}
     @ObservedObject private var life = KeyLife.shared
     @State private var appPaired = KeyLink.appPaired
     @Environment(\.scenePhase) private var phase
@@ -127,21 +128,28 @@ struct ModeHome: View {
                     VStack(spacing: 12) {
                         card(.vault, "Passwords, passkeys and one-time codes. Sign in to sites and apps with a press on the KEY.")
                         card(.nostr, "Notes, messages and secure chat, signed by the KEY. Sign for other Nostr apps too.")
-                        HStack(alignment: .center, spacing: 16) {
-                            modeIcon("ModeBitcoin", Brand.grey)
-                            VStack(alignment: .leading, spacing: 10) {
-                                HStack {
-                                    Text("BITCOIN").font(Brand.font(19, .bold)).tracking(2).foregroundStyle(Brand.grey)
-                                    Spacer()
-                                    Text("LATER").font(Brand.label).tracking(2).foregroundStyle(Brand.grey)
+                        // BITCOIN (2 Dec 2026): a watch-only wallet; the KEY signs by QR code in its
+                        // BITCOIN door, radios off, so there is no "KEY IS HERE" for this one.
+                        Button(action: openBitcoin) {
+                            HStack(alignment: .center, spacing: 16) {
+                                modeIcon("ModeBitcoin", Brand.ink)
+                                VStack(alignment: .leading, spacing: 10) {
+                                    HStack {
+                                        Text("BITCOIN").font(Brand.font(19, .bold)).tracking(2).foregroundStyle(Brand.ink)
+                                        Spacer()
+                                        Text("SIGNS BY QR").font(Brand.label).tracking(2).foregroundStyle(Brand.grey)
+                                    }
+                                    Text("A watch-only wallet on the phone. The KEY signs offline, single-sig or multisig.")
+                                        .font(Brand.body).foregroundStyle(Brand.grey).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                                 }
-                                Text("A wallet on the phone that the KEY signs for. Not built yet.")
-                                    .font(Brand.body).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
                             }
+                            .padding(18)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Brand.card)
+                            .clipShape(RoundedRectangle(cornerRadius: 14))
+                            .overlay(RoundedRectangle(cornerRadius: 14).stroke(Brand.line, lineWidth: 1))
                         }
-                        .padding(18)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Brand.line, style: StrokeStyle(lineWidth: 1, dash: [5, 4])))
+                        .buttonStyle(.plain)
                     }
                     KeyCard(link: link, appPaired: $appPaired, compact: true)
                 }

@@ -1,0 +1,714 @@
+// BitcoinViews.swift - BITCOIN mode: a watch-only wallet in the Favilla style
+// that the KEY signs for, the way Sparrow works with an air-gapped signer.
+// Wallets come in by QR from the KEY's export pages; payments go to the KEY as
+// an animated PSBT QR and come back the same way; nothing but public keys and
+// transactions is ever on the iPhone.
+//
+// On the KEY (favilla-key-firmware, the BTC door): SIGN scans a PSBT, WALLETS
+// exports the single-sig wallet and the cosigner key and imports a multisig
+// wallet, RECEIVE verifies an address.
+import SwiftUI
+
+// MARK: - Small parts
+
+private struct Panel<Content: View>: View {
+    @ViewBuilder var content: Content
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) { content }
+            .padding(16).frame(maxWidth: .infinity, alignment: .leading)
+            .background(Brand.card).clipShape(RoundedRectangle(cornerRadius: 14))
+    }
+}
+
+private func label(_ s: String) -> some View { Text(s.uppercased()).font(Brand.label).tracking(2).foregroundStyle(Brand.grey) }
+private func note(_ s: String) -> some View { Text(s).font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true) }
+
+private func kindText(_ d: Descriptor) -> String {
+    d.isMultisig ? "\(d.threshold) of \(d.keys.count) multisig" : "Single-sig · KEY \(d.keys[0].fingerprint.hex)"
+}
+
+/// "0.01250000 BTC" with the leading digits strong and the rest quiet, as wallets write it.
+private struct BTCText: View {
+    let sats: UInt64
+    var size: CGFloat = 30
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text(Amount.btc(sats)).font(Brand.font(size, .bold)).foregroundStyle(Brand.ink).monospacedDigit().lineLimit(1).minimumScaleFactor(0.6)
+            Text("BTC").font(Brand.font(size * 0.42, .semibold)).tracking(1.5).foregroundStyle(Brand.brass)
+        }
+    }
+}
+
+// MARK: - Home: the wallets
+
+struct BitcoinHome: View {
+    var onClose: () -> Void
+    @ObservedObject private var store = BitcoinStore.shared
+    @State private var adding = Demo.mode == "btc-add"
+    @State private var showServer = Demo.mode == "btc-server"
+    @State private var open: UUID? = (Demo.mode?.hasPrefix("btc-wallet") == true || Demo.mode?.hasPrefix("btc-send") == true || Demo.mode == "btc-receive") ? BitcoinStore.shared.wallets.first?.id : nil
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Bitcoin").font(Brand.headline).foregroundStyle(Brand.ink)
+                        note("Watch here, sign on the KEY. The KEY signs offline in its BITCOIN door, by QR code.")
+                    }
+                    ForEach(store.wallets) { w in
+                        Button { open = w.id } label: { walletCard(w) }.buttonStyle(.plain)
+                    }
+                    if store.wallets.isEmpty {
+                        Panel {
+                            Text("No wallet yet").font(Brand.font(17, .semibold)).foregroundStyle(Brand.ink)
+                            note("Add the wallet your KEY already holds: the KEY shows it as a QR code and the iPhone reads it. Only public keys cross; the KEY keeps the keys that spend.")
+                        }
+                    }
+                    BrandButton(title: "ADD A WALLET") { adding = true }
+                    Panel {
+                        label("Server")
+                        Text(store.usingPublic ? "A public server" : store.server.text).font(Brand.font(16, .semibold)).foregroundStyle(Brand.ink)
+                        note(store.usingPublic
+                             ? "Balances and history come from a public Electrum server (the ones Sparrow lists). It can see which addresses are this wallet's, though never a key. Your own server keeps that to yourself."
+                             : "Balances and history come from your own Electrum server.")
+                        Button(store.usingPublic ? "Use my own server" : "Change the server") { showServer = true }.font(Brand.font(15, .semibold)).foregroundStyle(Brand.brass)
+                    }
+                }
+                .padding(20)
+            }
+            .background(Brand.bg.ignoresSafeArea())
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(Brand.bg, for: .navigationBar)
+            .toolbar {
+                ToolbarItem(placement: .principal) { Lockup(mark: 22, word: 15) }
+                ToolbarItem(placement: .cancellationAction) { Button("Home", action: onClose).foregroundStyle(Brand.brass) }
+            }
+            .navigationDestination(item: $open) { id in WalletPage(id: id) }
+            .sheet(isPresented: $adding) { AddWallet(onDone: { w in adding = false; if let w { open = w.id } }) }
+            .sheet(isPresented: $showServer) { ServerSheet() }
+        }
+        .tint(Brand.brass)
+    }
+
+    private func walletCard(_ w: BitcoinWallet) -> some View {
+        let v = store.view(w)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(w.name).font(Brand.font(18, .bold)).foregroundStyle(Brand.ink).lineLimit(1)
+                Spacer()
+                Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(Brand.grey)
+            }
+            Text(w.parsed.map(kindText) ?? "Unreadable wallet").font(Brand.small).foregroundStyle(Brand.grey)
+            BTCText(sats: v?.balance ?? 0, size: 24)
+            if w.data.syncedAt == 0 { Text("Not read from the server yet").font(Brand.small).foregroundStyle(Brand.faint) }
+        }
+        .padding(18).frame(maxWidth: .infinity, alignment: .leading)
+        .background(Brand.card).clipShape(RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Brand.line, lineWidth: 1))
+    }
+}
+
+// MARK: - The server
+
+struct ServerSheet: View {
+    @ObservedObject private var store = BitcoinStore.shared
+    @Environment(\.dismiss) private var dismiss
+    @State private var text = ""
+    @State private var problem: String?
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack { Text("Electrum server").font(Brand.headline).foregroundStyle(Brand.ink); Spacer(); Button("Close") { dismiss() }.foregroundStyle(Brand.grey) }
+                note("The wallet reads its transactions from an Electrum server, as Sparrow does. Enter your own (Fulcrum, electrs or ElectrumX on your node) as host:port. Port 50002 with TLS is assumed.")
+                Panel {
+                    label("Your server")
+                    TextField("node.example.com:50002", text: $text).font(Brand.body).foregroundStyle(Brand.ink)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
+                    if let p = problem { Text(p).font(Brand.small).foregroundStyle(Brand.danger) }
+                }
+                BrandButton(title: "USE THIS SERVER") {
+                    guard let s = ElectrumServer(parse: text) else { problem = "That isn't a server address. Write it as host:port."; return }
+                    store.setServer(s); dismiss()
+                }
+                .disabled(text.trimmingCharacters(in: .whitespaces).isEmpty)
+                if !store.usingPublic { BrandButton(title: "GO BACK TO A PUBLIC SERVER", filled: false) { store.setServer(nil); dismiss() } }
+                note("A server that signs its own certificate is remembered the first time and refused if it ever shows a different one. Whatever the server says, every transaction is checked against its id, and nothing is signed without the KEY showing it to you.")
+            }
+            .padding(20)
+        }
+        .background(Brand.bg.ignoresSafeArea())
+        .onAppear { if !store.usingPublic { text = store.server.text } }
+    }
+}
+
+// MARK: - Adding a wallet
+
+struct AddWallet: View {
+    var onDone: (BitcoinWallet?) -> Void
+    @ObservedObject private var store = BitcoinStore.shared
+    enum Step { case choose, scanSingle, multisig, scanCosigner, scanImport, paste }
+    @State private var step: Step = Demo.mode == "btc-multisig" ? .multisig : .choose
+    @State private var name = ""
+    @State private var cosigners: [DescriptorKey] = Demo.mode == "btc-multisig" ? (Descriptor(parse: BitcoinDemo.single)?.keys ?? []) : []
+    @State private var threshold = 2
+    @State private var pasted = ""
+    @State private var problem: String?
+
+    var body: some View {
+        switch step {
+        case .scanSingle:
+            QRScanner(hint: "On the KEY: BITCOIN > WALLETS > Single-sig > Export. Scan the first page.", onResult: gotSingle, onCancel: { step = .choose })
+        case .scanCosigner:
+            QRScanner(hint: "On the KEY: BITCOIN > WALLETS > Export cosigner key. Scan the first page.", onResult: gotCosigner, onCancel: { step = .multisig })
+        case .scanImport:
+            QRScanner(hint: "Scan a wallet's descriptor, or the multisig file another wallet app shows as a QR code.", onResult: gotImport, onCancel: { step = .choose })
+        default:
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    HStack { Text(step == .multisig ? "New multisig wallet" : "Add a wallet").font(Brand.headline).foregroundStyle(Brand.ink); Spacer(); Button("Close") { onDone(nil) }.foregroundStyle(Brand.grey) }
+                    if let p = problem { Text(p).font(Brand.small).foregroundStyle(Brand.danger).fixedSize(horizontal: false, vertical: true) }
+                    if step == .choose { choose } else if step == .multisig { multisig } else { paste }
+                }
+                .padding(20)
+            }
+            .background(Brand.bg.ignoresSafeArea())
+        }
+    }
+
+    private func option(_ title: String, _ text: String, _ go: @escaping () -> Void) -> some View {
+        Button(action: go) {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title).font(Brand.font(17, .semibold)).foregroundStyle(Brand.ink)
+                    Text(text).font(Brand.small).foregroundStyle(Brand.grey).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer()
+                Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(Brand.grey)
+            }
+            .padding(16).background(Brand.card).clipShape(RoundedRectangle(cornerRadius: 14))
+            .overlay(RoundedRectangle(cornerRadius: 14).stroke(Brand.line, lineWidth: 1))
+        }.buttonStyle(.plain)
+    }
+
+    @ViewBuilder private var choose: some View {
+        option("Your KEY's wallet", "Single-sig. The KEY shows its wallet as a QR code and the iPhone reads it.") { problem = nil; step = .scanSingle }
+        option("A new multisig wallet", "Several signers, any m of n to spend: KEYs, or other signing devices. Each one shows its cosigner key.") { problem = nil; step = .multisig }
+        option("A wallet made elsewhere", "Scan a descriptor or a multisig file from Sparrow or another wallet app.") { problem = nil; step = .scanImport }
+        option("Paste a descriptor", "wpkh([fingerprint/84h/0h/0h]xpub...) or wsh(sortedmulti(...)).") { problem = nil; step = .paste }
+    }
+
+    @ViewBuilder private var multisig: some View {
+        Panel {
+            label("Name")
+            TextField("Family vault", text: $name).font(Brand.body).foregroundStyle(Brand.ink)
+        }
+        Panel {
+            label("Signers")
+            if cosigners.isEmpty { note("None yet. Add each signer's cosigner key, 2 to 7 of them.") }
+            ForEach(Array(cosigners.enumerated()), id: \.offset) { i, k in
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Signer \(i + 1) · \(k.fingerprint.hex)").font(Brand.font(15, .semibold)).foregroundStyle(Brand.ink)
+                        Text("m/" + BIP32Path.text(k.path)).font(Brand.small).foregroundStyle(Brand.grey)
+                    }
+                    Spacer()
+                    Button("Remove") { cosigners.remove(at: i); threshold = min(threshold, max(1, cosigners.count)) }.font(Brand.small).foregroundStyle(Brand.danger)
+                }
+            }
+            if cosigners.count < 7 { Button("Scan a signer's key") { problem = nil; step = .scanCosigner }.font(Brand.font(15, .semibold)).foregroundStyle(Brand.brass) }
+        }
+        if cosigners.count >= 2 {
+            Panel {
+                label("Signatures needed to spend")
+                Stepper("\(min(threshold, cosigners.count)) of \(cosigners.count)", value: $threshold, in: 1...cosigners.count).font(Brand.font(17, .semibold)).foregroundStyle(Brand.ink)
+            }
+        }
+        BrandButton(title: "CREATE THE WALLET") {
+            let d = Descriptor(kind: .wshSortedMulti(min(threshold, cosigners.count)), keys: cosigners)
+            onDone(store.add(name: name, d))
+        }
+        .disabled(cosigners.count < 2)
+        note("After this the app shows the wallet as a QR code for each KEY to register (BITCOIN > WALLETS > Import multisig). A KEY signs only for a multisig wallet it has registered.")
+    }
+
+    @ViewBuilder private var paste: some View {
+        Panel {
+            label("Descriptor")
+            TextField("wpkh([73c5da0a/84h/0h/0h]xpub...)", text: $pasted, axis: .vertical).font(Brand.small).foregroundStyle(Brand.ink)
+                .lineLimit(3...8).textInputAutocapitalization(.never).autocorrectionDisabled()
+        }
+        BrandButton(title: "ADD") {
+            if let d = Descriptor(parse: pasted) { onDone(store.add(name: name, d)) }
+            else if let c = Exchange.descriptor(multisigConfig: pasted) { onDone(store.add(name: c.name, c.descriptor)) }
+            else { problem = "That isn't a descriptor this wallet reads. It takes wpkh(...) and wsh(sortedmulti(...)), with the fingerprint and path in square brackets." }
+        }
+        .disabled(pasted.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    }
+
+    private func offered(_ s: Scanned) -> [Exchange.OfferedKey] {
+        switch s {
+        case .text(let t): return Exchange.keys(text: t)
+        case .ur(let type, let cbor): return Exchange.keys(type: type, payload: cbor)
+        }
+    }
+
+    private func gotSingle(_ s: Scanned) {
+        guard let k = offered(s).first(where: { !$0.multisig }) else {
+            problem = "That code has no single-sig wallet in it. On the KEY: BITCOIN > WALLETS > Single-sig > Export."; step = .choose; return
+        }
+        onDone(store.add(name: "Favilla KEY", Descriptor(kind: .wpkh, keys: [k.key])))
+    }
+
+    private func gotCosigner(_ s: Scanned) {
+        step = .multisig
+        guard let k = offered(s).first(where: { $0.multisig }) else { problem = "That code has no cosigner key in it. On the KEY: BITCOIN > WALLETS > Export cosigner key."; return }
+        if cosigners.contains(where: { $0.key.publicKey == k.key.key.publicKey }) { problem = "That signer is already in the list."; return }
+        problem = nil
+        cosigners.append(k.key)
+        threshold = min(max(threshold, 1), cosigners.count)
+    }
+
+    private func gotImport(_ s: Scanned) {
+        var text: String?
+        switch s {
+        case .text(let t): text = t
+        case .ur(let type, let cbor): if type == "bytes", let d = URCBOR.decode(cbor)?.data { text = String(decoding: d, as: UTF8.self) }
+        }
+        if let t = text, let d = Descriptor(parse: t) { onDone(store.add(name: "", d)); return }
+        if let t = text, let c = Exchange.descriptor(multisigConfig: t) { onDone(store.add(name: c.name, c.descriptor)); return }
+        problem = "That code isn't a wallet this app reads (a descriptor, or a multisig file as text)."; step = .choose
+    }
+}
+
+// MARK: - One wallet
+
+struct WalletPage: View {
+    let id: UUID
+    @ObservedObject private var store = BitcoinStore.shared
+    @Environment(\.dismiss) private var dismiss
+    enum Tab: String, CaseIterable { case history = "Transactions", receive = "Receive", send = "Send", coins = "Coins" }
+    @State private var tab: Tab = Demo.mode == "btc-receive" ? .receive : Demo.mode?.hasPrefix("btc-send") == true ? .send : Demo.mode == "btc-wallet-coins" ? .coins : .history
+    @State private var chosen = Set<String>()         // coin control: empty means every coin
+    @State private var showInfo = Demo.mode == "btc-wallet-info"
+    @State private var receiveIndex: UInt32?
+
+    private var wallet: BitcoinWallet? { store.wallets.first { $0.id == id } }
+
+    var body: some View {
+        Group {
+            if let w = wallet, let d = w.parsed, let v = store.view(w) { page(w, d, v) }
+            else { Text("This wallet is gone.").font(Brand.body).foregroundStyle(Brand.grey) }
+        }
+        .background(Brand.bg.ignoresSafeArea())
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(Brand.bg, for: .navigationBar)
+        .toolbar {
+            ToolbarItem(placement: .principal) { Text(wallet?.name ?? "").font(Brand.font(16, .bold)).foregroundStyle(Brand.ink) }
+            ToolbarItem(placement: .primaryAction) { Button { showInfo = true } label: { Image(systemName: "info.circle") }.foregroundStyle(Brand.brass).accessibilityLabel("Wallet details") }
+        }
+        .sheet(isPresented: $showInfo) { if let w = wallet { WalletInfo(wallet: w, onDelete: { showInfo = false; store.remove(id); dismiss() }) } }
+        .task { if wallet?.data.syncedAt == 0 { await store.sync(id) } }
+    }
+
+    private func page(_ w: BitcoinWallet, _ d: Descriptor, _ v: WalletView) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(kindText(d)).font(Brand.small).foregroundStyle(Brand.grey)
+                    BTCText(sats: v.balance)
+                    HStack(spacing: 6) {
+                        Text("\(Amount.sats(v.balance)) sats").font(Brand.small).foregroundStyle(Brand.grey)
+                        if v.unconfirmed != 0 { Text("· \(v.unconfirmed > 0 ? "+" : "-")\(Amount.sats(UInt64(abs(v.unconfirmed)))) unconfirmed").font(Brand.small).foregroundStyle(Brand.brass) }
+                    }
+                }
+                HStack(spacing: 10) {
+                    Button { Task { await store.sync(id) } } label: {
+                        HStack(spacing: 8) {
+                            if store.syncing == id { ProgressView().controlSize(.small).tint(Brand.brass) } else { Image(systemName: "arrow.clockwise").font(.system(size: 13, weight: .semibold)).foregroundStyle(Brand.brass) }
+                            Text(store.syncing == id ? (store.progress.isEmpty ? "Reading" : store.progress) : syncedText(w)).font(Brand.small).foregroundStyle(Brand.grey).lineLimit(1)
+                        }
+                        .padding(.horizontal, 12).frame(minHeight: 36).overlay(Capsule().stroke(Brand.line, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain).disabled(store.syncing != nil)
+                    Spacer()
+                }
+                if let p = store.problem { Text(p).font(Brand.small).foregroundStyle(Brand.danger).fixedSize(horizontal: false, vertical: true) }
+                if d.isMultisig && !w.registered {
+                    Panel {
+                        Text("Register this wallet on each KEY").font(Brand.font(16, .semibold)).foregroundStyle(Brand.ink)
+                        note("A KEY signs only for a multisig wallet it has registered. Open the details and show each KEY the wallet's QR code.")
+                        Button("Show the QR code") { showInfo = true }.font(Brand.font(15, .semibold)).foregroundStyle(Brand.brass)
+                    }
+                }
+                Picker("", selection: $tab) { ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented)
+                switch tab {
+                case .history: history(v)
+                case .receive: receive(d, v)
+                case .send: SendFlow(wallet: w, descriptor: d, view: v, chosen: $chosen, onSent: { tab = .history; chosen = []; Task { await store.sync(id) } })
+                case .coins: coins(v)
+                }
+            }
+            .padding(20)
+        }
+    }
+
+    private func syncedText(_ w: BitcoinWallet) -> String {
+        guard w.data.syncedAt > 0 else { return "Read from the server" }
+        let f = DateFormatter(); f.dateFormat = "d MMM, HH:mm"
+        return "Read " + f.string(from: Date(timeIntervalSince1970: TimeInterval(w.data.syncedAt))) + (w.data.tip > 0 ? " · block \(w.data.tip)" : "")
+    }
+
+    @ViewBuilder private func history(_ v: WalletView) -> some View {
+        if v.rows.isEmpty { note("No transactions yet. Receive shows an address to pay into.") }
+        else {
+            VStack(spacing: 0) {
+                ForEach(Array(v.rows.enumerated()), id: \.element.txid) { i, r in
+                    if i > 0 { Divider().overlay(Brand.line) }
+                    HStack(alignment: .center, spacing: 12) {
+                        Image(systemName: r.delta >= 0 ? "arrow.down.left" : "arrow.up.right").font(.system(size: 14, weight: .bold))
+                            .foregroundStyle(r.delta >= 0 ? Brand.good : Brand.ink).frame(width: 30, height: 30).background(Brand.bg).clipShape(Circle())
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(r.height == 0 ? "Unconfirmed" : when(r.time)).font(Brand.font(15, .semibold)).foregroundStyle(r.height == 0 ? Brand.brass : Brand.ink)
+                            Text(r.height == 0 ? "Waiting for a block" : r.confirmations < 6 ? "\(r.confirmations) of 6 confirmations" : String(r.txid.prefix(10)) + "…").font(Brand.small).foregroundStyle(Brand.grey)
+                        }
+                        Spacer()
+                        VStack(alignment: .trailing, spacing: 2) {
+                            Text((r.delta >= 0 ? "+" : "-") + Amount.btc(UInt64(abs(r.delta)))).font(Brand.font(15, .semibold)).monospacedDigit().foregroundStyle(r.delta >= 0 ? Brand.good : Brand.ink)
+                            if let f = r.fee { Text("fee \(Amount.sats(f))").font(Brand.small).foregroundStyle(Brand.grey) }
+                        }
+                    }
+                    .padding(.horizontal, 14).padding(.vertical, 12)
+                }
+            }
+            .background(Brand.card).clipShape(RoundedRectangle(cornerRadius: 14))
+        }
+    }
+
+    private func when(_ t: Int?) -> String {
+        guard let t else { return "Confirmed" }
+        let f = DateFormatter(); f.dateFormat = "d MMM yyyy, HH:mm"
+        return f.string(from: Date(timeIntervalSince1970: TimeInterval(t)))
+    }
+
+    @ViewBuilder private func receive(_ d: Descriptor, _ v: WalletView) -> some View {
+        let index = receiveIndex ?? v.nextReceive
+        if let addr = d.address(change: false, index: index) {
+            QRCard(text: "bitcoin:" + addr.uppercased())
+            Panel {
+                label("Address \(index + 1)" + (index == v.nextReceive ? " · unused" : index < v.nextReceive ? " · used before" : ""))
+                Text(addr).font(Brand.font(16, .semibold)).foregroundStyle(Brand.ink).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 18) {
+                    Button("Copy") { UIPasteboard.general.string = addr }.font(Brand.font(15, .semibold)).foregroundStyle(Brand.brass)
+                    Button("Next address") { receiveIndex = index + 1 }.font(Brand.font(15, .semibold)).foregroundStyle(Brand.brass)
+                    if index != v.nextReceive { Button("Back to unused") { receiveIndex = nil }.font(Brand.font(15, .semibold)).foregroundStyle(Brand.brass) }
+                }
+            }
+            note("Before a large payment, prove the address is your KEY's: on the KEY choose BITCOIN > RECEIVE > Verify address and scan this code. The KEY says whether it is address \(index + 1) of this wallet.")
+        }
+    }
+
+    @ViewBuilder private func coins(_ v: WalletView) -> some View {
+        if v.coins.isEmpty { note("No coins to spend.") }
+        else {
+            note(chosen.isEmpty ? "Send spends from all of these, largest first. Tap coins to choose which ones a payment may use." : "\(chosen.count) chosen. Send will use only these.")
+            VStack(spacing: 0) {
+                ForEach(Array(v.coins.enumerated()), id: \.element.id) { i, c in
+                    if i > 0 { Divider().overlay(Brand.line) }
+                    Button { if chosen.contains(c.id) { chosen.remove(c.id) } else { chosen.insert(c.id) } } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: chosen.contains(c.id) ? "checkmark.circle.fill" : "circle").font(.system(size: 20)).foregroundStyle(chosen.contains(c.id) ? Brand.brass : Brand.faint)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(Amount.btc(c.value)).font(Brand.font(15, .semibold)).monospacedDigit().foregroundStyle(Brand.ink)
+                                Text((c.change ? "Change \(c.index + 1)" : "Address \(c.index + 1)") + (c.height == 0 ? " · unconfirmed" : "")).font(Brand.small).foregroundStyle(Brand.grey)
+                            }
+                            Spacer()
+                            Text(String(c.txid.prefix(8)) + "…:\(c.vout)").font(Brand.small).foregroundStyle(Brand.faint)
+                        }
+                        .padding(.horizontal, 14).padding(.vertical, 12)
+                    }.buttonStyle(.plain)
+                }
+            }
+            .background(Brand.card).clipShape(RoundedRectangle(cornerRadius: 14))
+            if !chosen.isEmpty { Button("Use all coins again") { chosen = [] }.font(Brand.font(15, .semibold)).foregroundStyle(Brand.brass) }
+        }
+    }
+}
+
+// MARK: - A wallet's details
+
+struct WalletInfo: View {
+    let wallet: BitcoinWallet
+    var onDelete: () -> Void
+    @ObservedObject private var store = BitcoinStore.shared
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+    @State private var sure = false
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack { Text("Wallet details").font(Brand.headline).foregroundStyle(Brand.ink); Spacer(); Button("Close") { store.rename(wallet.id, name.isEmpty ? wallet.name : name); dismiss() }.foregroundStyle(Brand.grey) }
+                Panel { label("Name"); TextField("Name", text: $name).font(Brand.body).foregroundStyle(Brand.ink) }
+                if let d = wallet.parsed {
+                    if d.isMultisig {
+                        Panel {
+                            label("Register on each KEY")
+                            note("On the KEY: BITCOIN > WALLETS > Import multisig, then scan this. Do it once on every KEY that signs for this wallet, and check the KEY shows \(d.threshold) of \(d.keys.count).")
+                            AnimatedQR(make: { Exchange.multisigConfigEncoder(name: wallet.name, d) ?? UREncoder(type: "bytes", cbor: Data([0x40])) })
+                            if !wallet.registered { Button("My KEYs have registered it") { store.setRegistered(wallet.id) }.font(Brand.font(15, .semibold)).foregroundStyle(Brand.brass) }
+                        }
+                    }
+                    Panel {
+                        label(d.isMultisig ? "Signers" : "Signer")
+                        ForEach(Array(d.keys.enumerated()), id: \.offset) { _, k in
+                            Text("\(k.fingerprint.hex) · m/\(BIP32Path.text(k.path))").font(Brand.font(15, .semibold)).foregroundStyle(Brand.ink)
+                        }
+                    }
+                    Panel {
+                        label("Descriptor")
+                        Text(wallet.descriptor).font(Brand.font(12)).foregroundStyle(Brand.grey).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                        Button("Copy") { UIPasteboard.general.string = wallet.descriptor }.font(Brand.font(15, .semibold)).foregroundStyle(Brand.brass)
+                        note("Public keys only: it shows this wallet's balance to whoever has it, and cannot spend. It opens the same wallet in Sparrow.")
+                    }
+                }
+                Button(sure ? "Tap again to remove it from this iPhone" : "Remove this wallet") { if sure { onDelete() } else { sure = true } }.font(Brand.font(15)).foregroundStyle(Brand.danger)
+                note("Removing it here forgets the watch-only copy. The bitcoin stays where it is, under the keys on your KEY.")
+            }
+            .padding(20)
+        }
+        .background(Brand.bg.ignoresSafeArea())
+        .onAppear { name = wallet.name }
+    }
+}
+
+// MARK: - Sending
+
+struct SendFlow: View {
+    let wallet: BitcoinWallet
+    let descriptor: Descriptor
+    let view: WalletView
+    @Binding var chosen: Set<String>
+    var onSent: () -> Void
+    @ObservedObject private var store = BitcoinStore.shared
+
+    enum Step { case form, review, sign, scan, scanAddress, ready, sent }
+    @State private var step: Step = Demo.mode == "btc-send-review" ? .review : Demo.mode == "btc-send-sign" ? .sign : .form   // the sample runs build the payment in onAppear
+    @State private var address = Demo.mode?.hasPrefix("btc-send") == true ? "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4" : ""
+    @State private var amount = Demo.mode?.hasPrefix("btc-send") == true ? "0.005" : ""
+    @State private var sendAll = false
+    @State private var speed = 1
+    @State private var customRate = ""
+    @State private var allowHighFee = false
+    @State private var spend: Spend?
+    @State private var problem: String?
+    @State private var busy = false
+    @State private var txid = ""
+
+    private var coins: [Coin] { chosen.isEmpty ? view.coins : view.coins.filter { chosen.contains($0.id) } }
+    private var rate: Double { speed == 4 ? (Double(customRate.replacingOccurrences(of: ",", with: ".")) ?? 0) : store.rates[min(speed, store.rates.count - 1)] }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            if let p = problem { Text(p).font(Brand.small).foregroundStyle(Brand.danger).fixedSize(horizontal: false, vertical: true) }
+            switch step {
+            case .form: form
+            case .review: review
+            case .sign: sign
+            case .ready: ready
+            case .sent: sent
+            case .scan, .scanAddress: EmptyView()
+            }
+        }
+        .onAppear {
+            if Demo.mode == "btc-send-review" || Demo.mode == "btc-send-sign", spend == nil { build(); if Demo.mode == "btc-send-sign", spend != nil { step = .sign } }
+        }
+        .fullScreenCover(isPresented: Binding(get: { step == .scan }, set: { if !$0 && step == .scan { step = .sign } })) {
+            QRScanner(hint: "Scan the signed transaction on the KEY's screen.", onResult: gotSigned, onCancel: { step = .sign })
+        }
+        .fullScreenCover(isPresented: Binding(get: { step == .scanAddress }, set: { if !$0 && step == .scanAddress { step = .form } })) {
+            QRScanner(hint: "Scan the address to pay.", onResult: gotAddress, onCancel: { step = .form })
+        }
+    }
+
+    // The form
+    @ViewBuilder private var form: some View {
+        Panel {
+            label("Pay to")
+            TextField("bc1q...", text: $address, axis: .vertical).font(Brand.body).foregroundStyle(Brand.ink).textInputAutocapitalization(.never).autocorrectionDisabled().lineLimit(1...3)
+            HStack(spacing: 18) {
+                Button("Scan") { step = .scanAddress }.font(Brand.font(15, .semibold)).foregroundStyle(Brand.brass)
+                Button("Paste") { if let s = UIPasteboard.general.string { takeAddress(s) } }.font(Brand.font(15, .semibold)).foregroundStyle(Brand.brass)
+            }
+        }
+        Panel {
+            label("Amount")
+            HStack {
+                TextField("0.00000000", text: $amount).font(Brand.font(22, .bold)).foregroundStyle(Brand.ink).keyboardType(.decimalPad).disabled(sendAll).opacity(sendAll ? 0.4 : 1)
+                Text("BTC").font(Brand.font(13, .semibold)).tracking(1.5).foregroundStyle(Brand.brass)
+            }
+            Toggle("Send everything" + (chosen.isEmpty ? "" : " in the chosen coins"), isOn: $sendAll).font(Brand.body).foregroundStyle(Brand.ink).tint(Brand.brassFill)
+            note("Spendable: \(Amount.btc(coins.reduce(0) { $0 + $1.value })) BTC" + (chosen.isEmpty ? "" : " in \(coins.count) chosen coin\(coins.count == 1 ? "" : "s")"))
+        }
+        Panel {
+            label("Fee")
+            let names = ["Next block", "Within the hour", "Today", "No hurry"]
+            ForEach(0..<4, id: \.self) { i in
+                Button { speed = i } label: {
+                    HStack {
+                        Image(systemName: speed == i ? "largecircle.fill.circle" : "circle").foregroundStyle(speed == i ? Brand.brass : Brand.faint)
+                        Text(names[i]).font(Brand.body).foregroundStyle(Brand.ink)
+                        Spacer()
+                        Text("\(Int(store.rates[min(i, store.rates.count - 1)])) sat/vB").font(Brand.small).foregroundStyle(Brand.grey)
+                    }
+                }.buttonStyle(.plain)
+            }
+            Button { speed = 4 } label: {
+                HStack {
+                    Image(systemName: speed == 4 ? "largecircle.fill.circle" : "circle").foregroundStyle(speed == 4 ? Brand.brass : Brand.faint)
+                    Text("My own rate").font(Brand.body).foregroundStyle(Brand.ink)
+                    Spacer()
+                    if speed == 4 { TextField("sat/vB", text: $customRate).font(Brand.body).foregroundStyle(Brand.ink).keyboardType(.decimalPad).multilineTextAlignment(.trailing).frame(width: 90) }
+                }
+            }.buttonStyle(.plain)
+            if wallet.data.syncedAt == 0 { note("These are placeholders until the wallet has been read from the server.") }
+        }
+        BrandButton(title: "REVIEW") { build() }.disabled(address.trimmingCharacters(in: .whitespaces).isEmpty || (!sendAll && amount.isEmpty))
+    }
+
+    private func takeAddress(_ raw: String) {
+        // "bitcoin:ADDRESS?amount=0.01" or a bare address.
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.lowercased().hasPrefix("bitcoin:") { s.removeFirst(8) }
+        if let q = s.firstIndex(of: "?") {
+            let query = s[s.index(after: q)...]
+            for part in query.split(separator: "&") { let kv = part.split(separator: "=", maxSplits: 1); if kv.count == 2, kv[0].lowercased() == "amount", Amount.parseBTC(String(kv[1])) != nil { amount = String(kv[1]) } }
+            s = String(s[..<q])
+        }
+        // An upper-case bech32 address (from a QR) reads the same in lower case.
+        address = s.lowercased().hasPrefix("bc1") || s.lowercased().hasPrefix("tb1") ? s.lowercased() : s
+    }
+
+    private func gotAddress(_ s: Scanned) {
+        step = .form
+        if case .text(let t) = s { takeAddress(t) } else { problem = "That code isn't an address." }
+    }
+
+    private func build() {
+        problem = nil
+        let sats = sendAll ? 0 : (Amount.parseBTC(amount) ?? 0)
+        if !sendAll && sats == 0 { problem = "Enter the amount in BTC, such as 0.005."; return }
+        guard rate >= 1 else { problem = "Enter a fee rate of 1 sat/vB or more."; return }
+        do {
+            var s = try Spend.make(wallet: descriptor, coins: coins, payments: [.init(address: address, amount: sats)], feeRate: rate, changeIndex: view.nextChange, sendAll: sendAll, allowHighFee: allowHighFee)
+            s.fitForQR()
+            spend = s; step = .review
+        } catch let e as SpendProblem {
+            problem = e.text
+            if e == .feeTooHigh { allowHighFee = true; problem = e.text + " Tap REVIEW again to go ahead with it." }
+        } catch { problem = "\(error)" }
+    }
+
+    private func row(_ k: String, _ v: String, strong: Bool = false) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(k).font(Brand.small).foregroundStyle(Brand.grey)
+            Spacer()
+            Text(v).font(Brand.font(strong ? 17 : 15, .semibold)).monospacedDigit().foregroundStyle(Brand.ink).multilineTextAlignment(.trailing)
+        }
+    }
+
+    @ViewBuilder private var review: some View {
+        if let s = spend {
+            let paid = s.psbt.tx.outputs.reduce(UInt64(0)) { $0 + $1.value } - s.changeValue
+            Panel {
+                label("Check the payment")
+                Text(address).font(Brand.font(15, .semibold)).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true)
+                Divider().overlay(Brand.line)
+                row("Amount", Amount.btc(paid) + " BTC", strong: true)
+                row("Fee", "\(Amount.sats(s.fee)) sats · \(String(format: "%.1f", Double(s.fee) / Double(max(1, s.vsize)))) sat/vB")
+                row("Total leaving the wallet", Amount.btc(paid + s.fee) + " BTC")
+                if s.changeValue > 0 { row("Change back to you", Amount.btc(s.changeValue) + " BTC") }
+                row("Coins spent", "\(s.inputs.count)")
+            }
+            if s.psbt.inputs.contains(where: { $0.previousTx == nil }) {
+                note("This payment is too large to carry its previous transactions in the QR code, so the KEY will show the amounts as stated, not proven. Check them on its screen against these.")
+            }
+            Panel {
+                label("On the KEY")
+                note(descriptor.isMultisig
+                     ? "Each signer in turn: power the KEY on, choose BITCOIN, enter the BTC PIN, choose SIGN. \(descriptor.threshold) of \(descriptor.keys.count) must sign."
+                     : "Power the KEY on, choose BITCOIN, enter the BTC PIN, choose SIGN. Its camera reads the code on the next page.")
+            }
+            BrandButton(title: "SHOW THE CODE FOR THE KEY") { step = .sign }
+            BrandButton(title: "CHANGE IT", filled: false) { step = .form }
+        }
+    }
+
+    @ViewBuilder private var sign: some View {
+        if let s = spend {
+            let have = s.psbt.signatureCount(0)
+            Panel {
+                label(descriptor.isMultisig ? "Signature \(min(have.have + 1, have.need)) of \(have.need)" : "For the KEY's camera")
+                note("Hold the KEY's camera to this code until it has read every frame. Then check the address and amount on the KEY's own screen: that screen, not this one, is what you are signing.")
+                AnimatedQR(make: { Exchange.psbtEncoder(s.psbt) })
+            }
+            BrandButton(title: "SCAN THE KEY'S ANSWER") { problem = nil; step = .scan }
+            BrandButton(title: "BACK", filled: false) { step = .review }
+        }
+    }
+
+    private func gotSigned(_ sc: Scanned) {
+        step = .sign
+        guard var s = spend else { return }
+        var signed: PSBT?
+        switch sc {
+        case .ur(let type, let cbor): signed = Exchange.psbt(type: type, cbor: cbor)
+        case .text(let t): signed = PSBT(base64: t)
+        }
+        guard let got = signed else { problem = "That code isn't a signed transaction."; return }
+        do {
+            let n = try s.psbt.merge(got)
+            spend = s
+            if s.psbt.isFullySigned { problem = nil; step = .ready }
+            else if n == 0 { problem = "No new signature in that code. If this signer has already signed, show the code to the next one." }
+            else { problem = nil }
+        } catch PSBT.MergeProblem.differentTransaction {
+            problem = "The KEY answered for a different transaction than this one. Nothing was taken. Start the signing again from this code."
+        } catch {
+            problem = "A signature in that code doesn't check out for this wallet. Nothing was taken. Is this the right KEY, and has it registered this wallet?"
+        }
+    }
+
+    @ViewBuilder private var ready: some View {
+        if let s = spend, let tx = s.psbt.finalized() {
+            let paid = tx.outputs.reduce(UInt64(0)) { $0 + $1.value } - s.changeValue
+            Panel {
+                label("Signed. Ready to send")
+                note("Every signature has been checked against this wallet's keys. Sending cannot be undone.")
+                row("To", String(address.prefix(12)) + "…" + String(address.suffix(8)))
+                row("Amount", Amount.btc(paid) + " BTC", strong: true)
+                row("Fee", "\(Amount.sats(s.fee)) sats")
+            }
+            BrandButton(title: busy ? "SENDING" : "SEND IT") {
+                busy = true; problem = nil
+                Task {
+                    do { txid = try await store.broadcast(tx); step = .sent }
+                    catch { problem = "The server didn't take it: " + ((error as? ElectrumFailure)?.text ?? "\(error)") }
+                    busy = false
+                }
+            }.disabled(busy)
+            BrandButton(title: "NOT NOW", filled: false) { step = .form; spend = nil }
+        }
+    }
+
+    @ViewBuilder private var sent: some View {
+        Panel {
+            label("Sent")
+            Text("The payment is on its way.").font(Brand.font(17, .semibold)).foregroundStyle(Brand.ink)
+            Text(txid).font(Brand.font(12)).foregroundStyle(Brand.grey).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            Button("Copy the transaction id") { UIPasteboard.general.string = txid }.font(Brand.font(15, .semibold)).foregroundStyle(Brand.brass)
+        }
+        BrandButton(title: "DONE") { onSent() }
+    }
+}

@@ -1,0 +1,129 @@
+// BitcoinStore.swift - the wallets BITCOIN mode holds and what it knows about
+// them. A wallet here is watch-only: a descriptor (public keys) and the
+// transactions read from the server. No private key is ever on the iPhone; the
+// KEY signs, by QR code, in its BITCOIN door with its radios off.
+import Foundation
+import SwiftUI
+
+struct BitcoinWallet: Codable, Identifiable, Equatable {
+    var id = UUID()
+    var name: String
+    var descriptor: String            // with its checksum
+    var data = WalletData()
+    var registered = false            // multisig: the owner said the KEY has registered it
+    var parsed: Descriptor? { Descriptor(parse: descriptor) }
+}
+
+@MainActor
+final class BitcoinStore: ObservableObject {
+    static let shared = BitcoinStore()
+
+    @Published var wallets: [BitcoinWallet] = []
+    @Published var syncing: UUID?
+    @Published var progress = ""
+    @Published var problem: String?
+    @Published var rates: [Double] = [10, 5, 2, 1]
+    @Published var server: ElectrumServer
+    @Published var usingPublic: Bool
+    @Published var connectedTo = ""
+
+    private var views = [UUID: (WalletData, WalletView)]()
+    private static let serverKey = "btcServer", publicKey = "btcPublicOK"
+
+    private static var file: URL? {
+        try? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true).appendingPathComponent("bitcoin-wallets.json")
+    }
+
+    init() {
+        let d = UserDefaults.standard
+        let own = d.data(forKey: BitcoinStore.serverKey).flatMap { try? JSONDecoder().decode(ElectrumServer.self, from: $0) }
+        server = own ?? ElectrumServer.publicServers[0]
+        usingPublic = own == nil
+        if Demo.mode != nil { wallets = BitcoinDemo.wallets; return }
+        if let f = BitcoinStore.file, let raw = try? Data(contentsOf: f), let w = try? JSONDecoder().decode([BitcoinWallet].self, from: raw) { wallets = w }
+    }
+
+    private func save() {
+        guard Demo.mode == nil, let f = BitcoinStore.file, let raw = try? JSONEncoder().encode(wallets) else { return }
+        // On this iPhone only: not in backups that leave it, not readable while it is locked after a restart.
+        try? raw.write(to: f, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        var u = f; var v = URLResourceValues(); v.isExcludedFromBackup = true; try? u.setResourceValues(v)
+    }
+
+    func view(_ w: BitcoinWallet) -> WalletView? {
+        if let c = views[w.id], c.0 == w.data { return c.1 }
+        guard let d = w.parsed else { return nil }
+        let v = WalletView(d, w.data)
+        views[w.id] = (w.data, v)
+        return v
+    }
+
+    func add(name: String, _ d: Descriptor) -> BitcoinWallet? {
+        let text = d.textWithChecksum
+        if let have = wallets.first(where: { $0.descriptor == text }) { return have }
+        let w = BitcoinWallet(name: name.trimmingCharacters(in: .whitespaces).isEmpty ? (d.isMultisig ? "Multisig" : "Favilla KEY") : name.trimmingCharacters(in: .whitespaces), descriptor: text)
+        wallets.append(w); save()
+        return w
+    }
+    func rename(_ id: UUID, _ name: String) { if let i = wallets.firstIndex(where: { $0.id == id }) { wallets[i].name = name; save() } }
+    func setRegistered(_ id: UUID) { if let i = wallets.firstIndex(where: { $0.id == id }) { wallets[i].registered = true; save() } }
+    func remove(_ id: UUID) { wallets.removeAll { $0.id == id }; views[id] = nil; save() }
+
+    func setServer(_ s: ElectrumServer?) {
+        if let s, let raw = try? JSONEncoder().encode(s) { UserDefaults.standard.set(raw, forKey: BitcoinStore.serverKey); server = s; usingPublic = false }
+        else { UserDefaults.standard.removeObject(forKey: BitcoinStore.serverKey); server = ElectrumServer.publicServers[0]; usingPublic = true }
+    }
+
+    /// Connect: the owner's server, or the public ones in turn until one answers.
+    private func connect() async throws -> ElectrumConnection {
+        var last = "No server answered."
+        for s in usingPublic ? ElectrumServer.publicServers : [server] {
+            let c = ElectrumConnection(s)
+            do { try await c.open(); connectedTo = s.host; Bunker.log("bitcoin: connected to \(s.text)"); return c }
+            catch { last = (error as? ElectrumFailure)?.text ?? "\(error)"; Bunker.log("bitcoin: \(s.text): \(last)"); c.close() }
+        }
+        throw ElectrumFailure(last)
+    }
+
+    func sync(_ id: UUID) async {
+        guard syncing == nil, Demo.mode == nil, let i = wallets.firstIndex(where: { $0.id == id }), let d = wallets[i].parsed else { return }
+        syncing = id; problem = nil; progress = "Connecting"
+        defer { syncing = nil; progress = "" }
+        do {
+            let c = try await connect()
+            defer { c.close() }
+            var data = wallets[i].data
+            try await WalletSync.sync(d, &data, c) { p in Task { @MainActor in self.progress = p } }
+            rates = await WalletSync.feeRates(c)
+            if let j = wallets.firstIndex(where: { $0.id == id }) { wallets[j].data = data; save() }
+        } catch {
+            problem = (error as? ElectrumFailure)?.text ?? "\(error)"
+        }
+    }
+
+    func broadcast(_ tx: BitcoinTx) async throws -> String {
+        let c = try await connect()
+        defer { c.close() }
+        return try await WalletSync.broadcast(tx, c)
+    }
+}
+
+/// Sample wallets for the screenshots (public BIP-39 test vectors: never fund these).
+enum BitcoinDemo {
+    static let single = "wpkh([73c5da0a/84h/0h/0h]xpub6CatWdiZiodmUeTDp8LT5or8nmbKNcuyvz7WyksVFkKB4RHwCD3XyuvPEbvqAQY3rAPshWcMLoP2fMFMKHPJ4ZeZXYVUhLv1VMrjPC7PW6V/<0;1>/*)"
+    static var wallets: [BitcoinWallet] {
+        guard let d = Descriptor(parse: single) else { return [] }
+        var data = WalletData()
+        data.tip = 926_010
+        func fund(_ index: UInt32, _ value: UInt64, _ height: Int, _ salt: UInt8) {
+            var t = BitcoinTx()
+            t.inputs = [TxIn(prevTxid: Data(repeating: salt, count: 32), vout: 0)]
+            t.outputs = [TxOut(value: value, script: d.scriptPubKey(change: false, index: index) ?? Data())]
+            data.txs[t.txid] = WalletData.StoredTx(raw: t.serialized().hex, height: height)
+            if height > 0 { data.times[height] = 1_796_000_000 + (height - 925_000) * 600 }
+        }
+        fund(0, 1_250_000, 925_100, 1); fund(1, 310_000, 925_640, 2); fund(2, 84_000, 926_004, 3); fund(3, 42_000, 0, 4)
+        data.receiveUsed = 4
+        return [BitcoinWallet(name: "Favilla KEY", descriptor: d.textWithChecksum, data: data)]
+    }
+}

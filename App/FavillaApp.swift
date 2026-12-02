@@ -40,6 +40,8 @@ struct RootView: View {
     @State private var showImport = false
     /// The door the owner picked on the home page; nil is the home page.
     @State private var door: Door? = Demo.door
+    /// BITCOIN mode (2 Dec 2026): over the home page; it needs no link to the KEY.
+    @State private var showBitcoin = Demo.mode?.hasPrefix("btc") == true
 
     /// The KEY is behind this door (or, for NOSTR, the Wi-Fi route needs no mode).
     private func ready(_ d: Door) -> Bool {
@@ -54,7 +56,7 @@ struct RootView: View {
         Menu {
             Button("NOSTR") { go(.nostr) }
             Button("Home") { go(nil) }
-            Button("BITCOIN (later)") {}.disabled(true)
+            Button("BITCOIN") { go(nil); showBitcoin = true }
         } label: {
             HStack(spacing: 7) {
                 Lockup(mark: 22, word: 15)
@@ -115,9 +117,10 @@ struct RootView: View {
                 }
                 // .nostr and ready: the client, above.
             } else {
-                ModeHome(link: link, route: route, onSettings: { showSettings = true }, open: { go($0) }).transition(.opacity)
+                ModeHome(link: link, route: route, onSettings: { showSettings = true }, open: { go($0) }, openBitcoin: { showBitcoin = true }).transition(.opacity)
             }
         }
+        .fullScreenCover(isPresented: $showBitcoin) { BitcoinHome(onClose: { showBitcoin = false }) }
         .animation(.easeInOut(duration: 0.3), value: door)
         .animation(.easeInOut(duration: 0.3), value: door.map(ready))
         .onAppear {

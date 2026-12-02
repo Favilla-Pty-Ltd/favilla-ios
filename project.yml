@@ -21,6 +21,7 @@ targets:
     sources:
       - App
       - Shared
+      - BitcoinCore/Sources/FavillaBitcoin   # the Bitcoin wallet's core, also built and tested on Linux (workflow bitcoin)
       - path: Nostr          # the Nostr client: the KEY's PWA + bridge.js (NostrClientView)
         buildPhase: resources
     settings:
@@ -42,7 +43,7 @@ targets:
         NSBluetoothAlwaysUsageDescription: Favilla uses Bluetooth to reach your Favilla KEY when you sign in.
         # The Nostr client (7 Nov 2026): the KEY on Wi-Fi, the pairing QR and calls.
         NSLocalNetworkUsageDescription: Favilla reaches your Favilla KEY on your Wi-Fi when the Nostr client is set to Wi-Fi.
-        NSCameraUsageDescription: Favilla uses the camera to scan your Favilla KEY's pairing code and QR codes in Nostr, and for video calls.
+        NSCameraUsageDescription: Favilla uses the camera to scan your Favilla KEY's pairing code, QR codes in Nostr and Bitcoin, and for video calls.
         NSMicrophoneUsageDescription: Favilla uses the microphone for voice and video calls in Nostr, and to hear a login's name for voice sign-in.
         NSSpeechRecognitionUsageDescription: Favilla turns your voice into text on this iPhone to find a login on your Favilla KEY. Nothing is sent to a server.
         UIBackgroundModes: [audio, bluetooth-central, voip]   # a call keeps sounding; the KEY wakes the app for bunker requests (path B); calls ring (CallRing)

@@ -445,27 +445,17 @@ struct WalletPage: View {
         if let addr = d.address(change: false, index: index) {
             QRCard(text: "bitcoin:" + addr.uppercased())
             Panel {
-                label("Address \(index + 1)" + (index == v.nextReceive ? " · unused" : index < v.nextReceive ? " · used before" : ""))
+                label("Address " + String(index + 1) + (index == v.nextReceive ? " · unused" : index < v.nextReceive ? " · used before" : ""))
                 Text(addr).font(Brand.font(16, .semibold)).foregroundStyle(Brand.ink).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 18) {
                     Button("Copy") { UIPasteboard.general.string = addr }.font(Brand.font(15, .semibold)).foregroundStyle(Brand.brass)
                     Button("Next address") { receiveIndex = index + 1 }.font(Brand.font(15, .semibold)).foregroundStyle(Brand.brass)
-                    if index != v.nextReceive { Button("Back to unused") { receiveIndex = nil }.font(Brand.font(15, .semibold)).foregroundStyle(Brand.brass) }
+                    Button("All addresses") { showAddresses = true }.font(Brand.font(15, .semibold)).foregroundStyle(Brand.brass)
                 }
+                if index != v.nextReceive { Button("Back to the next unused address") { receiveIndex = nil }.font(Brand.font(15, .semibold)).foregroundStyle(Brand.brass) }
             }
-            Button { showAddresses = true } label: {
-                HStack {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("All addresses").font(Brand.font(16, .semibold)).foregroundStyle(Brand.ink)
-                        Text("See every address, or go to one by its number").font(Brand.small).foregroundStyle(Brand.grey)
-                    }
-                    Spacer()
-                    Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(Brand.grey)
-                }
-                .padding(16).background(Brand.card).clipShape(RoundedRectangle(cornerRadius: 14))
-            }.buttonStyle(.plain)
             if index >= v.nextReceive + UInt32(WalletSync.gap) {
-                Text("This address is more than \(WalletSync.gap) past the last one used. The wallet only looks \(WalletSync.gap) ahead, as other wallets do, so a payment here will not show in the balance until the addresses before it are used. The bitcoin would still be yours and the KEY could still spend it.")
+                Text(verbatim: "This address is more than \(WalletSync.gap) past the last one used. The wallet only looks \(WalletSync.gap) ahead, as other wallets do, so a payment here will not show in the balance until the addresses before it are used. The bitcoin would still be yours and the KEY could still spend it.")
                     .font(Brand.small).foregroundStyle(Brand.danger).fixedSize(horizontal: false, vertical: true)
             }
             note("Before a large payment, prove the address is your KEY's: on the KEY choose BITCOIN > RECEIVE > Verify address and scan this code. The KEY says whether it is address \(index + 1) of this wallet.")
@@ -541,7 +531,7 @@ struct AddressBook: View {
                 if let i = wanted {
                     VStack(spacing: 0) { row(i, usedScripts, next) }.background(Brand.card).clipShape(RoundedRectangle(cornerRadius: 14))
                     if i >= next + UInt32(WalletSync.gap) {
-                        Text("Address \(i + 1) is more than \(WalletSync.gap) past the last one used. The wallet only looks \(WalletSync.gap) ahead, so a payment to it will not show in the balance until the addresses before it are used.")
+                        Text(verbatim: "Address \(i + 1) is more than \(WalletSync.gap) past the last one used. The wallet only looks \(WalletSync.gap) ahead, so a payment to it will not show in the balance until the addresses before it are used.")
                             .font(Brand.small).foregroundStyle(Brand.danger).fixedSize(horizontal: false, vertical: true)
                     }
                 } else {
@@ -569,7 +559,7 @@ struct AddressBook: View {
         let sats = held(i)
         Button { if !change { onPick(i) } else { UIPasteboard.general.string = addr } } label: {
             HStack(alignment: .center, spacing: 12) {
-                Text("\(i + 1)").font(Brand.font(15, .bold)).monospacedDigit().foregroundStyle(Brand.brass).frame(minWidth: 34, alignment: .leading)
+                Text(verbatim: String(i + 1)).font(Brand.font(15, .bold)).monospacedDigit().foregroundStyle(Brand.brass).frame(minWidth: 34, alignment: .leading)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(addr).font(Brand.font(13, .semibold)).foregroundStyle(Brand.ink).lineLimit(1).truncationMode(.middle)
                     Text(sats > 0 ? "\(Amount.btc(sats)) BTC here" : isUsed ? "Used before, empty now" : i == next ? "Next unused" : "Unused")

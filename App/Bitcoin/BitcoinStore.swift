@@ -108,6 +108,31 @@ final class BitcoinStore: ObservableObject {
     }
 }
 
+extension BitcoinStore {
+    /// The sample run "btc-live": the real line to a real server, with the public test wallet, logged for CI to print (FVLOG).
+    /// It proves the Electrum connection (TLS, the certificate rule, JSON-RPC) on a machine with no KEY.
+    func liveCheck() async {
+        guard let d = Descriptor(parse: BitcoinDemo.single) else { return }
+        do {
+            let c = try await connect()
+            defer { c.close() }
+            Bunker.log("bitcoin live: \(c.server.text), certificate \(c.pinned ? "its own, remembered" : "trusted by the iPhone")")
+            // One address only: the public test wallet has years of strangers' transactions on it.
+            let tip = (try await c.call("blockchain.headers.subscribe", []) as? [String: Any])?["height"] as? Int ?? 0
+            let spk = d.scriptPubKey(change: false, index: 0) ?? Data()
+            let hist = try await c.call("blockchain.scripthash.get_history", [Script.electrumHash(spk)]) as? [[String: Any]] ?? []
+            var checked = "none to check"
+            if let id = hist.first?["tx_hash"] as? String, let hex = try await c.call("blockchain.transaction.get", [id]) as? String, let raw = Data(hex: hex) {
+                checked = BitcoinTx(raw)?.txid == id ? "first one matches its id" : "FIRST ONE DOES NOT MATCH ITS ID"
+            }
+            let r = await WalletSync.feeRates(c)
+            Bunker.log("bitcoin live: tip \(tip), the test wallet's first address has \(hist.count) transactions (\(checked)), fee rates \(r.map { Int($0) }) sat/vB")
+        } catch {
+            Bunker.log("bitcoin live: FAILED \((error as? ElectrumFailure)?.text ?? "\(error)")")
+        }
+    }
+}
+
 /// Sample wallets for the screenshots (public BIP-39 test vectors: never fund these).
 enum BitcoinDemo {
     static let single = "wpkh([73c5da0a/84h/0h/0h]xpub6CatWdiZiodmUeTDp8LT5or8nmbKNcuyvz7WyksVFkKB4RHwCD3XyuvPEbvqAQY3rAPshWcMLoP2fMFMKHPJ4ZeZXYVUhLv1VMrjPC7PW6V/<0;1>/*)"
@@ -120,10 +145,11 @@ enum BitcoinDemo {
             t.inputs = [TxIn(prevTxid: Data(repeating: salt, count: 32), vout: 0)]
             t.outputs = [TxOut(value: value, script: d.scriptPubKey(change: false, index: index) ?? Data())]
             data.txs[t.txid] = WalletData.StoredTx(raw: t.serialized().hex, height: height)
-            if height > 0 { data.times[height] = 1_796_000_000 + (height - 925_000) * 600 }
+            if height > 0 { data.times[height] = 1_795_300_000 + (height - 925_000) * 600 }
         }
         fund(0, 1_250_000, 925_100, 1); fund(1, 310_000, 925_640, 2); fund(2, 84_000, 926_004, 3); fund(3, 42_000, 0, 4)
         data.receiveUsed = 4
+        data.syncedAt = 1_795_910_000
         return [BitcoinWallet(name: "Favilla KEY", descriptor: d.textWithChecksum, data: data)]
     }
 }

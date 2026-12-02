@@ -10,8 +10,9 @@ import Foundation
 public enum Exchange {
     // MARK: PSBT
 
-    /// An animated QR of a PSBT. 200 bytes a frame; the KEY's reader takes up to 32 frames.
-    public static func psbtEncoder(_ p: PSBT, maxFragment: Int = 200) -> UREncoder {
+    /// An animated QR of a PSBT. 150 bytes a frame makes a version-10 code in upper case, the size the KEY itself shows
+    /// and its camera reads well; the KEY's reader takes up to 32 frames.
+    public static func psbtEncoder(_ p: PSBT, maxFragment: Int = 150) -> UREncoder {
         UREncoder(type: "crypto-psbt", cbor: URCBOR.bytes(p.serialized).encoded(), maxFragment: maxFragment)
     }
 
@@ -110,7 +111,7 @@ public enum Exchange {
         return s
     }
 
-    public static func multisigConfigEncoder(name: String, _ d: Descriptor, maxFragment: Int = 200) -> UREncoder? {
+    public static func multisigConfigEncoder(name: String, _ d: Descriptor, maxFragment: Int = 150) -> UREncoder? {
         multisigConfig(name: name, d).map { UREncoder(type: "bytes", cbor: URCBOR.bytes(Data($0.utf8)).encoded(), maxFragment: maxFragment) }
     }
 

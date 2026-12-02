@@ -45,6 +45,10 @@ The two apps are twins (see "The twin app" in CLAUDE.md). This list is kept the 
 | NOSTR: link preview cards, in-app browser, YouTube player | yes | no | Android opens links and videos outside the app |
 | NOSTR: hand-over page when the KEY is in the other mode | yes | no | |
 | NOSTR: client kept running under Home and VAULT | yes, 10 minutes | yes, while the app is open | Android lets the Bluetooth link go when the app leaves the screen |
-| BITCOIN | later | later | |
+| BITCOIN: watch-only wallet, single-sig from the KEY by QR | yes | no | iPhone first (2 Dec 2026); not run against a KEY yet. Android follows; the core's tests and vectors carry over |
+| BITCOIN: multisig coordinator (create, register on each KEY, collect signatures) | yes | no | |
+| BITCOIN: send with coin control and fee choice, PSBT by animated QR, signatures checked before broadcast | yes | no | |
+| BITCOIN: Electrum server (own, or public with a warning), certificate pinned on first use | yes | no | |
+| BITCOIN: taproot, several recipients, fee bumping, labels, Tor | no | no | |
 | Sample mode with screenshots in CI | yes | yes | |
 | Settings: find my KEY, forget pairing, Bluetooth log | yes | yes | |

@@ -137,7 +137,7 @@ public struct Spend {
 
     /// The KEY's reader takes 32 frames. If the PSBT with the previous transactions in it is too long for that,
     /// they are left out (the KEY then shows the amounts as claimed, not proven).
-    public mutating func fitForQR(maxFragment: Int = 200, maxFrames: Int = 32) {
+    public mutating func fitForQR(maxFragment: Int = 150, maxFrames: Int = 32) {
         if psbt.serialized.count + 8 <= maxFragment * maxFrames { return }
         for k in 0..<psbt.inputs.count { psbt.inputs[k].previousTx = nil }
     }

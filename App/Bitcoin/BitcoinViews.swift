@@ -44,7 +44,7 @@ private struct BTCText: View {
 struct BitcoinHome: View {
     var onClose: () -> Void
     @ObservedObject private var store = BitcoinStore.shared
-    @State private var adding = Demo.mode == "btc-add"
+    @State private var adding = Demo.mode == "btc-add" || Demo.mode == "btc-multisig"
     @State private var showServer = Demo.mode == "btc-server"
     @State private var open: UUID? = (Demo.mode?.hasPrefix("btc-wallet") == true || Demo.mode?.hasPrefix("btc-send") == true || Demo.mode == "btc-receive") ? BitcoinStore.shared.wallets.first?.id : nil
 
@@ -89,6 +89,7 @@ struct BitcoinHome: View {
             .sheet(isPresented: $showServer) { ServerSheet() }
         }
         .tint(Brand.brass)
+        .task { if Demo.mode == "btc-live" { await store.liveCheck() } }
     }
 
     private func walletCard(_ w: BitcoinWallet) -> some View {
@@ -610,6 +611,12 @@ struct SendFlow: View {
         } catch { problem = "\(error)" }
     }
 
+    private func grouped(_ a: String) -> String {
+        var out = ""
+        for (i, c) in a.enumerated() { if i > 0 && i % 4 == 0 { out += " " }; out.append(c) }
+        return out
+    }
+
     private func row(_ k: String, _ v: String, strong: Bool = false) -> some View {
         HStack(alignment: .firstTextBaseline) {
             Text(k).font(Brand.small).foregroundStyle(Brand.grey)
@@ -623,7 +630,8 @@ struct SendFlow: View {
             let paid = s.psbt.tx.outputs.reduce(UInt64(0)) { $0 + $1.value } - s.changeValue
             Panel {
                 label("Check the payment")
-                Text(address).font(Brand.font(15, .semibold)).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true)
+                // In fours, as the KEY's screen shows it, so the two can be compared group by group.
+                Text(grouped(address)).font(Brand.font(15, .semibold)).monospacedDigit().foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true)
                 Divider().overlay(Brand.line)
                 row("Amount", Amount.btc(paid) + " BTC", strong: true)
                 row("Fee", "\(Amount.sats(s.fee)) sats · \(String(format: "%.1f", Double(s.fee) / Double(max(1, s.vsize)))) sat/vB")

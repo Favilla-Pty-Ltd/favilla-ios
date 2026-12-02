@@ -81,7 +81,7 @@ jobs:
           done
           # Light mode (28 Nov): the screens that carry the palette.
           xcrun simctl ui "$UDID" appearance light || true
-          for m in btc-wallet btc-send-review home-vault vault vault-tidy vault-sheet vault-voice-key settings-vault x-signin x-newpw-choose; do
+          for m in btc-wallet btc-send-review home-vault vault vault-tidy vault-sheet vault-voice-key settings-vault x-signin x-newpw-choose btc-live; do
             xcrun simctl launch --terminate-running-process "$UDID" "$BID" -FavillaDemo "$m"
             sleep 10
             xcrun simctl io "$UDID" screenshot "shots/light-$m.png"

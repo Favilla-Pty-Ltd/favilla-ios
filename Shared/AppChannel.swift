@@ -391,8 +391,10 @@ enum AppChannel {
     }
 
     /// LIST: [start hi][start lo]; with health (11s): a third byte, flags bit0.
-    static func listBody(start: Int, health: Bool = false) -> Data {
-        Data([UInt8((start >> 8) & 0xFF), UInt8(start & 0xFF)] + (health ? [0x01] : []))
+    /// `dated` (KEY 11hq, flags bit1): each password entry also says when it
+    /// was last saved. A KEY before 11hq ignores the bit.
+    static func listBody(start: Int, health: Bool = false, dated: Bool = false) -> Data {
+        Data([UInt8((start >> 8) & 0xFF), UInt8(start & 0xFF)] + (health ? [dated ? 0x03 : 0x01] : []))
     }
 
     /// The KEY's health byte on a password entry (11s).
@@ -597,6 +599,14 @@ enum AppChannel {
         var userHandle: Data?
         var health: Health?      // 11s, on a LIST with health
         var id: Data?            // 11s: what SHOW takes
+        var updated: UInt32 = 0  // 11hq: Unix time of the entry's last save; 0 when the KEY did not know
+        var dated = false        // the row came with a date field (type 0x03)
+        /// "2 Dec 2026", or nil when the KEY gave no date.
+        var updatedText: String? {
+            guard updated > 0 else { return nil }
+            let f = DateFormatter(); f.dateFormat = "d MMM yyyy"; f.locale = Locale(identifier: "en_AU")
+            return f.string(from: Date(timeIntervalSince1970: TimeInterval(updated)))
+        }
     }
 
     struct ListPage: Equatable {
@@ -632,6 +642,12 @@ enum AppChannel {
                 let h = try take(1)[0]
                 let id = Data(try take(8))
                 out.append(ListEntry(passkey: false, site: site, user: user, health: Health(raw: h), id: id))
+            case 0x03:
+                let h = try take(1)[0]
+                let id = Data(try take(8))
+                let t = try take(4)
+                out.append(ListEntry(passkey: false, site: site, user: user, health: Health(raw: h), id: id,
+                                     updated: UInt32(t[0]) | UInt32(t[1]) << 8 | UInt32(t[2]) << 16 | UInt32(t[3]) << 24, dated: true))
             case 0x01:
                 let idLen = Int(try take(1)[0])
                 let id = Data(try take(idLen))

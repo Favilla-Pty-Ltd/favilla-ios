@@ -484,6 +484,14 @@ do {
     check(AppChannel.parseDupGroups(hex("0001") + hex("02") + Data(repeating: 0xA1, count: 8) + Data(repeating: 0xB2, count: 8)) == [[Data(repeating: 0xA1, count: 8), Data(repeating: 0xB2, count: 8)]], "tidy: DUP_GROUPS one group of two")
     check(AppChannel.parseDupGroups(hex("0001") + hex("02") + Data(repeating: 0xA1, count: 8)) == nil && AppChannel.parseDupGroups(hex("0000")) == [], "tidy: DUP_GROUPS short refused, none is empty")
     check(AppChannel.parsePwResult(hex("01") + Data(repeating: 0, count: 8) + hex("00") + hex("0300"))?.deleted == 3 && AppChannel.parsePwResult(hex("01") + Data(repeating: 0, count: 9))?.deleted == 0, "tidy: PW_RESULT's deleted count, and an older KEY's 10 bytes")
+    // 11hq: LIST flags 0x03, a password row with its last-saved time.
+    check(AppChannel.listBody(start: 0, health: true, dated: true) == hex("000003") && AppChannel.listBody(start: 0, health: true) == hex("000001"), "list: flags 0x03 asks for dates")
+    do {
+        let row = hex("03") + hex("01") + Data("a".utf8) + hex("01") + Data("b".utf8) + hex("c7") + Data(repeating: 0x11, count: 8) + hex("4008106b")
+        let page = try AppChannel.parseList(hex("00") + hex("0001") + hex("01") + row + hex("00"))
+        check(page.entries.first?.updated == 0x6b100840 && page.entries.first?.dated == true && page.entries.first?.id == Data(repeating: 0x11, count: 8), "list: a dated row is read")
+        check(page.entries.first?.updatedText == "2 Dec 2026", "list: the date as shown")
+    } catch { check(false, "list: a dated row is read") }
     // One login is one family (1 Dec): the KEY's savedName rule.
     check(NewPassword.family("https://accounts.google.com/signin") == "google.com", "family: accounts.google.com")
     check(NewPassword.family("myaccount.google.com") == "google.com" && NewPassword.family("www.google.com") == "google.com", "family: myaccount and www")

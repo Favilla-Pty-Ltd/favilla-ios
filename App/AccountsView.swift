@@ -55,6 +55,9 @@ final class AccountsModel: ObservableObject {
 
     // MARK: Tidy duplicates (KEY 11hl, issue #107)
 
+    /// The list has been asked for with dates in this run of the app.
+    static var askedDated = false
+
     /// What the KEY counted last. nil: not asked yet, or an older KEY.
     @Published private(set) var dup: AppChannel.DupCount?
     /// The logins saved with different passwords, in the KEY's groups.
@@ -87,13 +90,10 @@ final class AccountsModel: ObservableObject {
                     return
                 }
                 guard let c = got else { return }
-                var groups: [[Data]] = []
-                if c.choices > 0 {
-                    let g = try await s.request(AppChannel.cDupGroups, Data(), timeout: 8)
-                    if g.rsp == AppChannel.rDupGroups { groups = AppChannel.parseDupGroups(g.body) ?? [] }
-                }
-                dup = c; dupGroups = groups
-                note("duplicates: \(c.extras) extra, \(c.choices) with different passwords, \(c.unknown) not compared")
+                // 11hq: one login is a site and a username, the newest entry wins;
+                // there are no choices left to show, so DUP_GROUPS is not asked.
+                dup = c; dupGroups = []
+                note("duplicates: \(c.extras) extra cop\(c.extras == 1 ? "y" : "ies")")
             } catch {
                 note("duplicates: \(error)")
             }
@@ -229,8 +229,11 @@ final class AccountsModel: ObservableObject {
                     if d == memState { return }             // nothing changed since it was read
                     if let kept = ListCache.load(), let ans = try await ListCache.answer(s, kept.challenge) {
                         if let opened = ListCache.open(kept, answer: ans) {
-                            if kept.state == d {
-                                show(ListCache.entries(opened.pages), keyboard: false)
+                            // A copy read before 11hq has no dates: read once more to get them.
+                            let cached = ListCache.entries(opened.pages)
+                            let dated = !cached.contains { !$0.passkey && $0.id != nil && !$0.dated }
+                            if kept.state == d, dated || AccountsModel.askedDated {
+                                show(cached, keyboard: false)
                                 memState = d
                                 note("list: \(entries.count) accounts, unchanged on the KEY")
                                 await ListCache.rewrap(s, kept, key: opened.key)
@@ -247,7 +250,8 @@ final class AccountsModel: ObservableObject {
                 var got: [AppChannel.ListEntry] = [], start = 0
                 var raw: [Data] = []
                 while true {
-                    let a = try await s.request(AppChannel.cList, AppChannel.listBody(start: start, health: true), timeout: 35)
+                    let a = try await s.request(AppChannel.cList, AppChannel.listBody(start: start, health: true, dated: true), timeout: 35)
+                    AccountsModel.askedDated = true
                     if a.rsp == AppChannel.rErr {
                         if a.body.first == 0x04 { KeyLife.inferred(3, from: "LIST refused 0x04: not a VAULT life") }
                         throw KeySession.Failure(AccountsModel.refusal(a.body.first ?? 0xFF))
@@ -1030,7 +1034,7 @@ struct AccountsView: View {
     /// Extra copies of logins (KEY 11hl, issue #107): one login saved under
     /// several of a site's addresses. The KEY compares; one held ENTER tidies.
     @ViewBuilder private var tidyCard: some View {
-        if let d = m.dup, d.extras > 0 || d.choices > 0 || !m.tidyNote.isEmpty {
+        if let d = m.dup, d.extras > 0 || !m.tidyNote.isEmpty {
             VStack(alignment: .leading, spacing: 12) {
                 Text("TIDY UP").font(Brand.label).tracking(2).foregroundStyle(Brand.brass)
                 if d.extras > 0 {
@@ -1049,29 +1053,9 @@ struct AccountsView: View {
                     }
                 }
                 if !m.asking.isEmpty && m.busy == "Tidying…" { WaitCard(title: "Check your KEY", detail: m.asking) }
-                if d.choices > 0 {
-                    HStack(spacing: 12) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("\(d.choices) login\(d.choices == 1 ? "" : "s") saved with different passwords").font(Brand.font(16, .semibold)).foregroundStyle(Brand.ink)
-                                .fixedSize(horizontal: false, vertical: true)
-                            Text("Yours to choose: the KEY never deletes these").font(Brand.small).foregroundStyle(Brand.grey)
-                        }
-                        Spacer()
-                        Button { scope = scope == .dups ? .all : .dups } label: {
-                            Text(scope == .dups ? "Show all" : "Show").font(Brand.font(13, .semibold)).foregroundStyle(Brand.brass)
-                                .padding(.horizontal, 14).frame(minHeight: 36)
-                                .overlay(Capsule().stroke(Brand.brass, lineWidth: 1))
-                        }
-                        .disabled(m.dupIds.isEmpty)
-                    }
-                }
                 if !m.tidyNote.isEmpty { Text(m.tidyNote).font(Brand.small).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true) }
                 if d.extras > 0 {
-                    Text("An extra copy has the same site, username and password as another. The KEY compares them itself, keeps one of each and deletes the rest when you hold ENTER on it.")
-                        .font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
-                }
-                if d.unknown > 0 {
-                    Text("\(d.unknown) login\(d.unknown == 1 ? " has" : "s have") not been compared yet: the KEY has not opened \(d.unknown == 1 ? "it" : "them") since it was unlocked. Check breaches opens more of them.")
+                    Text("One login is a site and a username. Where it is saved more than once, the KEY keeps the newest, keeps the password before it as the old copy, and deletes the rest when you hold ENTER on it.")
                         .font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -1419,6 +1403,7 @@ private struct AccountSheet: View {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(e.site).font(Brand.headline).foregroundStyle(Brand.ink).lineLimit(2).minimumScaleFactor(0.7)
                             if !e.user.isEmpty { Text(e.user).font(Brand.body).foregroundStyle(Brand.grey).lineLimit(1) }
+                            if let when = e.updatedText { Text("Updated \(when)").font(Brand.small).foregroundStyle(Brand.grey).lineLimit(1) }
                         }
                     }
                     BrandButton(title: working ? "ASKING THE KEY…" : "SIGN IN ON THE SITE", filled: !working) { signIn() }

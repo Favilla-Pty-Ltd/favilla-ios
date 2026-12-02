@@ -26,6 +26,14 @@ final class BitcoinStore: ObservableObject {
     @Published var server: ElectrumServer
     @Published var usingPublic: Bool
     @Published var connectedTo = ""
+    /// The owner's currency for showing and entering amounts ("AUD", "USD"...), or "" for none: then no price is ever fetched.
+    @Published var currency: String = UserDefaults.standard.string(forKey: "btcCurrency") ?? ""
+    /// One bitcoin in that currency, and when it was read.
+    @Published var price: Double?
+    @Published var priceAt: Date?
+    @Published var priceProblem: String?
+    /// The currencies mempool.space publishes a price for.
+    static let currencies = ["AUD", "USD", "EUR", "GBP", "CAD", "CHF", "JPY"]
 
     private var views = [UUID: (WalletData, WalletView)]()
     private static let serverKey = "btcServer", publicKey = "btcPublicOK"
@@ -39,7 +47,11 @@ final class BitcoinStore: ObservableObject {
         let own = d.data(forKey: BitcoinStore.serverKey).flatMap { try? JSONDecoder().decode(ElectrumServer.self, from: $0) }
         server = own ?? ElectrumServer.publicServers[0]
         usingPublic = own == nil
-        if Demo.mode != nil { wallets = BitcoinDemo.wallets; return }
+        if Demo.mode != nil {
+            wallets = BitcoinDemo.wallets
+            if Demo.mode == "btc-send-fiat" || Demo.mode == "btc-send-review" || Demo.mode == "btc-wallet" { currency = "AUD"; price = 152_300 }   // a sample price, not a real one
+            return
+        }
         if let f = BitcoinStore.file, let raw = try? Data(contentsOf: f), let w = try? JSONDecoder().decode([BitcoinWallet].self, from: raw) { wallets = w }
     }
 
@@ -68,6 +80,36 @@ final class BitcoinStore: ObservableObject {
     func rename(_ id: UUID, _ name: String) { if let i = wallets.firstIndex(where: { $0.id == id }) { wallets[i].name = name; save() } }
     func setRegistered(_ id: UUID) { if let i = wallets.firstIndex(where: { $0.id == id }) { wallets[i].registered = true; save() } }
     func remove(_ id: UUID) { wallets.removeAll { $0.id == id }; views[id] = nil; save() }
+
+    func setCurrency(_ c: String) {
+        currency = c; price = nil; priceAt = nil; priceProblem = nil
+        UserDefaults.standard.set(c, forKey: "btcCurrency")
+        if !c.isEmpty { Task { await refreshPrice(force: true) } }
+    }
+
+    /// The price from mempool.space's public price list, at most every ten minutes, and only when a currency is chosen.
+    /// The request names no wallet and no address: the site sees that this iPhone asked for the price, nothing else.
+    func refreshPrice(force: Bool = false) async {
+        guard !currency.isEmpty else { return }
+        if Demo.mode != nil && Demo.mode != "btc-live" { price = 152_300; priceAt = Date(timeIntervalSince1970: 1_795_910_000); return }
+        if !force, let at = priceAt, Date().timeIntervalSince(at) < 600 { return }
+        guard let url = URL(string: "https://mempool.space/api/v1/prices") else { return }
+        do {
+            var req = URLRequest(url: url); req.timeoutInterval = 10; req.cachePolicy = .reloadIgnoringLocalCacheData
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            guard (resp as? HTTPURLResponse)?.statusCode == 200, let o = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let v = (o[currency] as? NSNumber)?.doubleValue, v > 0 else { priceProblem = "mempool.space gave no \(currency) price."; return }
+            price = v; priceAt = Date(); priceProblem = nil
+        } catch { priceProblem = "The price couldn't be read: \(error.localizedDescription)" }
+    }
+
+    /// "A$1,234.56" for an amount of sats, or nil with no currency or no price yet.
+    func fiat(_ sats: UInt64) -> String? {
+        guard let p = price, !currency.isEmpty else { return nil }
+        let f = NumberFormatter(); f.numberStyle = .currency; f.currencyCode = currency
+        f.maximumFractionDigits = currency == "JPY" ? 0 : 2
+        return f.string(from: NSNumber(value: Double(sats) / 100_000_000 * p))
+    }
 
     func setServer(_ s: ElectrumServer?) {
         if let s, let raw = try? JSONEncoder().encode(s) { UserDefaults.standard.set(raw, forKey: BitcoinStore.serverKey); server = s; usingPublic = false }
@@ -126,6 +168,8 @@ extension BitcoinStore {
                 checked = BitcoinTx(raw)?.txid == id ? "first one matches its id" : "FIRST ONE DOES NOT MATCH ITS ID"
             }
             let r = await WalletSync.feeRates(c)
+            currency = "AUD"; await refreshPrice(force: true)
+            Bunker.log("bitcoin live: price \(price.map { "\(Int($0)) AUD per BTC" } ?? "NOT READ: \(priceProblem ?? "?")")")
             Bunker.log("bitcoin live: tip \(tip), the test wallet's first address has \(hist.count) transactions (\(checked)), fee rates \(r.map { Int($0) }) sat/vB")
         } catch {
             Bunker.log("bitcoin live: FAILED \((error as? ElectrumFailure)?.text ?? "\(error)")")

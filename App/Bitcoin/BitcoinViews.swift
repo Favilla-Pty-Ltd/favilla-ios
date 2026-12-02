@@ -74,6 +74,7 @@ struct BitcoinHome: View {
                              : "Balances and history come from your own Electrum server.")
                         Button(store.usingPublic ? "Use my own server" : "Change the server") { showServer = true }.font(Brand.font(15, .semibold)).foregroundStyle(Brand.brass)
                     }
+                    CurrencyPanel()
                 }
                 .padding(20)
             }
@@ -107,6 +108,33 @@ struct BitcoinHome: View {
         .padding(18).frame(maxWidth: .infinity, alignment: .leading)
         .background(Brand.card).clipShape(RoundedRectangle(cornerRadius: 14))
         .overlay(RoundedRectangle(cornerRadius: 14).stroke(Brand.line, lineWidth: 1))
+    }
+}
+
+// MARK: - The owner's currency
+
+/// Which currency amounts are also shown and typed in. None is a real choice: then no price is fetched at all.
+struct CurrencyPanel: View {
+    @ObservedObject private var store = BitcoinStore.shared
+    var body: some View {
+        Panel {
+            label("Currency")
+            Menu {
+                Button("None") { store.setCurrency("") }
+                ForEach(BitcoinStore.currencies, id: \.self) { c in Button(c) { store.setCurrency(c) } }
+            } label: {
+                HStack(spacing: 6) {
+                    Text(store.currency.isEmpty ? "None: bitcoin and sats only" : store.currency).font(Brand.font(16, .semibold)).foregroundStyle(Brand.ink)
+                    Image(systemName: "chevron.up.chevron.down").font(.system(size: 12, weight: .semibold)).foregroundStyle(Brand.brass)
+                }
+            }
+            if !store.currency.isEmpty, let one = store.fiat(100_000_000) { note("1 BTC is \(one), from mempool.space.") }
+            if let p = store.priceProblem { Text(p).font(Brand.small).foregroundStyle(Brand.danger) }
+            note(store.currency.isEmpty
+                 ? "Choose one to see amounts in it and to type a payment in it."
+                 : "The price comes from mempool.space's public price list. The request names no wallet and no address.")
+        }
+        .task { await store.refreshPrice() }
     }
 }
 
@@ -324,7 +352,7 @@ struct WalletPage: View {
                 AddressBook(wallet: w, descriptor: d, view: v) { i in receiveIndex = i; showAddresses = false; tab = .receive }
             }
         }
-        .task { if wallet?.data.syncedAt == 0 { await store.sync(id) } }
+        .task { await store.refreshPrice(); if wallet?.data.syncedAt == 0 { await store.sync(id) } }
     }
 
     private func page(_ w: BitcoinWallet, _ d: Descriptor, _ v: WalletView) -> some View {
@@ -334,7 +362,7 @@ struct WalletPage: View {
                     Text(kindText(d)).font(Brand.small).foregroundStyle(Brand.grey)
                     BTCText(sats: v.balance)
                     HStack(spacing: 6) {
-                        Text("\(Amount.sats(v.balance)) sats").font(Brand.small).foregroundStyle(Brand.grey)
+                        Text("\(Amount.sats(v.balance)) sats" + (store.fiat(v.balance).map { " · " + $0 } ?? "")).font(Brand.small).foregroundStyle(Brand.grey)
                         if v.unconfirmed != 0 { Text("· \(v.unconfirmed > 0 ? "+" : "-")\(Amount.sats(UInt64(abs(v.unconfirmed)))) unconfirmed").font(Brand.small).foregroundStyle(Brand.brass) }
                     }
                 }
@@ -617,8 +645,10 @@ struct SendFlow: View {
     enum Step { case form, review, sign, scan, scanAddress, ready, sent }
     @State private var step: Step = Demo.mode == "btc-send-review" ? .review : Demo.mode == "btc-send-sign" ? .sign : .form   // the sample runs build the payment in onAppear
     @State private var address = Demo.mode?.hasPrefix("btc-send") == true ? "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4" : ""
-    @State private var amount = Demo.mode?.hasPrefix("btc-send") == true ? "0.005" : ""
+    @State private var amount = Demo.mode == "btc-send-fiat" ? "250" : Demo.mode?.hasPrefix("btc-send") == true ? "0.005" : ""
     @State private var sendAll = false
+    enum AmountUnit: String { case btc, sats, fiat }
+    @State private var unit: AmountUnit = Demo.mode == "btc-send-fiat" ? .fiat : Demo.mode != nil ? .btc : AmountUnit(rawValue: UserDefaults.standard.string(forKey: "btcAmountUnit") ?? "") ?? .btc
     @State private var speed = 1
     @State private var customRate = ""
     @State private var allowHighFee = false
@@ -664,13 +694,31 @@ struct SendFlow: View {
             }
         }
         Panel {
-            label("Amount")
             HStack {
-                TextField("0.00000000", text: $amount).font(Brand.font(22, .bold)).foregroundStyle(Brand.ink).keyboardType(.decimalPad).disabled(sendAll).opacity(sendAll ? 0.4 : 1)
-                Text("BTC").font(Brand.font(13, .semibold)).tracking(1.5).foregroundStyle(Brand.brass)
+                label("Amount")
+                Spacer()
+                // The unit the amount is typed in. The third is the owner's currency, or a way to choose one.
+                Picker("", selection: Binding(get: { unit }, set: { setUnit($0) })) {
+                    Text("BTC").tag(AmountUnit.btc); Text("sats").tag(AmountUnit.sats); Text(store.currency.isEmpty ? "$" : store.currency).tag(AmountUnit.fiat)
+                }
+                .pickerStyle(.segmented).frame(width: 190)
+            }
+            HStack {
+                TextField(unit == .btc ? "0.00000000" : "0", text: $amount).font(Brand.font(22, .bold)).foregroundStyle(Brand.ink)
+                    .keyboardType(unit == .sats ? .numberPad : .decimalPad).disabled(sendAll).opacity(sendAll ? 0.4 : 1)
+                Text(unit == .btc ? "BTC" : unit == .sats ? "SATS" : store.currency).font(Brand.font(13, .semibold)).tracking(1.5).foregroundStyle(Brand.brass)
+            }
+            if !sendAll, let sats = typedSats, sats > 0 {
+                // The same amount in the other units, so the number sent is never in doubt.
+                note([unit == .btc ? nil : Amount.btc(sats) + " BTC", unit == .sats ? nil : Amount.sats(sats) + " sats", unit == .fiat ? nil : store.fiat(sats)].compactMap { $0 }.joined(separator: " · "))
+            }
+            if unit == .fiat {
+                if store.currency.isEmpty { CurrencyPanel() }
+                else if store.price == nil { note(store.priceProblem ?? "Reading the price.") }
+                else { note("At \(store.fiat(100_000_000) ?? "") a bitcoin (mempool.space). The KEY shows and signs the bitcoin amount, not this one.") }
             }
             Toggle("Send everything" + (chosen.isEmpty ? "" : " in the chosen coins"), isOn: $sendAll).font(Brand.body).foregroundStyle(Brand.ink).tint(Brand.brassFill)
-            note("Spendable: \(Amount.btc(coins.reduce(0) { $0 + $1.value })) BTC" + (chosen.isEmpty ? "" : " in \(coins.count) chosen coin\(coins.count == 1 ? "" : "s")"))
+            note("Spendable: \(Amount.btc(coins.reduce(0) { $0 + $1.value })) BTC" + (store.fiat(coins.reduce(0) { $0 + $1.value }).map { " · " + $0 } ?? "") + (chosen.isEmpty ? "" : " in \(coins.count) chosen coin\(coins.count == 1 ? "" : "s")"))
         }
         Panel {
             label("Fee")
@@ -698,13 +746,40 @@ struct SendFlow: View {
         BrandButton(title: "REVIEW") { build() }.disabled(address.trimmingCharacters(in: .whitespaces).isEmpty || (!sendAll && amount.isEmpty))
     }
 
+    /// What is typed, in sats, whatever unit it is typed in; nil when it is not an amount (or there is no price for a currency amount).
+    private var typedSats: UInt64? {
+        let t = amount.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ".")
+        switch unit {
+        case .btc: return Amount.parseBTC(t)
+        case .sats: return UInt64(t.replacingOccurrences(of: " ", with: "")).flatMap { $0 <= 2_100_000_000_000_000 ? $0 : nil }
+        case .fiat:
+            guard let p = store.price, p > 0, let v = Double(t), v >= 0, v.isFinite else { return nil }
+            let sats = (v / p * 100_000_000).rounded()
+            return sats < 2.1e15 ? UInt64(sats) : nil
+        }
+    }
+
+    /// Change the unit and rewrite what is typed in it, so the amount stays the same amount.
+    private func setUnit(_ u: AmountUnit) {
+        let sats = typedSats
+        unit = u
+        UserDefaults.standard.set(u.rawValue, forKey: "btcAmountUnit")
+        guard let s = sats, s > 0 else { if u == .fiat { Task { await store.refreshPrice() } }; return }
+        switch u {
+        case .btc: amount = Amount.btc(s)
+        case .sats: amount = String(s)
+        case .fiat:
+            if let p = store.price { amount = String(format: store.currency == "JPY" ? "%.0f" : "%.2f", Double(s) / 100_000_000 * p) } else { amount = ""; Task { await store.refreshPrice() } }
+        }
+    }
+
     private func takeAddress(_ raw: String) {
         // "bitcoin:ADDRESS?amount=0.01" or a bare address.
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if s.lowercased().hasPrefix("bitcoin:") { s.removeFirst(8) }
         if let q = s.firstIndex(of: "?") {
             let query = s[s.index(after: q)...]
-            for part in query.split(separator: "&") { let kv = part.split(separator: "=", maxSplits: 1); if kv.count == 2, kv[0].lowercased() == "amount", Amount.parseBTC(String(kv[1])) != nil { amount = String(kv[1]) } }
+            for part in query.split(separator: "&") { let kv = part.split(separator: "=", maxSplits: 1); if kv.count == 2, kv[0].lowercased() == "amount", Amount.parseBTC(String(kv[1])) != nil { unit = .btc; amount = String(kv[1]) } }
             s = String(s[..<q])
         }
         // An upper-case bech32 address (from a QR) reads the same in lower case.
@@ -718,8 +793,11 @@ struct SendFlow: View {
 
     private func build() {
         problem = nil
-        let sats = sendAll ? 0 : (Amount.parseBTC(amount) ?? 0)
-        if !sendAll && sats == 0 { problem = "Enter the amount in BTC, such as 0.005."; return }
+        let sats = sendAll ? 0 : (typedSats ?? 0)
+        if !sendAll && sats == 0 {
+            problem = unit == .fiat && store.price == nil ? "There is no price to work the amount out from yet. Type it in BTC or sats." : "Enter the amount."
+            return
+        }
         guard rate >= 1 else { problem = "Enter a fee rate of 1 sat/vB or more."; return }
         do {
             var s = try Spend.make(wallet: descriptor, coins: coins, payments: [.init(address: address, amount: sats)], feeRate: rate, changeIndex: view.nextChange, sendAll: sendAll, allowHighFee: allowHighFee)
@@ -754,7 +832,8 @@ struct SendFlow: View {
                 Text(grouped(address)).font(Brand.font(15, .semibold)).monospacedDigit().foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true)
                 Divider().overlay(Brand.line)
                 row("Amount", Amount.btc(paid) + " BTC", strong: true)
-                row("Fee", "\(Amount.sats(s.fee)) sats · \(String(format: "%.1f", Double(s.fee) / Double(max(1, s.vsize)))) sat/vB")
+                if let f = store.fiat(paid) { row("", "\(Amount.sats(paid)) sats · about \(f)") } else { row("", "\(Amount.sats(paid)) sats") }
+                row("Fee", "\(Amount.sats(s.fee)) sats · \(String(format: "%.1f", Double(s.fee) / Double(max(1, s.vsize)))) sat/vB" + (store.fiat(s.fee).map { " · " + $0 } ?? ""))
                 row("Total leaving the wallet", Amount.btc(paid + s.fee) + " BTC")
                 if s.changeValue > 0 { row("Change back to you", Amount.btc(s.changeValue) + " BTC") }
                 row("Coins spent", "\(s.inputs.count)")

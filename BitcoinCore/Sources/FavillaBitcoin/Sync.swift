@@ -79,10 +79,11 @@ public enum WalletSync {
         var out = [Double]()
         for blocks in [1, 6, 36, 144] {
             let v = (try? await t.call("blockchain.estimatefee", [blocks])) as? Double ?? -1
-            out.append(v > 0 ? max(1, (v * 100_000).rounded(.up)) : -1)      // BTC per kB -> sat per vB
+            // BTC per kB -> sat per vB, rounded up (after trimming the float noise a decimal like 0.00012 carries)
+            out.append(v > 0 ? max(1, ((v * 100_000 * 1000).rounded() / 1000).rounded(.up)) : -1)
         }
-        // A server with no estimate for a target: use the next slower one that has it, else 1.
-        for i in (0..<out.count).reversed() where out[i] < 0 { out[i] = i + 1 < out.count ? out[i + 1] : 1 }
+        // A server with no estimate for a target: use the nearest faster one that has it, else the nearest slower, else 1.
+        for i in 0..<out.count where out[i] < 0 { out[i] = i > 0 ? out[i - 1] : (out.first(where: { $0 > 0 }) ?? 1) }
         for i in 1..<out.count where out[i] > out[i - 1] { out[i] = out[i - 1] }
         return out
     }

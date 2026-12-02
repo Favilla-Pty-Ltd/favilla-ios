@@ -135,9 +135,94 @@ func spendChecks(_ sp: Spend, _ mp: Spend) {
     check(dec.result.flatMap { Exchange.psbt(type: dec.type ?? "", cbor: $0) } == sp.psbt && enc.seqLen <= 32, "a PSBT crosses as an animated QR (\(enc.seqLen) frames)")
 }
 
+/// A pretend Electrum server holding the three funding transactions and, later, a spend of the first.
+final class FakeServer: ElectrumTransport, @unchecked Sendable {
+    var txs = [String: (Data, Int)]()
+    var calls = [String]()
+    var sent = [String]()
+    func call(_ method: String, _ params: [Any]) async throws -> Any {
+        calls.append(method)
+        switch method {
+        case "server.version": return ["Fake 1.0", "1.4"]
+        case "blockchain.headers.subscribe": return ["height": 800_010, "hex": ""]
+        case "blockchain.scripthash.get_history":
+            let want = params[0] as? String ?? ""
+            var out = [[String: Any]]()
+            for (id, e) in txs {
+                guard let t = Transaction(e.0) else { continue }
+                var touches = t.outputs.contains { Script.electrumHash($0.script) == want }
+                for i in t.inputs { if let p = txs[i.prevTxidHex], let pt = Transaction(p.0), Script.electrumHash(pt.outputs[Int(i.vout)].script) == want { touches = true } }
+                if touches { out.append(["tx_hash": id, "height": e.1]) }
+            }
+            return out
+        case "blockchain.transaction.get":
+            guard let e = txs[params[0] as? String ?? ""] else { throw ElectrumFailure("no such transaction") }
+            return e.0.hex
+        case "blockchain.block.header":
+            var h = Data(count: 80); let t = 1_790_000_000 + (params[0] as? Int ?? 0)
+            for i in 0..<4 { h[68 + i] = UInt8((t >> (8 * i)) & 0xFF) }
+            return h.hex
+        case "blockchain.estimatefee": return (params[0] as? Int ?? 0) == 1 ? 0.00012 : (params[0] as? Int ?? 0) == 144 ? -1.0 : 0.00003
+        case "blockchain.transaction.broadcast": sent.append(params[0] as? String ?? ""); return Transaction(Data(hex: params[0] as? String ?? "") ?? Data())?.txid ?? ""
+        default: throw ElectrumFailure("unknown method")
+        }
+    }
+}
+
+func syncChecks(_ sp: Spend) async {
+    let server = FakeServer()
+    server.txs[fundId[0]] = (fund[0], 800_000); server.txs[fundId[1]] = (fund[1], 800_001); server.txs[fundId[2]] = (fund[2], 0)
+    var data = WalletData()
+    do {
+        try await WalletSync.handshake(server)
+        try await WalletSync.sync(single, &data, server, now: 1)
+    } catch { check(false, "sync threw \(error)"); return }
+    var view = WalletView(single, data)
+    check(view.balance == 240_000 && view.coins.count == 2 && view.rows.count == 2 && view.unconfirmed == 0, "sync: balance, coins and history from the server's transactions")
+    check(view.nextReceive == 3 && view.nextChange == 0 && single.address(change: false, index: view.nextReceive) != nil, "the next unused receive address is past the last used one")
+    check(view.rows.first?.confirmations == 10 && view.rows.first?.time == 1_790_800_001 && view.rows.first?.delta == 90_000, "confirmations, time and amount of a received payment")
+    check(view.coins.allSatisfy { $0.previousTx != nil }, "each coin carries the transaction that made it, for the PSBT")
+    check(server.calls.filter { $0 == "blockchain.scripthash.get_history" }.count == 23 + 20, "the scan stops 20 unused addresses after the last used one")
+    // The same coins make the same payment as the hand-built ones
+    let again = try? Spend.make(wallet: single, coins: view.coins, payments: [.init(address: payTo, amount: 200_000)], feeRate: 5, changeIndex: 3)
+    check(again?.psbt == sp.psbt, "a payment from the synced coins is the same PSBT")
+    // A multisig wallet sees only its own (unconfirmed) coin
+    var md = WalletData()
+    try? await WalletSync.sync(multi, &md, server, now: 1)
+    let mv = WalletView(multi, md)
+    check(mv.balance == 500_000 && mv.unconfirmed == 500_000 && mv.rows.first?.height == 0 && mv.nextReceive == 2, "multisig wallet: its unconfirmed coin")
+    // A server that lies about a transaction is refused
+    let liar = FakeServer(); liar.txs[fundId[0]] = (fund[1], 800_000)
+    var ld = WalletData()
+    var refused = false
+    do { try await WalletSync.sync(single, &ld, liar, now: 1) } catch { refused = true }
+    check(refused && ld.txs.isEmpty, "a transaction that doesn't match its id is refused")
+    // Fee estimates: BTC/kB to sat/vB, gaps filled, never rising with patience
+    let rates = await WalletSync.feeRates(server)
+    check(rates == [12, 3, 3, 3], "fee estimates as sat/vB")
+    // After our payment is in the mempool: the coins are spent, the change is ours, the history shows the amount and the fee
+    var spent = sp.psbt.tx
+    for k in 0..<spent.inputs.count { spent.inputs[k].witness = [Data([1]), Data([2])] }
+    server.txs[spent.txid] = (spent.serialized(), 0)
+    try? await WalletSync.sync(single, &data, server, now: 2)
+    view = WalletView(single, data)
+    check(view.balance == sp.changeValue && view.coins.count == 1 && view.coins[0].change && view.coins[0].index == 3, "after a payment: only the change is left")
+    check(view.rows.first?.txid == spent.txid && view.rows.first?.delta == -Int64(200_000 + sp.fee) && view.rows.first?.fee == sp.fee, "the payment in the history, with its fee")
+    check(view.nextChange == 4, "the next change address moves on")
+    // Stored and read back
+    if let enc = try? JSONEncoder().encode(data), let back = try? JSONDecoder().decode(WalletData.self, from: enc) { check(back == data, "the wallet's data stores and reads back") } else { check(false, "wallet data coding") }
+    // Amounts
+    check(Amount.btc(150_000) == "0.00150000" && Amount.sats(1_234_567) == "1 234 567" && Amount.sats(999) == "999", "amounts written out")
+    check(Amount.parseBTC("0.0015") == 150_000 && Amount.parseBTC("1") == 100_000_000 && Amount.parseBTC("0,5") == 50_000_000 && Amount.parseBTC("0.000000001") == nil && Amount.parseBTC("abc") == nil && Amount.parseBTC(".5") == 50_000_000, "amounts read in")
+}
+
 guard var (sp, mp) = makeSpends() else { exit(1) }
 if args[3] == "emit" {
     units()
+    let done = DispatchSemaphore(value: 0)
+    let spCopy = sp
+    Task { await syncChecks(spCopy); done.signal() }
+    done.wait()
     spendChecks(sp, mp)
     write("single.psbt", sp.psbt.base64)
     write("multi.psbt", mp.psbt.base64)

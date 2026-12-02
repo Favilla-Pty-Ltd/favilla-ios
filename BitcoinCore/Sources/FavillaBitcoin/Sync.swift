@@ -1,0 +1,179 @@
+// Sync.swift - what the wallet knows from the network: its transactions, read
+// from an Electrum server the way Sparrow reads them, and what follows from
+// them (balance, coins, history, the next unused address).
+//
+// The server is asked about script hashes, never about the xpub. It still
+// learns which addresses belong together, which is why the app says so when a
+// public server is used and takes the owner's own server in Settings.
+// No networking here: the connection is an ElectrumTransport (the app's TLS
+// socket, or a pretend server in the tests).
+import Foundation
+
+public protocol ElectrumTransport {
+    /// One JSON-RPC call; the "result" value, or a thrown ElectrumFailure.
+    func call(_ method: String, _ params: [Any]) async throws -> Any
+}
+
+public struct ElectrumFailure: Error, Equatable {
+    public var text: String
+    public init(_ t: String) { text = t }
+}
+
+/// What is kept between launches: the wallet's transactions as the server gave them. Public data, kept on this phone only.
+public struct WalletData: Codable, Equatable {
+    public struct StoredTx: Codable, Equatable { public var raw: String; public var height: Int }
+    public var txs: [String: StoredTx] = [:]      // by txid
+    public var times: [Int: Int] = [:]            // block height -> Unix time
+    public var tip = 0
+    public var receiveUsed = 0                    // one past the highest receive index seen on chain
+    public var changeUsed = 0
+    public var syncedAt = 0
+    public init() {}
+}
+
+public enum WalletSync {
+    public static let gap = 20
+
+    /// The protocol's opening line; a server that does not speak 1.4 is refused.
+    public static func handshake(_ t: ElectrumTransport) async throws {
+        _ = try await t.call("server.version", ["Favilla", "1.4"])
+    }
+
+    /// Read the wallet's history and transactions into `data`. Every transaction is checked against its id.
+    public static func sync(_ d: Descriptor, _ data: inout WalletData, _ t: ElectrumTransport, now: Int = Int(Date().timeIntervalSince1970),
+                            progress: (String) -> Void = { _ in }) async throws {
+        if let h = try await t.call("blockchain.headers.subscribe", []) as? [String: Any], let height = h["height"] as? Int { data.tip = height }
+        var seen = [String: Int]()
+        for change in [false, true] {
+            var i = 0, quiet = 0, used = 0
+            while quiet < gap && i < 5000 {
+                guard let spk = d.scriptPubKey(change: change, index: UInt32(i)) else { throw ElectrumFailure("An address couldn't be derived.") }
+                progress(change ? "Checking change address \(i + 1)" : "Checking address \(i + 1)")
+                let hist = try await t.call("blockchain.scripthash.get_history", [Script.electrumHash(spk)]) as? [[String: Any]] ?? []
+                if hist.isEmpty { quiet += 1 } else { quiet = 0; used = i + 1 }
+                for e in hist { if let id = e["tx_hash"] as? String { seen[id.lowercased()] = max(0, e["height"] as? Int ?? 0) } }
+                i += 1
+            }
+            if change { data.changeUsed = max(used, 0) } else { data.receiveUsed = max(used, 0) }
+        }
+        for (id, height) in seen {
+            if var have = data.txs[id] { if have.height != height { have.height = height; data.txs[id] = have }; continue }
+            progress("Reading transaction \(id.prefix(8))")
+            guard let hex = try await t.call("blockchain.transaction.get", [id]) as? String, let raw = Data(hex: hex), Transaction(raw)?.txid == id else {
+                throw ElectrumFailure("The server sent a transaction that doesn't match its id. Nothing from it was kept.")
+            }
+            data.txs[id] = WalletData.StoredTx(raw: hex, height: height)
+        }
+        // A transaction the server no longer lists (replaced, or dropped from its mempool) goes.
+        for id in data.txs.keys where seen[id] == nil { data.txs[id] = nil }
+        for height in Set(data.txs.values.map { $0.height }) where height > 0 && data.times[height] == nil {
+            if let hex = try await t.call("blockchain.block.header", [height]) as? String, let h = Data(hex: hex), h.count == 80 {
+                data.times[height] = Int(h[68]) | Int(h[69]) << 8 | Int(h[70]) << 16 | Int(h[71]) << 24
+            }
+        }
+        data.syncedAt = now
+    }
+
+    /// Fee rates in sat/vB for "next block", "within the hour", "today", "no hurry", from the server's estimates. Never under 1.
+    public static func feeRates(_ t: ElectrumTransport) async -> [Double] {
+        var out = [Double]()
+        for blocks in [1, 6, 36, 144] {
+            let v = (try? await t.call("blockchain.estimatefee", [blocks])) as? Double ?? -1
+            out.append(v > 0 ? max(1, (v * 100_000).rounded(.up)) : -1)      // BTC per kB -> sat per vB
+        }
+        // A server with no estimate for a target: use the next slower one that has it, else 1.
+        for i in (0..<out.count).reversed() where out[i] < 0 { out[i] = i + 1 < out.count ? out[i + 1] : 1 }
+        for i in 1..<out.count where out[i] > out[i - 1] { out[i] = out[i - 1] }
+        return out
+    }
+
+    /// Send a finished transaction. Returns its id; the server's refusal is thrown in its own words.
+    public static func broadcast(_ tx: Transaction, _ t: ElectrumTransport) async throws -> String {
+        guard let id = try await t.call("blockchain.transaction.broadcast", [tx.serialized().hex]) as? String else { throw ElectrumFailure("The server didn't confirm the transaction.") }
+        guard id.lowercased() == tx.txid else { throw ElectrumFailure("The server answered with a different transaction id.") }
+        return id
+    }
+}
+
+/// The wallet as the screens show it, worked out from the descriptor and the stored transactions.
+public struct WalletView {
+    public struct Row: Equatable {
+        public var txid: String
+        public var delta: Int64            // sats in (+) or out (-), the fee included when the wallet paid it
+        public var fee: UInt64?            // known when every input is the wallet's
+        public var height: Int             // 0 while unconfirmed
+        public var time: Int?
+        public var confirmations: Int
+    }
+
+    public var rows: [Row] = []            // newest first
+    public var coins: [Coin] = []
+    public var balance: UInt64 = 0
+    public var unconfirmed: Int64 = 0      // the part of the balance not in a block yet (can be negative while a spend is pending)
+    public var nextReceive: UInt32 = 0
+    public var nextChange: UInt32 = 0
+
+    public init(_ d: Descriptor, _ data: WalletData) {
+        nextReceive = UInt32(data.receiveUsed); nextChange = UInt32(data.changeUsed)
+        var mine = [Data: (Bool, UInt32)]()
+        for change in [false, true] {
+            let n = (change ? data.changeUsed : data.receiveUsed) + WalletSync.gap
+            for i in 0..<n { if let s = d.scriptPubKey(change: change, index: UInt32(i)) { mine[s] = (change, UInt32(i)) } }
+        }
+        var txs = [String: (Transaction, Int, Data)]()
+        for (id, st) in data.txs { if let raw = Data(hex: st.raw), let t = Transaction(raw) { txs[id] = (t, st.height, raw) } }
+        var spent = Set<String>()
+        for (_, e) in txs { for i in e.0.inputs { spent.insert("\(i.prevTxidHex):\(i.vout)") } }
+        for (id, e) in txs {
+            var received: UInt64 = 0, sentFromUs: UInt64 = 0, allOurs = true, inputTotal: UInt64 = 0
+            for (n, o) in e.0.outputs.enumerated() {
+                guard let (change, index) = mine[o.script] else { continue }
+                received += o.value
+                if !spent.contains("\(id):\(n)") {
+                    coins.append(Coin(txid: id, vout: UInt32(n), value: o.value, change: change, index: index, height: e.1, previousTx: e.2))
+                }
+            }
+            for i in e.0.inputs {
+                if let prev = txs[i.prevTxidHex], Int(i.vout) < prev.0.outputs.count {
+                    let o = prev.0.outputs[Int(i.vout)]
+                    inputTotal += o.value
+                    if mine[o.script] != nil { sentFromUs += o.value } else { allOurs = false }
+                } else { allOurs = false }
+            }
+            let outTotal = e.0.outputs.reduce(UInt64(0)) { $0 + $1.value }
+            let fee: UInt64? = allOurs && !e.0.inputs.isEmpty && inputTotal >= outTotal ? inputTotal - outTotal : nil
+            rows.append(Row(txid: id, delta: Int64(received) - Int64(sentFromUs), fee: fee, height: e.1, time: data.times[e.1],
+                            confirmations: e.1 > 0 && data.tip >= e.1 ? data.tip - e.1 + 1 : 0))
+        }
+        rows.sort { a, b in
+            if (a.height == 0) != (b.height == 0) { return a.height == 0 }
+            return a.height != b.height ? a.height > b.height : a.txid < b.txid
+        }
+        coins.sort { ($0.height == 0 ? Int.max : $0.height, $0.txid, $0.vout) > ($1.height == 0 ? Int.max : $1.height, $1.txid, $1.vout) }
+        balance = coins.reduce(UInt64(0)) { $0 + $1.value }
+        unconfirmed = rows.filter { $0.height == 0 }.reduce(Int64(0)) { $0 + $1.delta }
+    }
+}
+
+/// Amounts as the screens write them.
+public enum Amount {
+    /// "0.00150000" from 150000.
+    public static func btc(_ sats: UInt64) -> String { String(format: "%llu.%08llu", sats / 100_000_000, sats % 100_000_000) }
+    /// "150 000" from 150000.
+    public static func sats(_ v: UInt64) -> String {
+        var s = String(v), out = ""
+        while s.count > 3 { out = " " + s.suffix(3) + out; s.removeLast(3) }
+        return s + out
+    }
+    /// Reads "0.0015", "0,0015" (BTC) into sats; nil when it is not an amount or has more than 8 decimals.
+    public static func parseBTC(_ text: String) -> UInt64? {
+        let t = text.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ".")
+        let parts = t.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count <= 2, !t.isEmpty, let whole = UInt64(parts[0].isEmpty ? "0" : String(parts[0])), whole <= 21_000_000 else { return nil }
+        var frac = parts.count == 2 ? String(parts[1]) : ""
+        guard frac.count <= 8, frac.allSatisfy({ $0.isASCII && $0.isNumber }) else { return nil }
+        while frac.count < 8 { frac += "0" }
+        guard let f = UInt64(frac) else { return nil }
+        return whole * 100_000_000 + f
+    }
+}

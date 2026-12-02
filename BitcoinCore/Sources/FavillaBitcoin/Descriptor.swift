@@ -37,6 +37,21 @@ public struct DescriptorKey: Equatable {
     }
 }
 
+/// The receive (0) and change (1) keys under each account key, worked out once: every address needs one.
+final class ChainKeys: @unchecked Sendable {
+    static let shared = ChainKeys()
+    private var cache = [Data: HDKey]()
+    private let lock = NSLock()
+    func chain(_ account: HDKey, _ change: Bool) -> HDKey? {
+        let id = account.publicKey + account.chainCode + Data([change ? 1 : 0])
+        lock.lock(); defer { lock.unlock() }
+        if let k = cache[id] { return k }
+        let k = account.child(change ? 1 : 0)
+        cache[id] = k
+        return k
+    }
+}
+
 public struct Descriptor: Equatable {
     public enum Kind: Equatable { case wpkh, wshSortedMulti(Int) }
     public var kind: Kind
@@ -85,7 +100,7 @@ public struct Descriptor: Equatable {
     public func derived(change: Bool, index: UInt32) -> [(pub: Data, from: DescriptorKey)]? {
         var out = [(Data, DescriptorKey)]()
         for k in keys {
-            guard let c = k.key.derive([change ? 1 : 0, index]) else { return nil }
+            guard let c = ChainKeys.shared.chain(k.key, change)?.child(index) else { return nil }
             out.append((c.publicKey, k))
         }
         if isMultisig { out.sort { $0.0.lexicographicallyPrecedes($1.0) } }

@@ -134,6 +134,7 @@ final class ChangeJob: ObservableObject {
     var canReopen: Bool { if case .failed = phase { return !matches.isEmpty }; return false }
 
     /// The KEY makes the password and saves it: the owner holds ENTER.
+    func make() async {
         guard phase == .choose else { return }
         let change = !isNew
         let user = self.user

@@ -4,3 +4,6 @@ DerivedData/
 .DS_Store
 *.p8
 __pycache__/
+BitcoinCore/.build/
+BitcoinCore/work/
+BitcoinCore/Package.resolved

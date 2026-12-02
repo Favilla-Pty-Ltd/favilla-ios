@@ -1,0 +1,30 @@
+# The Bitcoin wallet's core (BitcoinCore/), built and tested on Linux so it does
+# not wait on a Mac: keys, addresses, descriptors, UR codes and PSBTs against
+# embit and bc-ur, with embit signing in the middle as the signers would.
+name: bitcoin
+on:
+  push:
+    paths: ['BitcoinCore/**', '.github/workflows/bitcoin.yml']
+  workflow_dispatch:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    container: swift:6.0
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        working-directory: BitcoinCore
+        run: swift build -c release 2>&1 | tail -40
+      - name: Checks, and the PSBTs to sign
+        working-directory: BitcoinCore
+        run: mkdir -p work && .build/release/btctests Vectors work emit
+      - name: Sign with embit (the signers)
+        working-directory: BitcoinCore
+        run: |
+          apt-get update -qq && apt-get install -y -qq python3 python3-pip >/dev/null
+          pip3 install --break-system-packages -q embit
+          python3 Tools/vectors.py > work/btc.fresh.json && cmp work/btc.fresh.json Vectors/btc.json
+          python3 Tools/sign.py work
+      - name: Merge, finish and compare with embit
+        working-directory: BitcoinCore
+        run: .build/release/btctests Vectors work finish

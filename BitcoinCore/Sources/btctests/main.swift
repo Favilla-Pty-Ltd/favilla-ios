@@ -1,0 +1,170 @@
+// Tests for the Bitcoin core. Reference values come from embit (Tools/vectors.py)
+// and @ngraveio/bc-ur (Vectors/ur.json). Two runs, with embit signing in between
+// as the signers (Tools/sign.py):
+//   btctests <Vectors dir> <work dir> emit      checks, then writes the PSBTs to sign
+//   btctests <Vectors dir> <work dir> finish    merges the signatures, finishes, compares with embit
+import Foundation
+import FavillaBitcoin
+
+var failures = 0, passed = 0
+func check(_ ok: Bool, _ name: String) { if ok { passed += 1 } else { failures += 1; print("FAIL: \(name)") } }
+
+let args = CommandLine.arguments
+guard args.count == 4 else { print("usage: btctests <Vectors dir> <work dir> emit|finish"); exit(2) }
+func json(_ path: String) -> [String: Any] { (try? JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: path)))) as? [String: Any] ?? [:] }
+let v = json(args[1] + "/btc.json"), u = json(args[1] + "/ur.json")
+let work = args[2]
+func s(_ k: String) -> String { v[k] as? String ?? "" }
+func a(_ k: String) -> [String] { v[k] as? [String] ?? [] }
+func read(_ n: String) -> String { ((try? String(contentsOfFile: work + "/" + n, encoding: .utf8)) ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
+func write(_ n: String, _ t: String) { try? t.write(toFile: work + "/" + n, atomically: true, encoding: .utf8) }
+
+guard let single = Descriptor(parse: s("single")), let multi = Descriptor(parse: s("multi")) else { print("FAIL: the reference descriptors do not parse"); exit(1) }
+let fund = a("fund").compactMap { Data(hex: $0) }, fundId = a("fund_txid")
+let coinsSingle = [Coin(txid: fundId[0], vout: 1, value: 150000, change: false, index: 0, height: 800000, previousTx: fund[0]),
+                   Coin(txid: fundId[1], vout: 1, value: 90000, change: false, index: 2, height: 800001, previousTx: fund[1])]
+let coinsMulti = [Coin(txid: fundId[2], vout: 1, value: 500000, change: false, index: 1, height: 800002, previousTx: fund[2])]
+let payTo = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4"       // BIP-173's example address
+
+func units() {
+    // Hashes
+    check(Hash.ripemd160(Data("abc".utf8)).hex == s("ripemd_abc"), "RIPEMD-160 of abc")
+    check(Hash.ripemd160(Data(repeating: 0x61, count: 150)).hex == s("ripemd_long"), "RIPEMD-160 across blocks")
+    check(Hash.hash160(Data("abc".utf8)).hex == s("hash160_abc"), "hash160")
+    // Keys
+    let x = HDKey(base58: s("xpub84")), z = HDKey(base58: s("zpub84"))
+    check(x != nil && x == z, "xpub and zpub are the same key")
+    check(x?.base58 == s("xpub84"), "xpub writes back the same")
+    check(HDKey(base58: s("Zpub48"))?.publicKey == multi.keys.first(where: { $0.fingerprint.hex == s("fp") })?.key.publicKey, "Zpub reads as the cosigner key")
+    check(HDKey(base58: String(s("xpub84").dropLast()) + "1") == nil, "a changed xpub fails its checksum")
+    check(KeyPath.parse("m/48'/0'/0'/2'") == KeyPath.parse("48h/0H/0h/2h") && KeyPath.text(KeyPath.parse("m/84'/0'/0'")!) == "84h/0h/0h", "key paths")
+    // Descriptors and addresses
+    check(single.textWithChecksum == s("single"), "single-sig descriptor writes back with its checksum")
+    check(multi.textWithChecksum == s("multi"), "multisig descriptor writes back with its checksum")
+    check(Descriptor(parse: String(s("single").dropLast()) + "q") == nil, "a wrong descriptor checksum is refused")
+    check((0..<3).map { single.address(change: false, index: UInt32($0)) ?? "" } == a("single_addr"), "single-sig receive addresses (BIP-84)")
+    check((0..<2).map { single.address(change: true, index: UInt32($0)) ?? "" } == a("single_change"), "single-sig change addresses")
+    check((0..<2).map { multi.address(change: false, index: UInt32($0)) ?? "" } == a("multi_addr"), "multisig receive addresses (BIP-48 sortedmulti)")
+    check(multi.address(change: true, index: 0) == a("multi_change").first, "multisig change address")
+    check(multi.witnessScript(change: false, index: 0)?.hex == s("multi_ws0"), "multisig witness script, keys sorted")
+    check(multi.threshold == 2 && multi.keys.count == 3 && multi.isMultisig && !single.isMultisig, "multisig policy")
+    // Addresses in and out
+    check(Script.scriptPubKey(address: payTo, .mainnet)?.hex == "0014751e76e8199196d454941c45d1b3a323f1433bd6", "bech32 address to script")
+    check(Script.scriptPubKey(address: "bc1p0xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vqzk5jj0", .mainnet).flatMap { Script.address($0, .mainnet) } == "bc1p0xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vqzk5jj0", "taproot address round trip (bech32m)")
+    check(Script.scriptPubKey(address: "1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2", .mainnet)?.hex == "76a91477bff20c60e522dfaa3350c39b030a5d004e839a88ac", "old address to script")
+    check(Script.scriptPubKey(address: "3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy", .mainnet).flatMap { Script.address($0, .mainnet) } == "3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy", "script-hash address round trip")
+    check(Script.scriptPubKey(address: "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t5", .mainnet) == nil, "a mistyped address is refused")
+    check(Script.scriptPubKey(address: "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx", .mainnet) == nil, "a testnet address is refused on mainnet")
+    // Transactions
+    if let t = Transaction(fund[0]) {
+        check(t.txid == fundId[0] && t.serialized() == fund[0], "a transaction reads, writes back and has embit's id")
+        check(t.outputs[1].script == single.scriptPubKey(change: false, index: 0), "the funding output is the wallet's first address")
+    } else { check(false, "the funding transaction parses") }
+
+    // UR: the same parts bc-ur makes, and a message recovered from mixed parts only
+    let msg = Data(hex: u["msg"] as? String ?? "") ?? Data(), parts = u["parts"] as? [String] ?? []
+    var enc = UREncoder(type: "crypto-psbt", cbor: URCBOR.bytes(msg).encoded(), maxFragment: 100)
+    let mine = (0..<parts.count).map { _ in enc.nextPart() }
+    check(enc.seqLen == 8 && mine == parts, "UR parts match bc-ur's, pure and mixed")
+    var dec = URDecoder()
+    var used = 0
+    for p in parts.dropFirst(3) { dec.receive(p.uppercased()); used += 1; if dec.isComplete { break } }
+    check(dec.isComplete && dec.type == "crypto-psbt" && dec.result.flatMap { URCBOR.decode($0)?.data } == msg, "a message is recovered with its first three parts never seen (\(used) parts read)")
+    var one = URDecoder()
+    check(one.receive(u["small"] as? String ?? "") && one.result.flatMap { URCBOR.decode($0)?.data }?.hex == (u["smallMsg"] as? String), "a single-part UR")
+    var bad = URDecoder()
+    check(!bad.receive("ur:bytes/hddelyuymnrkrkswnsjzimtyolpkmorljtbnaypeghkioeenrhvaaaaaa") && !bad.receive("hello"), "a damaged part and a plain text are not taken")
+
+    // What the KEY's export pages show, read back into keys
+    let k0 = single.keys[0], c0 = multi.keys.first { $0.fingerprint == k0.fingerprint }!
+    func hd(_ k: DescriptorKey, _ tag: UInt64) -> URCBOR {
+        var comps = [URCBOR]()
+        for p in k.path { comps.append(.uint(UInt64(p & 0x7FFF_FFFF))); comps.append(.bool(p >= KeyPath.hardened)) }
+        let fp = k.fingerprint.reduce(UInt64(0)) { $0 << 8 | UInt64($1) }
+        return .tagged(tag, .tagged(303, .map([(.uint(3), .bytes(k.key.publicKey)), (.uint(4), .bytes(k.key.chainCode)),
+            (.uint(6), .tagged(304, .map([(.uint(1), .array(comps)), (.uint(2), .uint(fp)), (.uint(3), .uint(UInt64(k.path.count)))]))),
+            (.uint(8), .uint(k.key.parentFingerprint.reduce(UInt64(0)) { $0 << 8 | UInt64($1) }))])))
+    }
+    let fpInt = k0.fingerprint.reduce(UInt64(0)) { $0 << 8 | UInt64($1) }
+    let acct = URCBOR.map([(.uint(1), .uint(fpInt)), (.uint(2), .array([hd(k0, 404), hd(c0, 401)]))]).encoded()
+    let offered = Exchange.keys(type: "crypto-account", payload: acct)
+    check(offered.count == 2 && offered[0].key == k0 && !offered[0].multisig && offered[1].key == c0 && offered[1].multisig, "crypto-account, as the KEY builds it, gives the single-sig and the cosigner key")
+    check(offered[0].key.key.base58 == s("xpub84"), "the key from crypto-account is the same xpub")
+    check(Exchange.keys(text: s("single")).first?.key == k0, "a text descriptor gives the key")
+    let cc = "{\"xfp\":\"\(s("fp").uppercased())\",\"p2wsh_deriv\":\"m/48'/0'/0'/2'\",\"p2wsh\":\"\(s("Zpub48"))\"}"
+    check(Exchange.keys(text: cc).first.map { $0.multisig && $0.key.path == c0.path && $0.key.key.publicKey == c0.key.publicKey } == true, "the Coldcard-style JSON gives the cosigner key")
+    // A multisig wallet for the KEY to register, and back
+    if let cfg = Exchange.multisigConfig(name: "Family vault", multi), let back = Exchange.descriptor(multisigConfig: cfg) {
+        check(cfg.contains("Policy: 2 of 3") && cfg.contains("Format: P2WSH") && cfg.contains("Derivation: m/48'/0'/0'/2'") && cfg.contains("\(s("fp").uppercased()): xpub"), "multisig config in the Coldcard text format")
+        check(back.name == "Family vault" && back.descriptor == multi, "the config reads back as the same wallet")
+    } else { check(false, "multisig config") }
+}
+
+func makeSpends() -> (Spend, Spend)? {
+    do {
+        let sp = try Spend.make(wallet: single, coins: coinsSingle, payments: [.init(address: payTo, amount: 200_000)], feeRate: 5, changeIndex: 3)
+        let mp = try Spend.make(wallet: multi, coins: coinsMulti, payments: [.init(address: payTo, amount: 120_000)], feeRate: 8, changeIndex: 0)
+        return (sp, mp)
+    } catch { check(false, "making the payments: \(error)"); return nil }
+}
+
+func spendChecks(_ sp: Spend, _ mp: Spend) {
+    check(sp.inputs.count == 2 && sp.changeValue > 0 && sp.changeValue == 240_000 - 200_000 - sp.fee, "single-sig payment: two coins, change, fee adds up")
+    check(sp.psbt.inputs.allSatisfy { $0.derivations.count == 1 && $0.derivations[0].path.count == 5 && $0.witnessUtxo != nil && $0.previousTx != nil }, "each input carries its UTXO, derivation and previous transaction")
+    check(sp.psbt.outputs.last?.derivations.first?.path.suffix(2) == [1, 3], "the change output says it is change address 3")
+    check(mp.psbt.inputs[0].derivations.count == 3 && mp.psbt.inputs[0].witnessScript != nil && mp.psbt.outputs.last?.witnessScript != nil, "multisig payment: three derivations and the witness scripts")
+    check(PSBT(sp.psbt.serialized) == sp.psbt && PSBT(base64: mp.psbt.base64) == mp.psbt, "a PSBT reads back the same")
+    // Fee rate lands where it was asked for (within a sat/vB), judged on the estimated size
+    check(abs(Double(sp.fee) / Double(sp.vsize) - 5) < 1 && abs(Double(mp.fee) / Double(mp.vsize) - 8) < 1, "fee rates")
+    // Refusals
+    func problem(_ f: () throws -> Spend) -> SpendProblem? { do { _ = try f(); return nil } catch { return error as? SpendProblem } }
+    check(problem { try Spend.make(wallet: single, coins: coinsSingle, payments: [.init(address: payTo, amount: 240_000)], feeRate: 5, changeIndex: 0) }.map { if case .notEnough = $0 { return true }; return false } == true, "not enough for the amount and the fee")
+    check(problem { try Spend.make(wallet: single, coins: coinsSingle, payments: [.init(address: "bc1qnotanaddress", amount: 1000)], feeRate: 5, changeIndex: 0) } == .badAddress, "a bad address")
+    check(problem { try Spend.make(wallet: single, coins: coinsSingle, payments: [.init(address: payTo, amount: 100)], feeRate: 5, changeIndex: 0) } == .dust, "dust")
+    check(problem { try Spend.make(wallet: single, coins: coinsSingle, payments: [.init(address: payTo, amount: 20_000)], feeRate: 400, changeIndex: 0) } == .feeTooHigh, "a fee over a tenth of the payment needs a yes")
+    let nine = (0..<9).map { Coin(txid: String(format: "%064x", $0 + 1), vout: 0, value: 10_000, change: false, index: UInt32($0)) }
+    check(problem { try Spend.make(wallet: single, coins: nine, payments: [.init(address: payTo, amount: 85_000)], feeRate: 1, changeIndex: 0) } == .tooManyInputs, "more than 8 inputs is refused (the KEY's limit)")
+    if let all = try? Spend.make(wallet: single, coins: coinsSingle, payments: [.init(address: payTo, amount: 0)], feeRate: 5, changeIndex: 0, sendAll: true) {
+        check(all.changeValue == 0 && all.psbt.tx.outputs.count == 1 && all.psbt.tx.outputs[0].value == 240_000 - all.fee, "send all: one output, everything less the fee")
+    } else { check(false, "send all") }
+    // The animated QR of a PSBT and back
+    var enc = Exchange.psbtEncoder(sp.psbt)
+    var dec = URDecoder()
+    var n = 0
+    while !dec.isComplete && n < 200 { dec.receive(enc.nextPart()); n += 1 }
+    check(dec.result.flatMap { Exchange.psbt(type: dec.type ?? "", cbor: $0) } == sp.psbt && enc.seqLen <= 32, "a PSBT crosses as an animated QR (\(enc.seqLen) frames)")
+}
+
+guard var (sp, mp) = makeSpends() else { exit(1) }
+if args[3] == "emit" {
+    units()
+    spendChecks(sp, mp)
+    write("single.psbt", sp.psbt.base64)
+    write("multi.psbt", mp.psbt.base64)
+} else {
+    // The signers have answered (Tools/sign.py).
+    guard let signed = PSBT(base64: read("single.signed")), let m1 = PSBT(base64: read("multi.signed1")), let m2 = PSBT(base64: read("multi.signed2")) else { print("FAIL: the signed PSBTs do not parse"); exit(1) }
+    check(!sp.psbt.isFullySigned && sp.psbt.finalized() == nil, "nothing to broadcast before signing")
+    check((try? sp.psbt.merge(signed)) == 2 && sp.psbt.isFullySigned, "the signer's two signatures verify and are taken")
+    check(sp.psbt.finalized()?.serialized().hex == read("single.tx"), "the finished single-sig transaction is byte for byte embit's")
+    check(sp.psbt.finalized().map { $0.vsize <= sp.vsize && sp.vsize - $0.vsize <= 4 } == true, "the size estimate was right to a few bytes")
+    // Multisig: one signature is not enough; the second finishes it; order does not matter
+    check((try? mp.psbt.merge(m1)) == 1 && !mp.psbt.isFullySigned && mp.psbt.signatureCount(0).have == 1 && mp.psbt.signatureCount(0).need == 2, "multisig: one of two signatures in")
+    check((try? mp.psbt.merge(m1)) == 0, "the same signature again adds nothing")
+    check((try? mp.psbt.merge(m2)) == 1 && mp.psbt.isFullySigned, "multisig: the second signer completes it")
+    check(mp.psbt.finalized()?.serialized().hex == read("multi.tx"), "the finished multisig transaction is byte for byte embit's")
+    check(mp.psbt.finalized().map { $0.vsize <= mp.vsize && mp.vsize - $0.vsize <= 6 } == true, "the multisig size estimate was right to a few bytes")
+    // A signer that answers for another transaction, or with a broken signature, is refused whole
+    var other = (try? Spend.make(wallet: single, coins: coinsSingle, payments: [.init(address: payTo, amount: 199_000)], feeRate: 5, changeIndex: 3))!.psbt
+    check((try? other.merge(signed)) == nil, "signatures for a different transaction are refused")
+    var fresh = (try? Spend.make(wallet: single, coins: coinsSingle, payments: [.init(address: payTo, amount: 200_000)], feeRate: 5, changeIndex: 3))!.psbt
+    var broken = signed
+    if !broken.inputs[0].partialSigs.isEmpty { var sig = broken.inputs[0].partialSigs[0].sig; sig[10] ^= 1; broken.inputs[0].partialSigs[0].sig = sig }
+    check((try? fresh.merge(broken)) == nil && fresh.inputs.allSatisfy { $0.partialSigs.isEmpty }, "a damaged signature is refused and nothing is taken")
+    // The KEY finalizes single-sig on the device: its answer holds only the final witnesses
+    var keyStyle = PSBT(tx: signed.tx)
+    for k in 0..<signed.inputs.count { if let ps = signed.inputs[k].partialSigs.first { keyStyle.inputs[k].finalWitness = [ps.sig, ps.pub] } }
+    check((try? fresh.merge(keyStyle)) == 2 && fresh.finalized()?.serialized().hex == read("single.tx"), "the KEY's own answer (final witnesses only) finishes the same transaction")
+}
+print("\(passed) passed, \(failures) failed (\(args[3]))")
+exit(failures == 0 ? 0 : 1)

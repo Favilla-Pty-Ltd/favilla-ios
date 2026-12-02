@@ -265,13 +265,14 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         let job = ChangeJob(site: host, isApp: link.siteIsAppName)
         changeJob = job
         children.forEach { $0.view.removeFromSuperview(); $0.removeFromParent() }
+        var handOver: (() -> Void)?
         let view = NewPasswordView(job: job, onCancel: { [weak self] in
             guard let self, !self.closed else { return }
             self.closed = true
             job.close()
             LastRequest.save("New password for \(host)", ["closed on the sheet"])
             self.extensionContext.cancelRequest(withError: NSError(domain: ASExtensionErrorDomain, code: ASExtensionError.userCanceled.rawValue))
-        })
+        }, onFinish: { handOver?() })
         let hostVC = UIHostingController(rootView: view)
         hostVC.view.backgroundColor = UIColor(Brand.bg)
         addChild(hostVC)
@@ -285,8 +286,12 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
             let fill = job.fillFirst
             LastRequest.save("New password for \(host)", [(change ? "changed on the KEY, old one kept; " : "new login saved on the KEY; ") + (fill ? "filled and copied for a confirm box" : "copied only, to paste")])
             NewPassword.recordFill(site: host, user: r.user, password: r.password)   // iOS's own save afterwards is skipped
-            // A moment to read where the confirm box's copy is, then hand the login to iOS.
-            DispatchQueue.main.asyncAfter(deadline: .now() + (fill ? 1.6 : 2.6)) {
+            // The sheet stays until the owner has read where the second box's copy
+            // is and taps the button (2 Dec), or 20 s pass; then the login goes to iOS.
+            var handed = false
+            handOver = {
+                guard !handed else { return }
+                handed = true
                 if fill {
                     self.extensionContext.completeRequest(withSelectedCredential: ASPasswordCredential(user: r.user, password: r.password))
                 } else {
@@ -294,6 +299,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
                     self.extensionContext.cancelRequest(withError: NSError(domain: ASExtensionErrorDomain, code: ASExtensionError.userCanceled.rawValue))
                 }
             }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 20) { handOver?() }
         }
         // The KEY's picker takes a moment to clear after the cancel.
         Task { try? await Task.sleep(nanoseconds: 500_000_000); await job.load() }

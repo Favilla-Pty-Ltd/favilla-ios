@@ -191,6 +191,8 @@ final class ChangeJob: ObservableObject {
 struct NewPasswordView: View {
     @ObservedObject var job: ChangeJob
     var onCancel: () -> Void
+    /// The owner has read where the second box's copy is (2 Dec): hand over now.
+    var onFinish: (() -> Void)? = nil
 
     private var headline: String {
         switch job.phase {
@@ -255,10 +257,21 @@ struct NewPasswordView: View {
                         .font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
                 }
                 if case .done = job.phase {
-                    Text(job.fillFirst
-                         ? "The form's first password box fills now. For a confirm box, tap it and choose Paste. The copy stays on this iPhone and clears in 2 minutes."
-                         : "Tap the new password box and choose Paste. Do the same in the confirm box. The copy stays on this iPhone and clears in 2 minutes.")
-                        .font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
+                    // 2 Dec: this was one small grey line shown for under two
+                    // seconds, and the second box was left with no way in.
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(job.fillFirst ? "NEXT: THE SECOND BOX" : "NEXT: PASTE IT").font(Brand.label).tracking(2).foregroundStyle(Brand.brass)
+                        Text(job.fillFirst
+                             ? "iPhone fills only the form's first password box. For a retype or confirm box: tap it, tap it again, and choose Paste."
+                             : "Tap the new password box, tap it again, and choose Paste. Do the same in the retype or confirm box.")
+                            .font(Brand.font(17, .semibold)).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true)
+                        Text("The copy stays on this iPhone and clears in 2 minutes. After that: tap the box, then AutoFill, Passwords, Favilla, and press ENTER on the KEY.")
+                            .font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(16)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Brand.card)
+                    .clipShape(RoundedRectangle(cornerRadius: 14))
                 }
             }
             Spacer()
@@ -267,6 +280,8 @@ struct NewPasswordView: View {
                 BrandButton(title: job.isNew ? "MAKE THE LOGIN ON THE KEY" : "CHANGE IT ON THE KEY", filled: true) { Task { await job.make() } }
                     .disabled(job.isNew && job.user.isEmpty)
             case .failed: BrandButton(title: "CLOSE", filled: false, action: onCancel)
+            case .done:
+                if let onFinish { BrandButton(title: job.fillFirst ? "FILL IT IN" : "DONE", filled: true, action: onFinish) }
             default: EmptyView()
             }
         }

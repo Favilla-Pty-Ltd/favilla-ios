@@ -48,7 +48,7 @@ struct DemoGallery: View {
             case "x-newpw-choose": NewPasswordView(job: change(.choose, matches: 2), onCancel: {})
             case "x-newpw-new": NewPasswordView(job: change(.choose, matches: 0), onCancel: {})
             case "x-newpw-asking": NewPasswordView(job: change(.asking(change: true), matches: 1), onCancel: {})
-            case "x-newpw-done": NewPasswordView(job: change(.done(change: true), matches: 1), onCancel: {})
+            case "x-newpw-done": NewPasswordView(job: change(.done(change: true), matches: 1), onCancel: {}, onFinish: {})
             case "x-save-user": SaveToKeyView(job: save(.needUser, user: ""), onDone: {}, onCancel: {})
             case "x-save-asking": SaveToKeyView(job: save(.asking(change: true), user: "you@example.com"), onDone: {}, onCancel: {})
             case "x-pair-search", "x-pair-none":

@@ -59,7 +59,7 @@ public enum WalletSync {
         for (id, height) in seen {
             if var have = data.txs[id] { if have.height != height { have.height = height; data.txs[id] = have }; continue }
             progress("Reading transaction \(id.prefix(8))")
-            guard let hex = try await t.call("blockchain.transaction.get", [id]) as? String, let raw = Data(hex: hex), Transaction(raw)?.txid == id else {
+            guard let hex = try await t.call("blockchain.transaction.get", [id]) as? String, let raw = Data(hex: hex), BitcoinTx(raw)?.txid == id else {
                 throw ElectrumFailure("The server sent a transaction that doesn't match its id. Nothing from it was kept.")
             }
             data.txs[id] = WalletData.StoredTx(raw: hex, height: height)
@@ -89,7 +89,7 @@ public enum WalletSync {
     }
 
     /// Send a finished transaction. Returns its id; the server's refusal is thrown in its own words.
-    public static func broadcast(_ tx: Transaction, _ t: ElectrumTransport) async throws -> String {
+    public static func broadcast(_ tx: BitcoinTx, _ t: ElectrumTransport) async throws -> String {
         guard let id = try await t.call("blockchain.transaction.broadcast", [tx.serialized().hex]) as? String else { throw ElectrumFailure("The server didn't confirm the transaction.") }
         guard id.lowercased() == tx.txid else { throw ElectrumFailure("The server answered with a different transaction id.") }
         return id
@@ -121,8 +121,8 @@ public struct WalletView {
             let n = (change ? data.changeUsed : data.receiveUsed) + WalletSync.gap
             for i in 0..<n { if let s = d.scriptPubKey(change: change, index: UInt32(i)) { mine[s] = (change, UInt32(i)) } }
         }
-        var txs = [String: (Transaction, Int, Data)]()
-        for (id, st) in data.txs { if let raw = Data(hex: st.raw), let t = Transaction(raw) { txs[id] = (t, st.height, raw) } }
+        var txs = [String: (BitcoinTx, Int, Data)]()
+        for (id, st) in data.txs { if let raw = Data(hex: st.raw), let t = BitcoinTx(raw) { txs[id] = (t, st.height, raw) } }
         var spent = Set<String>()
         for (_, e) in txs { for i in e.0.inputs { spent.insert("\(i.prevTxidHex):\(i.vout)") } }
         for (id, e) in txs {

@@ -1,4 +1,4 @@
-// Transaction.swift - a Bitcoin transaction: reading one (from a server or a
+// BitcoinTx.swift - a Bitcoin transaction: reading one (from a server or a
 // PSBT), writing one (to sign and to broadcast), its id and its size.
 import Foundation
 
@@ -56,7 +56,7 @@ public struct TxOut: Equatable {
     var serialized: Data { var d = Data(); d.appendLE(value, 8); d.appendVarbytes(script); return d }
 }
 
-public struct Transaction: Equatable {
+public struct BitcoinTx: Equatable {
     public var version: UInt32 = 2
     public var inputs: [TxIn] = []
     public var outputs: [TxOut] = []

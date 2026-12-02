@@ -33,7 +33,7 @@ public enum Exchange {
     /// (a descriptor, a Coldcard-style JSON, or "[fp/path]xpub").
     public static func keys(type: String?, payload: Data) -> [OfferedKey] {
         if type == "crypto-account", let c = URCBOR.decode(payload) { return account(c) }
-        if type == "crypto-hdkey", let c = URCBOR.decode(payload), let k = hdkey(c, masterFp: nil) { return [OfferedKey(key: k, multisig: k.path.first == (48 | KeyPath.hardened))] }
+        if type == "crypto-hdkey", let c = URCBOR.decode(payload), let k = hdkey(c, masterFp: nil) { return [OfferedKey(key: k, multisig: k.path.first == (48 | BIP32Path.hardened))] }
         if type == "bytes", let d = URCBOR.decode(payload)?.data { return keys(text: String(decoding: d, as: UTF8.self)) }
         return type == nil ? keys(text: String(decoding: payload, as: UTF8.self)) : []
     }
@@ -42,7 +42,7 @@ public enum Exchange {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if let d = Descriptor(parse: t) { return d.keys.map { OfferedKey(key: $0, multisig: d.isMultisig) } }
         if t.hasPrefix("{"), let o = try? JSONSerialization.jsonObject(with: Data(t.utf8)) as? [String: Any] { return json(o) }
-        if let k = DescriptorKey(parse: t), k.fingerprint != Data([0, 0, 0, 0]) { return [OfferedKey(key: k, multisig: k.path.first == (48 | KeyPath.hardened))] }
+        if let k = DescriptorKey(parse: t), k.fingerprint != Data([0, 0, 0, 0]) { return [OfferedKey(key: k, multisig: k.path.first == (48 | BIP32Path.hardened))] }
         return []
     }
 
@@ -51,10 +51,10 @@ public enum Exchange {
     static func json(_ o: [String: Any]) -> [OfferedKey] {
         guard let fp = (o["xfp"] as? String).flatMap({ Data(hex: $0) }), fp.count == 4 else { return [] }
         var out = [OfferedKey]()
-        if let x = o["p2wsh"] as? String, let d = (o["p2wsh_deriv"] as? String).flatMap(KeyPath.parse), let k = HDKey(base58: x) {
+        if let x = o["p2wsh"] as? String, let d = (o["p2wsh_deriv"] as? String).flatMap(BIP32Path.parse), let k = HDKey(base58: x) {
             out.append(OfferedKey(key: DescriptorKey(fingerprint: fp, path: d, key: k), multisig: true))
         }
-        if let b = o["bip84"] as? [String: Any], let x = (b["xpub"] as? String) ?? (b["_pub"] as? String), let d = (b["deriv"] as? String).flatMap(KeyPath.parse), let k = HDKey(base58: x) {
+        if let b = o["bip84"] as? [String: Any], let x = (b["xpub"] as? String) ?? (b["_pub"] as? String), let d = (b["deriv"] as? String).flatMap(BIP32Path.parse), let k = HDKey(base58: x) {
             out.append(OfferedKey(key: DescriptorKey(fingerprint: fp, path: d, key: k), multisig: false))
         }
         return out
@@ -84,13 +84,13 @@ public enum Exchange {
         let comps = origin?[1]?.list ?? []
         var i = 0
         while i + 1 < comps.count {
-            guard let idx = comps[i].uintValue, idx < UInt64(KeyPath.hardened) else { return nil }
-            path.append(UInt32(idx) | (comps[i + 1] == .bool(true) ? KeyPath.hardened : 0))
+            guard let idx = comps[i].uintValue, idx < UInt64(BIP32Path.hardened) else { return nil }
+            path.append(UInt32(idx) | (comps[i + 1] == .bool(true) ? BIP32Path.hardened : 0))
             i += 2
         }
         guard let fpv = origin?[2]?.uintValue ?? masterFp else { return nil }
         let be = { (v: UInt64) in Data([UInt8((v >> 24) & 0xFF), UInt8((v >> 16) & 0xFF), UInt8((v >> 8) & 0xFF), UInt8(v & 0xFF)]) }
-        let net: Network = m[5]?.untagged[2]?.uintValue == 1 ? .testnet : .mainnet
+        let net: BitcoinNetwork = m[5]?.untagged[2]?.uintValue == 1 ? .testnet : .mainnet
         let key = HDKey(depth: UInt8(truncatingIfNeeded: origin?[3]?.uintValue ?? UInt64(path.count)), parentFingerprint: be(m[8]?.uintValue ?? 0),
                         childNumber: path.last ?? 0, chainCode: cc, publicKey: pub, network: net)
         return DescriptorKey(fingerprint: be(fpv), path: path, key: key)
@@ -104,7 +104,7 @@ public enum Exchange {
         let clean = String(name.unicodeScalars.filter { $0.value >= 0x20 && $0.value < 0x7F }.map(Character.init)).prefix(20)
         var s = "Name: \(clean.isEmpty ? "Multisig" : String(clean))\nPolicy: \(m) of \(d.keys.count)\nFormat: P2WSH\n"
         for k in d.keys {
-            s += "\nDerivation: m/" + k.path.map { $0 >= KeyPath.hardened ? "\($0 - KeyPath.hardened)'" : "\($0)" }.joined(separator: "/")
+            s += "\nDerivation: m/" + k.path.map { $0 >= BIP32Path.hardened ? "\($0 - BIP32Path.hardened)'" : "\($0)" }.joined(separator: "/")
             s += "\n\(k.fingerprint.hex.uppercased()): \(k.key.base58)\n"
         }
         return s
@@ -126,7 +126,7 @@ public enum Exchange {
             case "policy": m = Int(v.split(separator: " ").first ?? "") ?? 0
             case "format": if v.uppercased() != "P2WSH" { return nil }
             case "derivation":
-                guard let p = KeyPath.parse(v) else { return nil }
+                guard let p = BIP32Path.parse(v) else { return nil }
                 if keys.isEmpty && global == nil && current == nil { global = p }
                 current = p
             default:

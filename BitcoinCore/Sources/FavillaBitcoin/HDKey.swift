@@ -2,7 +2,7 @@
 // Public derivation only: the private keys never leave the KEY.
 import Foundation
 
-public enum Network: String, Codable {
+public enum BitcoinNetwork: String, Codable {
     case mainnet, testnet
     public var hrp: String { self == .mainnet ? "bc" : "tb" }
     var p2pkh: UInt8 { self == .mainnet ? 0x00 : 0x6F }
@@ -17,16 +17,16 @@ public struct HDKey: Equatable {
     public var childNumber: UInt32
     public var chainCode: Data           // 32 bytes
     public var publicKey: Data           // 33 bytes, compressed
-    public var network: Network
+    public var network: BitcoinNetwork
 
     /// The version bytes wallets use for an extended PUBLIC key, with what they imply:
     /// xpub/tpub plain, ypub/upub p2sh-p2wpkh, zpub/vpub p2wpkh, Ypub/Upub p2sh-p2wsh, Zpub/Vpub p2wsh.
-    static let versions: [UInt32: Network] = [
+    static let versions: [UInt32: BitcoinNetwork] = [
         0x0488B21E: .mainnet, 0x049D7CB2: .mainnet, 0x04B24746: .mainnet, 0x0295B43F: .mainnet, 0x02AA7ED3: .mainnet,
         0x043587CF: .testnet, 0x044A5262: .testnet, 0x045F1CF6: .testnet, 0x024289EF: .testnet, 0x02575483: .testnet,
     ]
 
-    public init(depth: UInt8, parentFingerprint: Data, childNumber: UInt32, chainCode: Data, publicKey: Data, network: Network) {
+    public init(depth: UInt8, parentFingerprint: Data, childNumber: UInt32, chainCode: Data, publicKey: Data, network: BitcoinNetwork) {
         self.depth = depth; self.parentFingerprint = parentFingerprint; self.childNumber = childNumber
         self.chainCode = chainCode; self.publicKey = publicKey; self.network = network
     }
@@ -72,7 +72,7 @@ public struct HDKey: Equatable {
 }
 
 /// A derivation path such as m/84'/0'/0', hardened steps with the top bit set.
-public enum KeyPath {
+public enum BIP32Path {
     public static let hardened: UInt32 = 0x8000_0000
 
     /// "84h/0h/0h", "m/48'/0'/0'/2'", "84H/0H/0H" all read the same.

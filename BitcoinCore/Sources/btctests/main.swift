@@ -37,7 +37,7 @@ func units() {
     check(x?.base58 == s("xpub84"), "xpub writes back the same")
     check(HDKey(base58: s("Zpub48"))?.publicKey == multi.keys.first(where: { $0.fingerprint.hex == s("fp") })?.key.publicKey, "Zpub reads as the cosigner key")
     check(HDKey(base58: String(s("xpub84").dropLast()) + "1") == nil, "a changed xpub fails its checksum")
-    check(KeyPath.parse("m/48'/0'/0'/2'") == KeyPath.parse("48h/0H/0h/2h") && KeyPath.text(KeyPath.parse("m/84'/0'/0'")!) == "84h/0h/0h", "key paths")
+    check(BIP32Path.parse("m/48'/0'/0'/2'") == BIP32Path.parse("48h/0H/0h/2h") && BIP32Path.text(BIP32Path.parse("m/84'/0'/0'")!) == "84h/0h/0h", "key paths")
     // Descriptors and addresses
     check(single.textWithChecksum == s("single"), "single-sig descriptor writes back with its checksum")
     check(multi.textWithChecksum == s("multi"), "multisig descriptor writes back with its checksum")
@@ -56,7 +56,7 @@ func units() {
     check(Script.scriptPubKey(address: "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t5", .mainnet) == nil, "a mistyped address is refused")
     check(Script.scriptPubKey(address: "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx", .mainnet) == nil, "a testnet address is refused on mainnet")
     // Transactions
-    if let t = Transaction(fund[0]) {
+    if let t = BitcoinTx(fund[0]) {
         check(t.txid == fundId[0] && t.serialized() == fund[0], "a transaction reads, writes back and has embit's id")
         check(t.outputs[1].script == single.scriptPubKey(change: false, index: 0), "the funding output is the wallet's first address")
     } else { check(false, "the funding transaction parses") }
@@ -79,7 +79,7 @@ func units() {
     let k0 = single.keys[0], c0 = multi.keys.first { $0.fingerprint == k0.fingerprint }!
     func hd(_ k: DescriptorKey, _ tag: UInt64) -> URCBOR {
         var comps = [URCBOR]()
-        for p in k.path { comps.append(.uint(UInt64(p & 0x7FFF_FFFF))); comps.append(.bool(p >= KeyPath.hardened)) }
+        for p in k.path { comps.append(.uint(UInt64(p & 0x7FFF_FFFF))); comps.append(.bool(p >= BIP32Path.hardened)) }
         let fp = k.fingerprint.reduce(UInt64(0)) { $0 << 8 | UInt64($1) }
         return .tagged(tag, .tagged(303, .map([(.uint(3), .bytes(k.key.publicKey)), (.uint(4), .bytes(k.key.chainCode)),
             (.uint(6), .tagged(304, .map([(.uint(1), .array(comps)), (.uint(2), .uint(fp)), (.uint(3), .uint(UInt64(k.path.count)))]))),
@@ -149,9 +149,9 @@ final class FakeServer: ElectrumTransport, @unchecked Sendable {
             let want = params[0] as? String ?? ""
             var out = [[String: Any]]()
             for (id, e) in txs {
-                guard let t = Transaction(e.0) else { continue }
+                guard let t = BitcoinTx(e.0) else { continue }
                 var touches = t.outputs.contains { Script.electrumHash($0.script) == want }
-                for i in t.inputs { if let p = txs[i.prevTxidHex], let pt = Transaction(p.0), Script.electrumHash(pt.outputs[Int(i.vout)].script) == want { touches = true } }
+                for i in t.inputs { if let p = txs[i.prevTxidHex], let pt = BitcoinTx(p.0), Script.electrumHash(pt.outputs[Int(i.vout)].script) == want { touches = true } }
                 if touches { out.append(["tx_hash": id, "height": e.1]) }
             }
             return out
@@ -163,7 +163,7 @@ final class FakeServer: ElectrumTransport, @unchecked Sendable {
             for i in 0..<4 { h[68 + i] = UInt8((t >> (8 * i)) & 0xFF) }
             return h.hex
         case "blockchain.estimatefee": return (params[0] as? Int ?? 0) == 1 ? 0.00012 : (params[0] as? Int ?? 0) == 144 ? -1.0 : 0.00003
-        case "blockchain.transaction.broadcast": sent.append(params[0] as? String ?? ""); return Transaction(Data(hex: params[0] as? String ?? "") ?? Data())?.txid ?? ""
+        case "blockchain.transaction.broadcast": sent.append(params[0] as? String ?? ""); return BitcoinTx(Data(hex: params[0] as? String ?? "") ?? Data())?.txid ?? ""
         default: throw ElectrumFailure("unknown method")
         }
     }

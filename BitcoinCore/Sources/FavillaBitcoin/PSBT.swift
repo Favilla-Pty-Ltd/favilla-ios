@@ -30,7 +30,7 @@ public struct PSBT: Equatable {
         public static func == (a: Output, b: Output) -> Bool { a.serialized == b.serialized }
     }
 
-    public var tx: Transaction            // unsigned: no scriptSigs, no witnesses
+    public var tx: BitcoinTx            // unsigned: no scriptSigs, no witnesses
     public var inputs: [Input]
     public var outputs: [Output]
     var globalUnknown: [(Data, Data)] = []
@@ -39,7 +39,7 @@ public struct PSBT: Equatable {
 
     public static func == (a: PSBT, b: PSBT) -> Bool { a.serialized == b.serialized }
 
-    public init(tx: Transaction) {
+    public init(tx: BitcoinTx) {
         var t = tx
         for i in 0..<t.inputs.count { t.inputs[i].scriptSig = Data(); t.inputs[i].witness = [] }
         self.tx = t
@@ -115,9 +115,9 @@ public extension PSBT {
     init?(_ raw: Data) {
         var r = ByteReader(raw)
         guard r.take(5) == Data([0x70, 0x73, 0x62, 0x74, 0xFF]), let g = PSBT.map(&r) else { return nil }
-        var t: Transaction?
+        var t: BitcoinTx?
         var gu = [(Data, Data)]()
-        for (k, v) in g { if k == Data([0x00]) { t = Transaction(v) } else { gu.append((k, v)) } }
+        for (k, v) in g { if k == Data([0x00]) { t = BitcoinTx(v) } else { gu.append((k, v)) } }
         guard let utx = t, !utx.inputs.isEmpty, utx.inputs.allSatisfy({ $0.scriptSig.isEmpty }) else { return nil }
         tx = utx; globalUnknown = gu; inputs = []; outputs = []
         for _ in utx.inputs {
@@ -168,7 +168,7 @@ public extension PSBT {
 
     /// What input `k` spends, proven from the previous transaction when it is there.
     func spent(_ k: Int) -> TxOut? {
-        if let raw = inputs[k].previousTx, let prev = Transaction(raw), prev.txidWire == tx.inputs[k].prevTxid, Int(tx.inputs[k].vout) < prev.outputs.count {
+        if let raw = inputs[k].previousTx, let prev = BitcoinTx(raw), prev.txidWire == tx.inputs[k].prevTxid, Int(tx.inputs[k].vout) < prev.outputs.count {
             return prev.outputs[Int(tx.inputs[k].vout)]
         }
         return inputs[k].witnessUtxo
@@ -235,7 +235,7 @@ public extension PSBT {
     var isFullySigned: Bool { (0..<inputs.count).allSatisfy { let c = signatureCount($0); return c.have >= c.need } }
 
     /// The finished transaction, ready to broadcast; nil until every input has the signatures it needs.
-    func finalized() -> Transaction? {
+    func finalized() -> BitcoinTx? {
         var t = tx
         for k in 0..<inputs.count {
             guard let sc = scriptCode(k) else { return nil }

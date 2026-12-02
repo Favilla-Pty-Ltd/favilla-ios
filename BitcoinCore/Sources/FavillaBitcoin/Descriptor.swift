@@ -13,7 +13,7 @@ public struct DescriptorKey: Equatable {
 
     /// [fp/84h/0h/0h]xpub... (no children part).
     public var text: String {
-        let o = path.isEmpty ? fingerprint.hex : fingerprint.hex + "/" + KeyPath.text(path)
+        let o = path.isEmpty ? fingerprint.hex : fingerprint.hex + "/" + BIP32Path.text(path)
         return "[\(o)]\(key.base58)"
     }
 
@@ -27,7 +27,7 @@ public struct DescriptorKey: Equatable {
             let parts = origin.split(separator: "/", maxSplits: 1)
             guard let f = parts.first.flatMap({ Data(hex: String($0)) }), f.count == 4 else { return nil }
             fp = f
-            if parts.count == 2 { guard let pp = KeyPath.parse(String(parts[1])) else { return nil }; p = pp }
+            if parts.count == 2 { guard let pp = BIP32Path.parse(String(parts[1])) else { return nil }; p = pp }
             t = String(t[t.index(after: close)...])
         }
         // children: /<0;1>/*, /0/*, /{0,1}/* or nothing. The wallet always uses 0 for receive and 1 for change.
@@ -58,7 +58,7 @@ public struct Descriptor: Equatable {
     public var keys: [DescriptorKey]
 
     public init(kind: Kind, keys: [DescriptorKey]) { self.kind = kind; self.keys = keys }
-    public var network: Network { keys.first?.key.network ?? .mainnet }
+    public var network: BitcoinNetwork { keys.first?.key.network ?? .mainnet }
     public var isMultisig: Bool { if case .wshSortedMulti = kind { return true }; return false }
     public var threshold: Int { if case .wshSortedMulti(let m) = kind { return m }; return 1 }
 
@@ -165,7 +165,7 @@ public struct Descriptor: Equatable {
 
 /// Output scripts and the addresses that stand for them.
 public enum Script {
-    public static func address(_ spk: Data, _ net: Network) -> String? {
+    public static func address(_ spk: Data, _ net: BitcoinNetwork) -> String? {
         let b = [UInt8](spk)
         if b.count == 22, b[0] == 0, b[1] == 20 { return Bech32.address(hrp: net.hrp, version: 0, program: Data(b[2...])) }
         if b.count == 34, b[0] == 0, b[1] == 32 { return Bech32.address(hrp: net.hrp, version: 0, program: Data(b[2...])) }
@@ -176,7 +176,7 @@ public enum Script {
     }
 
     /// The output script an address pays to, on this network; nil when it is not an address of this network.
-    public static func scriptPubKey(address a: String, _ net: Network) -> Data? {
+    public static func scriptPubKey(address a: String, _ net: BitcoinNetwork) -> Data? {
         let s = a.trimmingCharacters(in: .whitespacesAndNewlines)
         if let (v, prog) = Bech32.decodeAddress(hrp: net.hrp, s) {
             return Data([v == 0 ? 0x00 : UInt8(0x50 + v), UInt8(prog.count)]) + prog

@@ -104,7 +104,7 @@ public struct Spend {
         if change > 0 { outs.append(TxOut(value: change, script: changeScript)) }
         guard outs.count <= PSBT.limitOutputs else { throw SpendProblem.tooManyOutputs }
 
-        var tx = Transaction()
+        var tx = BitcoinTx()
         // Inputs in a fixed order (BIP-69 style) so the same payment always makes the same transaction.
         chosen.sort { ($0.txid, $0.vout) < ($1.txid, $1.vout) }
         for c in chosen {

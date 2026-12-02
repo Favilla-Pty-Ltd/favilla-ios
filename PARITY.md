@@ -1,0 +1,42 @@
+# iPhone and Android: what each app has
+
+The two apps are twins (see "The twin app" in CLAUDE.md). This list is kept the same in both repos. Update it with every feature.
+
+| Feature | iPhone | Android | Note |
+|---|---|---|---|
+| App channel: pairing, MAC, counter, encrypted bodies, reports | yes | yes | Same test vectors in both |
+| TIME after every connect, HELLO, the KEY's mode | yes | yes | |
+| Trust only a KEY whose answer passed the MAC; stay with its address | yes | yes | |
+| A pairing run has the KEY to itself | yes | yes | |
+| Home page of modes | yes | yes | |
+| Pairing page with the 6-digit code | yes | yes | Android not run on a phone yet |
+| Pairing by the KEY's camera (QR) | no (KEY side not wired) | no | |
+| VAULT accounts list, health ring, filters | yes | yes | |
+| One account, one row (passkeys beside the password) | yes | yes | Same rule, same sample data in tests |
+| A login's page: facts, updated date, passkeys, websites | yes | yes | |
+| Add or remove a login's websites (PW_ALSO), join two logins (PW_MERGE) | yes | no | Android shows the websites only |
+| Proposals from Apple's shared-credentials list | yes | no | |
+| Add a login from the app (PW_SAVE, PW_RESULT, GEN_PW) | yes | yes | |
+| Edit a login's site, username, password or note | yes | no | |
+| Delete a login (PW_DELETE) | yes | yes | Android one at a time |
+| Show a login on the KEY (SHOW) | yes | yes | |
+| One-time code to the clipboard (OTP) | yes | yes | |
+| Tidy extra copies (DUP_COUNT, DUP_TIDY) | yes | yes | |
+| Breach check (HEALTH, ASSESS, ASSESS_ONE) | yes | no | Bodies and parsers are in the Android protocol module |
+| Quiet LIST_STATE check every 8 s with the app in front | yes | no | |
+| Import passwords (IMPORT) | yes | no | |
+| Old copy card ("Did the new passwords work?") | yes | no | Firmware issue #106 may replace it |
+| Voice sign-in (TYPE_LOGIN) | yes | no | |
+| Vault backup courier (VAULT_INFO, GET, DONE, PUT) | yes | no | VAULT_INFO is parsed on Android |
+| Sign in with a password from the KEY (FILL) | yes, AutoFill | yes, Credential Manager | Android: only apps and browsers that ask Credential Manager |
+| Password boxes through the phone's older autofill | yes (iOS has one system) | no | Needs an Android AutofillService |
+| Passkey sign-in and creation (CTAP2, "none" attestation) | yes | yes | Android not run on a phone yet |
+| "Use a password instead" when there is no passkey | yes | no | |
+| Save a password the site offers (FIND, PW_SAVE with keep-old, 0x17 retry) | yes | yes | |
+| New password from the sign-in sheet (fill or paste rule) | yes | no | Android's Credential Manager has no such sheet; to be designed |
+| iOS strong-password suggestion saved when filled | yes | does not apply | |
+| Account list above the keyboard (opt-in cache) | yes | no | |
+| NOSTR client, Bluetooth and Wi-Fi routes, bunker | yes | no | The home page says "next on Android" |
+| BITCOIN | later | later | |
+| Sample mode with screenshots in CI | yes | yes | |
+| Settings: find my KEY, forget pairing, Bluetooth log | yes | yes | |

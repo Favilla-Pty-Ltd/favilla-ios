@@ -12,6 +12,13 @@
 - When the app needs something from the KEY, open an issue labelled `for-firmware` (plus `protocol` if it changes bytes) with the exact characteristic, bytes and behaviour.
 - `needs-josh` means wait for Josh. Never put secrets, passwords or personal bench logs in an issue.
 
+## The twin app
+- `Favilla-Pty-Ltd/favilla-android` is the Android twin of this app (first build 2 Dec 2026). Its CLAUDE.md maps its files to this app's.
+- A change to behaviour, wording, a screen or the protocol in one app is made in the other in the same piece of work, where it applies. If it does not apply, or is left for later, say so in `PARITY.md` in both repos.
+- The protocol tests use the same vectors in both apps (`Tests/main.swift` here, `protocol/src/test` there). A new vector goes into both.
+- `for-app` issues are worked in both apps; the comment gives both build numbers (TestFlight build, Android run number).
+- `PARITY.md` lists every feature and which app has it; the same file in both repos. Update it with every feature.
+
 ## Build and ship
 - No Mac here. CI (`.github/workflows/ios.yml`) runs the CBOR/CTAP/FILL tests, builds for the simulator and checks the bundled fonts on every push.
 - TestFlight: dispatch the workflow with `upload=true`:

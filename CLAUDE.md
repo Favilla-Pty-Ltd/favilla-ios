@@ -18,6 +18,7 @@
 - The protocol tests use the same vectors in both apps (`Tests/main.swift` here, `protocol/src/test` there). A new vector goes into both.
 - `for-app` issues are worked in both apps; the comment gives both build numbers (TestFlight build, Android run number).
 - `PARITY.md` lists every feature and which app has it; the same file in both repos. Update it with every feature.
+- The Android app's Nostr client is this repo's `Nostr/pwa.html` and `Nostr/bridge.js`, fetched from `main` each time the Android app is built. A change to either reaches Android with its next build: keep `bridge.js` working when `window.webkit.messageHandlers` is the Android shim (the same four handlers, each `postMessage` returning a promise).
 
 ## Build and ship
 - No Mac here. CI (`.github/workflows/ios.yml`) runs the CBOR/CTAP/FILL tests, builds for the simulator and checks the bundled fonts on every push.

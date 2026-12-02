@@ -36,7 +36,15 @@ The two apps are twins (see "The twin app" in CLAUDE.md). This list is kept the 
 | New password from the sign-in sheet (fill or paste rule) | yes | no | Android's Credential Manager has no such sheet; to be designed |
 | iOS strong-password suggestion saved when filled | yes | does not apply | |
 | Account list above the keyboard (opt-in cache) | yes | no | |
-| NOSTR client, Bluetooth and Wi-Fi routes, bunker | yes | no | The home page says "next on Android" |
+| NOSTR client: the KEY's PWA in a web view with bridge.js | yes | yes | Android takes the page and the bridge from the iPhone repo at build time; not run on a phone yet |
+| NOSTR routes: Bluetooth (API 0x3A) and Wi-Fi (local addresses only) | yes | yes | Android not run on a phone yet |
+| NOSTR: client's device pairing cleared after the app is paired again | yes | yes | |
+| NOSTR: pictures from the phone into a post (file chooser) | yes | yes | |
+| NOSTR: Sign for other apps (the bunker), nudges, lock nudge to the page | yes | no | Android next; needs a background service |
+| NOSTR: calls (call window, ringing, push), camera and microphone in the page | yes | no | |
+| NOSTR: link preview cards, in-app browser, YouTube player | yes | no | Android opens links and videos outside the app |
+| NOSTR: hand-over page when the KEY is in the other mode | yes | no | |
+| NOSTR: client kept running under Home and VAULT | yes, 10 minutes | yes, while the app is open | Android lets the Bluetooth link go when the app leaves the screen |
 | BITCOIN | later | later | |
 | Sample mode with screenshots in CI | yes | yes | |
 | Settings: find my KEY, forget pairing, Bluetooth log | yes | yes | |

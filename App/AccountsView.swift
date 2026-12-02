@@ -1526,7 +1526,14 @@ private struct AccountRow: View {
             SiteTile(site: e.site)
             VStack(alignment: .leading, spacing: 3) {
                 Text(e.site).font(Brand.font(16, .semibold)).foregroundStyle(Brand.ink).lineLimit(1)
-                if !second.isEmpty { Text(second).font(Brand.small).foregroundStyle(Brand.grey).lineLimit(1) }
+                // The username gives way first, so "Password · 2 passkeys" is never cut off.
+                if !e.user.isEmpty || !facts.isEmpty {
+                    HStack(spacing: 0) {
+                        if !e.user.isEmpty { Text(e.user).lineLimit(1).truncationMode(.middle) }
+                        if !facts.isEmpty { Text((e.user.isEmpty ? "" : " · ") + facts).lineLimit(1).fixedSize().layoutPriority(1) }
+                    }
+                    .font(Brand.small).foregroundStyle(Brand.grey)
+                }
                 if oldKept || AccountsModel.isOld(e) {
                     HStack(spacing: 6) {
                         if oldKept { Pill("Old password kept", tone: .warn) }
@@ -1541,10 +1548,9 @@ private struct AccountRow: View {
         .padding(.horizontal, 14).padding(.vertical, 12)
         .contentShape(Rectangle())
     }
-    /// The username, then what is worth knowing at a glance.
-    private var second: String {
+    /// What is worth knowing at a glance, after the username.
+    private var facts: String {
         var parts: [String] = []
-        if !e.user.isEmpty { parts.append(e.user) }
         if passkeys > 0 { parts.append("Password") ; parts.append(passkeys == 1 ? "1 passkey" : "\(passkeys) passkeys") }
         if e.health?.hasCode == true { parts.append("2FA code linked") }
         return parts.joined(separator: " · ")

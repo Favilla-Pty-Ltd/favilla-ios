@@ -492,6 +492,28 @@ do {
         check(page.entries.first?.updated == 0x6b100840 && page.entries.first?.dated == true && page.entries.first?.id == Data(repeating: 0x11, count: 8), "list: a dated row is read")
         check(page.entries.first?.updatedText == "2 Dec 2026", "list: the date as shown")
     } catch { check(false, "list: a dated row is read") }
+    // 11ht (issue #109): LIST flags 0x07, type 0x04 rows with a login's websites.
+    check(AppChannel.listBody(start: 0, health: true, dated: true, websites: true) == hex("000007"), "list: flags 0x07 asks for websites")
+    do {
+        func row(_ tail: Data) -> Data { hex("04") + hex("01") + Data("a".utf8) + hex("01") + Data("b".utf8) + hex("c7") + Data(repeating: 0x11, count: 8) + hex("4008106b") + tail }
+        let sites = Data("my.example.com.au example.net".utf8)
+        let page = try AppChannel.parseList(hex("00") + hex("0003") + hex("03") + row(Data([UInt8(sites.count)]) + sites) + row(hex("00")) + row(hex("ff")) + hex("00"))
+        check(page.entries.map(\.websites) == [["my.example.com.au", "example.net"], [], nil], "list: websites, none, and not learnt yet")
+        check(page.entries.allSatisfy { $0.sited && $0.dated && $0.updatedText == "2 Dec 2026" }, "list: a type 0x04 row keeps the date")
+    } catch { check(false, "list: type 0x04 rows are read") }
+    check(AppChannel.pwAlsoBody(add: true, id: Data(repeating: 1, count: 8), website: " my.example.com ") == hex("01") + Data(repeating: 1, count: 8) + hex("0e") + Data("my.example.com".utf8), "also: PW_ALSO add body")
+    check(AppChannel.pwAlsoBody(add: false, id: Data(repeating: 1, count: 8), website: "ab") == nil && AppChannel.encryptedRequests.contains(AppChannel.cPwAlso), "also: too short refused; the body is encrypted")
+    check(AppChannel.pwMergeBody(keep: Data(repeating: 1, count: 8), other: Data(repeating: 2, count: 8))?.count == 16 && AppChannel.pwMergeBody(keep: Data(repeating: 1, count: 8), other: Data(repeating: 1, count: 8)) == nil, "merge: PW_MERGE body, never one login with itself")
+    do {
+        let list = SharedLogins(json: Data(#"{"groups":[["example.com","example.com.au","sample.net"]],"moves":[{"from":["oldshop.com"],"to":["newshop.com"]}]}"#.utf8))
+        check(list.joins("my.example.com.au", "www.sample.net") && list.joins("oldshop.com", "newshop.com") && !list.joins("example.com", "other.com") && !list.joins("a.example.com", "b.example.com"), "shared: the list joins its groups and moves, never one family with itself")
+        func e(_ site: String, _ user: String, _ id: UInt8, also: [String]? = nil) -> AppChannel.ListEntry {
+            AppChannel.ListEntry(passkey: false, site: site, user: user, id: Data(repeating: id, count: 8), websites: also)
+        }
+        let ps = list.proposals([e("example.com", "Me@x.com", 1), e("sample.net", "me@x.com", 2), e("example.com.au", "other@x.com", 3), e("newshop.com", "me@x.com", 4), e("shop.org", "me@x.com", 5, also: ["oldshop.com"])])
+        check(ps.count == 2 && Set(ps.map(\.key)).count == 2, "shared: proposals need the same username, and a website counts as the login's site")
+        check(SharedLogins.closeName("telstra.com", "my.telstra.com.au") && !SharedLogins.closeName("telstra.com", "id.telstra.com") && !SharedLogins.closeName("ab.com", "ab.net"), "shared: a close name")
+    }
     // One login is one family (1 Dec): the KEY's savedName rule.
     check(NewPassword.family("https://accounts.google.com/signin") == "google.com", "family: accounts.google.com")
     check(NewPassword.family("myaccount.google.com") == "google.com" && NewPassword.family("www.google.com") == "google.com", "family: myaccount and www")

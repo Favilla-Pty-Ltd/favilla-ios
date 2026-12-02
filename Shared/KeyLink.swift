@@ -1495,4 +1495,10 @@ enum Demo {
         entry(6, "cloud.example.io", "you@example.com", 0x47),
     ]
     static let passkeySites: Set<String> = ["example.io"]
+    /// Two passkeys of one account beside its password, and an account that is a passkey only.
+    static let passkeys: [AppChannel.ListEntry] = [
+        AppChannel.ListEntry(passkey: true, site: "cloud.example.io", user: "you@example.com", credentialID: Data(repeating: 0xA1, count: 34), userHandle: Data(repeating: 1, count: 16)),
+        AppChannel.ListEntry(passkey: true, site: "cloud.example.io", user: "", credentialID: Data(repeating: 0xB2, count: 34), userHandle: Data(repeating: 1, count: 16)),
+        AppChannel.ListEntry(passkey: true, site: "forum.example.org", user: "you", credentialID: Data(repeating: 0xC3, count: 34), userHandle: Data(repeating: 2, count: 16)),
+    ]
 }

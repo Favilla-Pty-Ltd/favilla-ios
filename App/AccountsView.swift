@@ -181,6 +181,102 @@ final class AccountsModel: ObservableObject {
     /// The sites the KEY holds a passkey for (30 Nov, issue #101).
     @Published private(set) var passkeySites: Set<String> = []
     /// A passkey for this login's site: the same host, or the passkey's site is a parent of it.
+    // MARK: One account, one row (issue #110) and a login's websites (issue #109)
+
+    /// The KEY's passkeys, as it listed them.
+    @Published private(set) var passkeys: [AppChannel.ListEntry] = []
+
+    /// Passkeys of one account: the same site and the same user handle. A
+    /// passkey with no account name takes the name of another with its handle.
+    struct PasskeyGroup: Identifiable, Equatable {
+        var site: String
+        var name: String
+        var keys: [AppChannel.ListEntry]
+        var id: String { site + "|" + (keys.first?.userHandle ?? Data()).map { String(format: "%02x", $0) }.joined() }
+    }
+    var passkeyGroups: [PasskeyGroup] {
+        var order: [String] = [], by: [String: PasskeyGroup] = [:]
+        for k in passkeys {
+            let g = PasskeyGroup(site: NewPassword.host(k.site), name: k.user, keys: [k])
+            if var have = by[g.id] {
+                have.keys.append(k)
+                if have.name.isEmpty { have.name = k.user }
+                by[g.id] = have
+            } else { by[g.id] = g; order.append(g.id) }
+        }
+        return order.compactMap { by[$0] }
+    }
+    /// Whether a login is on this site: its name or one of its websites, the
+    /// same host or a parent of it.
+    static func covers(_ e: AppChannel.ListEntry, site: String) -> Bool {
+        let h = NewPassword.host(site)
+        return ([e.site] + (e.websites ?? [])).map(NewPassword.host).contains { h == $0 || h.hasSuffix("." + $0) || $0.hasSuffix("." + h) }
+    }
+    /// The password login a passkey group belongs with: on the same site, and
+    /// its username is the passkey's account name. Different handles stay apart.
+    func login(of g: PasskeyGroup) -> AppChannel.ListEntry? {
+        guard !g.name.isEmpty else { return nil }
+        return entries.first { !Self.isOld($0) && $0.user.lowercased() == g.name.lowercased() && Self.covers($0, site: g.site) }
+    }
+    func passkeys(of e: AppChannel.ListEntry) -> [AppChannel.ListEntry] {
+        guard !Self.isOld(e), !e.user.isEmpty else { return [] }
+        return passkeyGroups.filter { login(of: $0).map { $0.id == e.id && $0.site == e.site && $0.user == e.user } == true }.flatMap(\.keys)
+    }
+    /// Passkeys with no password login beside them: an account row of their own.
+    var passkeyOnly: [PasskeyGroup] { passkeyGroups.filter { login(of: $0) == nil } }
+
+    /// Proposals from the published list of sites that share a sign-in, less
+    /// the pairs the owner said are not the same.
+    var proposals: [SharedLogins.Proposal] {
+        let no = Set(UserDefaults.standard.stringArray(forKey: "notSameAccount") ?? [])
+        return SharedLogins.bundled.proposals(entries).filter { !no.contains($0.key) }
+    }
+    @Published private(set) var proposalsShown = 0     // bumped to redraw after "Not the same"
+    func notSame(_ p: SharedLogins.Proposal) {
+        var no = UserDefaults.standard.stringArray(forKey: "notSameAccount") ?? []
+        no.append(p.key)
+        UserDefaults.standard.set(Array(no.suffix(200)), forKey: "notSameAccount")
+        proposalsShown += 1
+    }
+    /// Other logins that may be this account: the list joins the sites, or the
+    /// name is close; the username is the same or one of them has none.
+    func sameAccountCandidates(_ e: AppChannel.ListEntry) -> [AppChannel.ListEntry] {
+        guard e.id != nil, !Self.isOld(e) else { return [] }
+        let mine = [e.site] + (e.websites ?? [])
+        return entries.filter { o in
+            guard o.id != nil, o.id != e.id, !Self.isOld(o) else { return false }
+            guard o.user.isEmpty || e.user.isEmpty || o.user.lowercased() == e.user.lowercased() else { return false }
+            let theirs = [o.site] + (o.websites ?? [])
+            return mine.contains { x in theirs.contains { SharedLogins.bundled.joins(x, $0) || SharedLogins.closeName(x, $0) } }
+        }
+    }
+
+    /// PW_ALSO: add a website to a login, or take one away. A 1 s hold on the KEY.
+    func also(add: Bool, _ e: AppChannel.ListEntry, website: String) async -> String? {
+        guard let id = e.id, let body = AppChannel.pwAlsoBody(add: add, id: id, website: website) else {
+            return "Type a website address, like my.example.com."
+        }
+        return await job(add ? "Adding the website…" : "Removing the website…") { s in
+            let a = try await s.request(AppChannel.cPwAlso, body, timeout: 10)
+            guard a.rsp == AppChannel.rAck, let st = a.body.first else { return ("Websites need KEY firmware 11ht or later.", false) }
+            guard st == 0x00 else { return (AppChannel.pwAlsoAck(st, add: add), false) }
+            self.asking = add ? "It shows ADD WEBSITE with this login and the address. Hold ENTER there." : "It shows REMOVE WEBSITE with this login and the address. Hold ENTER there."
+            return (try await self.result(s), true)
+        }
+    }
+
+    /// PW_MERGE: two entries are one account. A 2 s hold on the KEY.
+    func merge(keep: AppChannel.ListEntry, other: AppChannel.ListEntry) async -> String? {
+        guard let k = keep.id, let o = other.id, let body = AppChannel.pwMergeBody(keep: k, other: o) else { return "The KEY can't join these two." }
+        return await job("Joining the two logins…") { s in
+            let a = try await s.request(AppChannel.cPwMerge, body, timeout: 10)
+            guard a.rsp == AppChannel.rAck, let st = a.body.first else { return ("Joining logins needs KEY firmware 11ht or later.", false) }
+            guard st == 0x00 else { return (AppChannel.pwMergeAck(st), false) }
+            self.asking = "It shows SAME ACCOUNT? with \(keep.site) and \(other.site). Hold ENTER there for 2 seconds."
+            return (try await self.result(s), true)
+        }
+    }
+
     func hasPasskey(_ e: AppChannel.ListEntry) -> Bool {
         guard !passkeySites.isEmpty, !Self.isOld(e) else { return false }
         let h = NewPassword.host(e.site)
@@ -190,6 +286,7 @@ final class AccountsModel: ObservableObject {
     private func show(_ got: [AppChannel.ListEntry], keyboard: Bool) {
         entries = got.filter { !$0.passkey }
         passkeySites = Set(got.filter { $0.passkey }.map { NewPassword.host($0.site) })
+        passkeys = got.filter { $0.passkey }
         countDups()
         oldFirmware = !entries.isEmpty && entries.allSatisfy { $0.health == nil }
         // The list above the keyboard (when on) follows the KEY's: this is
@@ -202,7 +299,7 @@ final class AccountsModel: ObservableObject {
     /// The list: from this iPhone's copy when the KEY says nothing changed
     /// (LIST_STATE, 11gm), else LIST with health, all pages.
     func load() {
-        if Demo.mode != nil { entries = Demo.accounts; passkeySites = Demo.passkeySites; countDups(); return }
+        if Demo.mode != nil { entries = Demo.accounts; passkeySites = Demo.passkeySites; passkeys = Demo.passkeys; countDups(); return }
         guard busy.isEmpty else { return }
         busy = "Reading the KEY's list…"
         status = ""
@@ -231,7 +328,7 @@ final class AccountsModel: ObservableObject {
                         if let opened = ListCache.open(kept, answer: ans) {
                             // A copy read before 11hq has no dates: read once more to get them.
                             let cached = ListCache.entries(opened.pages)
-                            let dated = !cached.contains { !$0.passkey && $0.id != nil && !$0.dated }
+                            let dated = !cached.contains { !$0.passkey && $0.id != nil && !$0.sited }   // 11ht: and the websites
                             if kept.state == d, dated || AccountsModel.askedDated {
                                 show(cached, keyboard: false)
                                 memState = d
@@ -250,7 +347,7 @@ final class AccountsModel: ObservableObject {
                 var got: [AppChannel.ListEntry] = [], start = 0
                 var raw: [Data] = []
                 while true {
-                    let a = try await s.request(AppChannel.cList, AppChannel.listBody(start: start, health: true, dated: true), timeout: 35)
+                    let a = try await s.request(AppChannel.cList, AppChannel.listBody(start: start, health: true, dated: true, websites: true), timeout: 35)
                     AccountsModel.askedDated = true
                     if a.rsp == AppChannel.rErr {
                         if a.body.first == 0x04 { KeyLife.inferred(3, from: "LIST refused 0x04: not a VAULT life") }
@@ -837,6 +934,7 @@ struct AccountsView: View {
     @Environment(\.scenePhase) private var phase
     @StateObject private var m = AccountsModel()
     @State private var picked: PickedAccount?
+    @State private var pickedKeys: AccountsModel.PasskeyGroup?
     @State private var filter = ""
     enum Scope { case all, attention, code, dups }
     @State private var scope: Scope = .all
@@ -895,6 +993,7 @@ struct AccountsView: View {
                         Text(m.status).font(Brand.small).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true).padding(.horizontal, 16)
                     }
                     if !selecting { tidyCard }
+                    if !selecting { sameCard }
                     if !selecting { changesCard }
                     if m.entries.count > 8 {
                         HStack(spacing: 10) {
@@ -923,13 +1022,14 @@ struct AccountsView: View {
                             let key = PickedAccount(e: e).id
                             Button {
                                 if selecting { toggle(key) } else { picked = PickedAccount(e: e) }
-                            } label: { AccountRow(e: e, selecting: selecting, selected: selected.contains(key), oldKept: m.oldCopy(of: e) != nil, passkey: m.hasPasskey(e)) }
+                            } label: { AccountRow(e: e, selecting: selecting, selected: selected.contains(key), oldKept: m.oldCopy(of: e) != nil, passkeys: m.passkeys(of: e).count) }
                             Divider().overlay(Brand.line).padding(.leading, 66)
                         }
                     }
                     .background(Brand.card)
                     .clipShape(RoundedRectangle(cornerRadius: 14))
                     .padding(.horizontal, 16)
+                    if !selecting, scope == .all { passkeyOnlyCard }
                     if selecting { selectionBar }
                     if m.listOff {
                         Text("To get these codes above the keyboard, turn on \"Show my accounts in the keyboard bar\" on the Settings page (it holds sites and usernames only, never a password or code), then Refresh here.")
@@ -993,6 +1093,7 @@ struct AccountsView: View {
                 }
             }
             .sheet(item: $picked) { p in AccountSheet(e: p.e, model: m) }
+            .sheet(item: $pickedKeys) { g in PasskeyAccountSheet(g: g) { pickedKeys = nil } }
             .sheet(isPresented: $adding) { EntryEditor(entry: nil, model: m) { adding = false } }
             .sheet(isPresented: $importing) { ImportSheet(model: m) }
             .sheet(item: $qr) { p in SetupKeyQR(prefill: p) }
@@ -1031,6 +1132,76 @@ struct AccountsView: View {
 
     /// Password changes still holding their old copy (18 Nov): one tap to say
     /// the new one works, right at the top, instead of finding the login.
+    /// "Same account?" (issue #109): two logins with one username on sites the
+    /// published list says share a sign-in. Only a proposal: Join asks the KEY,
+    /// and the KEY asks the owner.
+    @ViewBuilder private var sameCard: some View {
+        let ps = m.proposals
+        if !ps.isEmpty {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("SAME ACCOUNT?").font(Brand.label).tracking(2).foregroundStyle(Brand.brass)
+                ForEach(Array(ps.prefix(3).enumerated()), id: \.offset) { _, p in
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("\(p.keep.site) and \(p.other.site)").font(Brand.font(16, .semibold)).foregroundStyle(Brand.ink)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text(p.keep.user).font(Brand.small).foregroundStyle(Brand.grey).lineLimit(1)
+                        HStack(spacing: 10) {
+                            Button { Task { m.tidyNote = await m.merge(keep: p.keep, other: p.other) ?? "Joined \(p.keep.site) and \(p.other.site)." } } label: {
+                                Text("Join").font(Brand.font(13, .semibold)).foregroundStyle(Brand.onBrass)
+                                    .padding(.horizontal, 14).frame(minHeight: 36).background(Brand.brassFill).clipShape(Capsule())
+                            }
+                            Button { m.notSame(p) } label: {
+                                Text("Not the same").font(Brand.font(13, .semibold)).foregroundStyle(Brand.brass)
+                                    .padding(.horizontal, 14).frame(minHeight: 36).overlay(Capsule().stroke(Brand.brass, lineWidth: 1))
+                            }
+                        }
+                        .disabled(!m.busy.isEmpty)
+                    }
+                }
+                if ps.count > 3 { Text("and \(ps.count - 3) more").font(Brand.small).foregroundStyle(Brand.grey) }
+                if !m.asking.isEmpty && m.busy.hasPrefix("Joining") { WaitCard(title: "Check your KEY", detail: m.asking) }
+                Text("These sites are known to share one sign-in. Join makes them one login with both websites; the KEY asks you to hold ENTER first.")
+                    .font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(16)
+            .background(Brand.card)
+            .clipShape(RoundedRectangle(cornerRadius: 14))
+            .padding(.horizontal, 16)
+            .id(m.proposalsShown)
+        }
+    }
+
+    /// Accounts that are passkeys only (issue #110): no password login beside them.
+    @ViewBuilder private var passkeyOnlyCard: some View {
+        let q = filter.trimmingCharacters(in: .whitespaces).lowercased()
+        let groups = m.passkeyOnly.filter { q.isEmpty || $0.site.lowercased().contains(q) || $0.name.lowercased().contains(q) }
+        if !groups.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("PASSKEYS ONLY").font(Brand.label).tracking(2).foregroundStyle(Brand.grey).padding(.horizontal, 16)
+                VStack(spacing: 0) {
+                    ForEach(Array(groups.enumerated()), id: \.offset) { i, g in
+                        if i > 0 { Divider().overlay(Brand.line).padding(.leading, 66) }
+                        Button { pickedKeys = g } label: {
+                            HStack(alignment: .center, spacing: 12) {
+                                SiteTile(site: g.site)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(g.site).font(Brand.font(17, .semibold)).foregroundStyle(Brand.ink).lineLimit(1).minimumScaleFactor(0.8)
+                                    Text(([g.name].filter { !$0.isEmpty } + [g.keys.count == 1 ? "1 passkey" : "\(g.keys.count) passkeys"]).joined(separator: " · "))
+                                        .font(Brand.small).foregroundStyle(Brand.grey).lineLimit(1)
+                                }
+                                Spacer()
+                            }
+                            .padding(.horizontal, 14).frame(minHeight: 64)
+                        }
+                    }
+                }
+                .background(Brand.card)
+                .clipShape(RoundedRectangle(cornerRadius: 14))
+                .padding(.horizontal, 16)
+            }
+        }
+    }
+
     /// Extra copies of logins (KEY 11hl, issue #107): one login saved under
     /// several of a site's addresses. The KEY compares; one held ENTER tidies.
     @ViewBuilder private var tidyCard: some View {
@@ -1287,6 +1458,54 @@ struct SiteTile: View {
     }
 }
 
+/// One passkey on an account's page: its account name and the end of its id.
+private struct PasskeyLine: View {
+    let k: AppChannel.ListEntry
+    var body: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(k.user.isEmpty ? "(no account name)" : k.user).font(Brand.body).foregroundStyle(Brand.ink).lineLimit(1).minimumScaleFactor(0.8)
+                Text("\(NewPassword.host(k.site)) · id ends \((k.credentialID ?? Data()).suffix(3).map { String(format: "%02x", $0) }.joined())")
+                    .font(Brand.small).foregroundStyle(Brand.grey).lineLimit(1)
+            }
+            Spacer()
+        }
+        .padding(.horizontal, 14).frame(minHeight: 56)
+    }
+}
+
+/// An account that is passkeys only (issue #110).
+private struct PasskeyAccountSheet: View {
+    let g: AccountsModel.PasskeyGroup
+    var onClose: () -> Void
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack { Spacer(); Button("Close", action: onClose).font(Brand.body).foregroundStyle(Brand.grey) }
+            HStack(alignment: .center, spacing: 14) {
+                SiteTile(site: g.site, size: 60)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(g.site).font(Brand.headline).foregroundStyle(Brand.ink).lineLimit(2).minimumScaleFactor(0.7)
+                    if !g.name.isEmpty { Text(g.name).font(Brand.body).foregroundStyle(Brand.grey).lineLimit(1) }
+                }
+            }
+            Text(g.keys.count == 1 ? "PASSKEY" : "PASSKEYS").font(Brand.label).tracking(2).foregroundStyle(Brand.grey)
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(g.keys.enumerated()), id: \.offset) { i, k in
+                    if i > 0 { Divider().overlay(Brand.line) }
+                    PasskeyLine(k: k)
+                }
+            }
+            .background(Brand.card).clipShape(RoundedRectangle(cornerRadius: 14))
+            Text("This account has no password on the KEY, only passkeys. Sign in with a passkey where the site offers it. A passkey is deleted on the KEY itself: VAULT, PASSKEYS.")
+                .font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
+            Spacer()
+        }
+        .padding(20)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(Brand.bg)
+    }
+}
+
 struct PickedAccount: Identifiable {
     let e: AppChannel.ListEntry
     var id: String { e.id.map { $0.map { String(format: "%02x", $0) }.joined() } ?? (e.site + "|" + e.user) }
@@ -1297,7 +1516,7 @@ private struct AccountRow: View {
     var selecting = false
     var selected = false
     var oldKept = false
-    var passkey = false
+    var passkeys = 0
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
             if selecting {
@@ -1326,8 +1545,8 @@ private struct AccountRow: View {
     private var second: String {
         var parts: [String] = []
         if !e.user.isEmpty { parts.append(e.user) }
+        if passkeys > 0 { parts.append("Password") ; parts.append(passkeys == 1 ? "1 passkey" : "\(passkeys) passkeys") }
         if e.health?.hasCode == true { parts.append("2FA code linked") }
-        if passkey { parts.append("Passkey") }
         return parts.joined(separator: " · ")
     }
     /// One status, the worst one; the rest is on the account's page.
@@ -1422,11 +1641,11 @@ private struct AccountSheet: View {
                             if h.reused { Line("Reused", "The same password is on another account on the KEY. Each site should have its own.", bad: true) }
                             if h.strength == 1 { Line("Weak", "Short or guessable. A password made on the KEY is long and random.", bad: true) }
                             if h.hasCode { Line("2FA code linked", "The setup key for this login's codes is on the KEY.", bad: false) }
-                            if model.hasPasskey(e) { Line("Passkey", "The KEY also holds a passkey for this site. Where the site offers it, sign in with that.", bad: false) }
                             if h.origin == 3 { Line("Imported", "Came in from another password manager. The KEY has scored it like any other.", bad: false) }
                             if h.origin == 1 { Text("Made on this KEY").font(Brand.small).foregroundStyle(Brand.grey) }
                         }
                     }
+                    accountParts
                     if let old = model.oldCopy(of: e) { oldSection(old) }
                     else if AccountsModel.isOld(e) {
                         Line("Old password", "CHANGE PASSWORD on the KEY kept this until the site takes the new one. Delete it below once the new one works, or put it back on the KEY: open it in PASSWORDS, press DOWN for MORE, then PUT THIS ONE BACK.", bad: false)
@@ -1526,6 +1745,100 @@ private struct AccountSheet: View {
     }
 
     /// 11az: the login's old copy, kept until the owner says the new one works.
+    @State private var newSite = ""
+    @State private var partNote = ""
+
+    private func sectionLabel(_ t: String) -> some View {
+        Text(t).font(Brand.label).tracking(2).foregroundStyle(Brand.grey).padding(.top, 6)
+    }
+    private func pill(_ title: String, danger: Bool = false, _ go: @escaping () -> Void) -> some View {
+        Button(action: go) {
+            Text(title).font(Brand.font(13, .semibold)).foregroundStyle(danger ? Brand.danger : Brand.brass)
+                .padding(.horizontal, 12).frame(minHeight: 36)
+                .overlay(Capsule().stroke(danger ? Brand.danger : Brand.brass, lineWidth: 1))
+        }
+        .disabled(!model.busy.isEmpty)
+    }
+
+    /// The account's other parts (issues #109 and #110): its websites, its
+    /// passkeys, and logins that may be the same account.
+    @ViewBuilder private var accountParts: some View {
+        if !AccountsModel.isOld(e), e.id != nil {
+            let keys = model.passkeys(of: e)
+            if !keys.isEmpty {
+                sectionLabel(keys.count == 1 ? "PASSKEY" : "PASSKEYS")
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(keys.enumerated()), id: \.offset) { i, k in
+                        if i > 0 { Divider().overlay(Brand.line) }
+                        PasskeyLine(k: k)
+                    }
+                }
+                .background(Brand.card).clipShape(RoundedRectangle(cornerRadius: 14))
+            }
+            if e.sited {
+                sectionLabel("WEBSITES")
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack { Text(e.site).font(Brand.body).foregroundStyle(Brand.ink).lineLimit(1); Spacer(); Text("Its name").font(Brand.small).foregroundStyle(Brand.grey) }
+                        .padding(.horizontal, 14).frame(minHeight: 48)
+                    ForEach(e.websites ?? [], id: \.self) { w in
+                        Divider().overlay(Brand.line)
+                        HStack {
+                            Text(w).font(Brand.body).foregroundStyle(Brand.ink).lineLimit(1).minimumScaleFactor(0.8)
+                            Spacer()
+                            pill("Remove", danger: true) { Task { partNote = await model.also(add: false, e, website: w) ?? "Removed \(w)." } }
+                        }
+                        .padding(.horizontal, 14).frame(minHeight: 48)
+                    }
+                    Divider().overlay(Brand.line)
+                    HStack(spacing: 10) {
+                        TextField("Add a website, like my.example.com", text: $newSite)
+                            .font(Brand.body).foregroundStyle(Brand.ink)
+                            .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
+                        pill("Add") {
+                            let w = newSite
+                            Task { let why = await model.also(add: true, e, website: w); partNote = why ?? "Added \(w)."; if why == nil { newSite = "" } }
+                        }
+                        .disabled(newSite.trimmingCharacters(in: .whitespaces).count < 3)
+                    }
+                    .padding(.horizontal, 14).frame(minHeight: 52)
+                }
+                .background(Brand.card).clipShape(RoundedRectangle(cornerRadius: 14))
+                if e.websites == nil {
+                    Text("The KEY has not read this login's websites since it was unlocked. They show after the next sign-in or list read.")
+                        .font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Text("The KEY offers this login on its name and on each website here, on every address of that site.")
+                        .font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            let same = model.sameAccountCandidates(e)
+            if !same.isEmpty {
+                sectionLabel("SAME ACCOUNT?")
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(same.enumerated()), id: \.offset) { i, o in
+                        if i > 0 { Divider().overlay(Brand.line) }
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(o.site).font(Brand.body).foregroundStyle(Brand.ink).lineLimit(1).minimumScaleFactor(0.8)
+                                Text(o.user.isEmpty ? "(no username)" : o.user).font(Brand.small).foregroundStyle(Brand.grey).lineLimit(1)
+                            }
+                            Spacer()
+                            pill("Join") { Task { partNote = await model.merge(keep: e, other: o) ?? "Joined: \(o.site) is now one of this login's websites." } }
+                        }
+                        .padding(.horizontal, 14).frame(minHeight: 56)
+                    }
+                }
+                .background(Brand.card).clipShape(RoundedRectangle(cornerRadius: 14))
+                Text("Join makes them one login with both websites. The KEY keeps the newer password and the other as the old copy, and asks you to hold ENTER first.")
+                    .font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
+            }
+            if !model.asking.isEmpty, model.busy.hasPrefix("Adding") || model.busy.hasPrefix("Removing") || model.busy.hasPrefix("Joining") {
+                WaitCard(title: "Check your KEY", detail: model.asking)
+            }
+            if !partNote.isEmpty { Text(partNote).font(Brand.small).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true) }
+        }
+    }
+
     private func oldSection(_ old: AppChannel.ListEntry) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("OLD PASSWORD KEPT").font(Brand.label).tracking(2).foregroundStyle(Brand.brass)

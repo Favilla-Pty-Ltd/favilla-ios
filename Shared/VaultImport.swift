@@ -86,6 +86,7 @@ enum VaultImport {
         init(_ entries: [AppChannel.ListEntry]) {
             for e in entries {
                 pairs.insert(key(e.site, e.user))
+                for w in e.websites ?? [] { pairs.insert(key(w, e.user)) }   // 11ht: a website is one of the login's names
                 if e.health?.hasCode == true { codeSites.insert(e.site.lowercased()) }
             }
         }

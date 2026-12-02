@@ -117,7 +117,7 @@ enum AppChannel {
     // 11bi (issue #38): a password made by the KEY for a new-password field.
     static let cGenPw: UInt8 = 0x4F         // [kind][minLen][maxLen][required][allowed][sLen][specials] -> rGenPw
     static let rGenPw: UInt8 = 0xC1         // encrypted: [status][pLen][password]
-    static let encryptedRequests: Set<UInt8> = [cPwSave, cImportItem]
+    static let encryptedRequests: Set<UInt8> = [cPwSave, cImportItem, cPwAlso]
     static let rErr: UInt8 = 0xBF
 
     /// Answers whose body is encrypted.
@@ -131,6 +131,38 @@ enum AppChannel {
     static let rFind: UInt8 = 0xC2
     static let rListState: UInt8 = 0xC3
     static let rListAnswer: UInt8 = 0xC4
+
+    // One login, several websites (KEY 11hs/11ht, issue #109).
+    static let cPwAlso: UInt8 = 0x58       // ENCRYPTED [op][id 8][wLen][website] -> 0xB1 [status], a 1 s hold, then PW_RESULT
+    static let cPwMerge: UInt8 = 0x59      // [id keep 8][id other 8] -> 0xB1 [status], a 2 s hold, then PW_RESULT
+
+    /// PW_ALSO's body. nil: not something the KEY takes (3..100 bytes, an 8-byte id).
+    static func pwAlsoBody(add: Bool, id: Data, website: String) -> Data? {
+        let w = Data(website.trimmingCharacters(in: .whitespaces).utf8)
+        guard id.count == 8, (3...100).contains(w.count) else { return nil }
+        return Data([add ? 0x01 : 0x02]) + id + Data([UInt8(w.count)]) + w
+    }
+    static func pwMergeBody(keep: Data, other: Data) -> Data? {
+        guard keep.count == 8, other.count == 8, keep != other else { return nil }
+        return keep + other
+    }
+    static func pwAlsoAck(_ st: UInt8, add: Bool) -> String {
+        switch st {
+        case 0x07: return "That isn't a website the KEY can take. Type an address with a dot, like my.example.com."
+        case 0x03: return add ? "The KEY no longer has this login." : "The KEY doesn't list that website for this login."
+        case 0x17: return "This login already covers that website."
+        case 0x12: return "No room: a login holds 8 other websites at most."
+        default: return pwStatusText(st)
+        }
+    }
+    static func pwMergeAck(_ st: UInt8) -> String {
+        switch st {
+        case 0x19: return "These two have different usernames, so the KEY keeps them as two accounts."
+        case 0x03: return "The KEY no longer has one of these logins. Read the list again."
+        case 0x07: return "The KEY can't join these two (an old copy, or the same login twice)."
+        default: return pwStatusText(st)
+        }
+    }
 
     // Tidy duplicates (KEY 11hl, issue #107). VAULT mode, VAULT PIN in. The
     // KEY compares the passwords; none leaves it.
@@ -393,8 +425,10 @@ enum AppChannel {
     /// LIST: [start hi][start lo]; with health (11s): a third byte, flags bit0.
     /// `dated` (KEY 11hq, flags bit1): each password entry also says when it
     /// was last saved. A KEY before 11hq ignores the bit.
-    static func listBody(start: Int, health: Bool = false, dated: Bool = false) -> Data {
-        Data([UInt8((start >> 8) & 0xFF), UInt8(start & 0xFF)] + (health ? [dated ? 0x03 : 0x01] : []))
+    /// `websites` (KEY 11ht, flags bit2, with the other two): each password
+    /// entry also lists its other websites, as type 0x04 rows.
+    static func listBody(start: Int, health: Bool = false, dated: Bool = false, websites: Bool = false) -> Data {
+        Data([UInt8((start >> 8) & 0xFF), UInt8(start & 0xFF)] + (health ? [websites ? 0x07 : dated ? 0x03 : 0x01] : []))
     }
 
     /// The KEY's health byte on a password entry (11s).
@@ -600,7 +634,11 @@ enum AppChannel {
         var health: Health?      // 11s, on a LIST with health
         var id: Data?            // 11s: what SHOW takes
         var updated: UInt32 = 0  // 11hq: Unix time of the entry's last save; 0 when the KEY did not know
-        var dated = false        // the row came with a date field (type 0x03)
+        var dated = false        // the row came with a date field (type 0x03 or 0x04)
+        /// 11ht (type 0x04): the login's other websites. nil: the KEY did not
+        /// say (an older KEY, or not learnt since the unlock).
+        var websites: [String]? = nil
+        var sited = false        // the row came with the websites field (type 0x04)
         /// "2 Dec 2026", or nil when the KEY gave no date.
         var updatedText: String? {
             guard updated > 0 else { return nil }
@@ -648,6 +686,15 @@ enum AppChannel {
                 let t = try take(4)
                 out.append(ListEntry(passkey: false, site: site, user: user, health: Health(raw: h), id: id,
                                      updated: UInt32(t[0]) | UInt32(t[1]) << 8 | UInt32(t[2]) << 16 | UInt32(t[3]) << 24, dated: true))
+            case 0x04:
+                let h = try take(1)[0]
+                let id = Data(try take(8))
+                let t = try take(4)
+                let n = Int(try take(1)[0])
+                let also: [String]? = n == 0xFF ? nil : String(decoding: try take(n), as: UTF8.self).split(separator: " ").map(String.init)
+                out.append(ListEntry(passkey: false, site: site, user: user, health: Health(raw: h), id: id,
+                                     updated: UInt32(t[0]) | UInt32(t[1]) << 8 | UInt32(t[2]) << 16 | UInt32(t[3]) << 24, dated: true,
+                                     websites: also, sited: true))
             case 0x01:
                 let idLen = Int(try take(1)[0])
                 let id = Data(try take(idLen))

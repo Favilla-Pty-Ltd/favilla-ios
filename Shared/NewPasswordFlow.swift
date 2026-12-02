@@ -24,13 +24,24 @@ final class ChangeJob: ObservableObject {
     @Published var askedTwice = false
     @Published var plain = false       // letters and digits only, for sites that refuse symbols
     /// iOS puts a login into the form's first password box, whichever box was
-    /// tapped. Right for a sign-up; wrong for a change form whose first box is
-    /// the current password. So a change is copied only (paste into the boxes
-    /// you choose) and a new login is filled, unless the owner sets otherwise.
-    @Published var fillFirst = false { didSet { if fillFirst != oldValue { ChangeJob.store.set(fillFirst, forKey: isNew ? "fillOnNew" : "fillOnChange") } } }
-    @Published var pick = 0 { didSet { fillFirst = ChangeJob.fillDefault(new: isNew) } }
-    private static let store = UserDefaults(suiteName: "group.io.favillakey.app") ?? .standard
-    static func fillDefault(new: Bool) -> Bool { (store.object(forKey: new ? "fillOnNew" : "fillOnChange") as? Bool) ?? new }
+    /// tapped. Right for a sign-up and for a form with no box for the current
+    /// password (a reset page, Apple's own sheet); wrong for a change form
+    /// whose first box is the current password. The app works out which fits
+    /// (owner's ruling, 2 Dec 2026, replacing "a change is always copied"):
+    /// if Favilla filled this site's login in the last ten minutes, the form
+    /// has a current-password box and the new one is copied to paste;
+    /// otherwise it is filled, and copied for the second box. The switch under
+    /// Options overrides it for one run.
+    @Published var fillFirst = false
+    @Published var pick = 0 { didSet { fillFirst = fits() } }
+    /// Whether filling the first box fits this run.
+    func fits() -> Bool {
+        if isNew { return true }
+        guard let last = NewPassword.lastFill(within: 600) else { return true }
+        return !NewPassword.sameFamily(last.site, site, isApp: isApp)
+    }
+    /// The picker and the switches were asked for (Options), so don't start by itself.
+    @Published var options = false
     static let copySeconds: TimeInterval = 120
     /// The name the KEY files this login under (a host, or an app's name).
     let site: String
@@ -103,14 +114,26 @@ final class ChangeJob: ObservableObject {
             suggestions = UsernameField.suggest([], seen).filter { u in !found.contains { $0.user.lowercased() == u.lowercased() } }
             pick = 0
             phase = .choose
+            // One login for this site: nothing to choose, straight to the KEY
+            // (2 Dec). Options, after a BACK on the KEY, brings the picker.
+            if matches.count == 1, !options { await make() }
         } catch {
             phase = .failed("\(error)")
             close()
         }
     }
 
+    /// Back to the picker and the switches, after the KEY's question was
+    /// cancelled or failed.
+    func reopen() {
+        options = true
+        askedTwice = false
+        phase = .choose
+    }
+    /// Whether Options can be offered from where the sheet is.
+    var canReopen: Bool { if case .failed = phase { return !matches.isEmpty }; return false }
+
     /// The KEY makes the password and saves it: the owner holds ENTER.
-    func make() async {
         guard phase == .choose else { return }
         let change = !isNew
         let user = self.user
@@ -252,6 +275,10 @@ struct NewPasswordView: View {
                     Text("An earlier change to this login was never confirmed, so the KEY asked again. Hold ENTER once more: it keeps the older copy it has and saves this password.")
                         .font(Brand.small).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true)
                 }
+                if case .asking(true) = job.phase, !job.options {
+                    Text("Not the login you meant, or the site refuses symbols? Press BACK on the KEY, then tap OPTIONS here.")
+                        .font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
+                }
                 if case .asking(true) = job.phase {
                     Text("The KEY keeps the old password until you tell Favilla the new one works.")
                         .font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
@@ -279,7 +306,9 @@ struct NewPasswordView: View {
             case .choose:
                 BrandButton(title: job.isNew ? "MAKE THE LOGIN ON THE KEY" : "CHANGE IT ON THE KEY", filled: true) { Task { await job.make() } }
                     .disabled(job.isNew && job.user.isEmpty)
-            case .failed: BrandButton(title: "CLOSE", filled: false, action: onCancel)
+            case .failed:
+                if job.canReopen { BrandButton(title: "OPTIONS", filled: true) { job.reopen() } }
+                BrandButton(title: "CLOSE", filled: false, action: onCancel)
             case .done:
                 if let onFinish { BrandButton(title: job.fillFirst ? "FILL IT IN" : "DONE", filled: true, action: onFinish) }
             default: EmptyView()
@@ -321,19 +350,27 @@ struct NewPasswordView: View {
             }
             .background(Brand.card)
             .clipShape(RoundedRectangle(cornerRadius: 14))
-            Toggle(isOn: $job.plain) {
-                Text("Letters and digits only").font(Brand.body).foregroundStyle(Brand.ink)
-            }
-            .tint(Brand.brass)
-            Text("20 characters from the KEY's generator. Turn this on for a site that refuses symbols.")
-                .font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
-            Toggle(isOn: $job.fillFirst) {
-                Text("Fill the form's first password box").font(Brand.body).foregroundStyle(Brand.ink)
-            }
-            .tint(Brand.brass)
-            Text("iPhone always fills a form's first password box, whichever box you tapped. Off: the password is copied and you paste it into the boxes you choose.")
-                .font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
+            if job.options {
+                Toggle(isOn: $job.plain) {
+                    Text("Letters and digits only").font(Brand.body).foregroundStyle(Brand.ink)
+                }
+                .tint(Brand.brass)
+                Text("20 characters from the KEY's generator. Turn this on for a site that refuses symbols.")
+                    .font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
+                Toggle(isOn: $job.fillFirst) {
+                    Text("Fill the form's first password box").font(Brand.body).foregroundStyle(Brand.ink)
+                }
+                .tint(Brand.brass)
+                Text("iPhone always fills a form's first password box, whichever box you tapped. Favilla sets this by whether it filled this site's current password in the last ten minutes. Off: the password is copied and you paste it into the boxes you choose.")
+                    .font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
+                    .padding(.bottom, 12)
+            } else {
+                Button { job.options = true } label: {
+                    Text("Options").font(Brand.font(15, .semibold)).foregroundStyle(Brand.brass)
+                        .frame(minHeight: 44, alignment: .leading)
+                }
                 .padding(.bottom, 12)
+            }
         }
     }
 

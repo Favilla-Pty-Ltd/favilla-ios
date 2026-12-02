@@ -630,7 +630,7 @@ struct SendFlow: View {
             let paid = s.psbt.tx.outputs.reduce(UInt64(0)) { $0 + $1.value } - s.changeValue
             Panel {
                 label("Check the payment")
-                // In fours, as the KEY's screen shows it, so the two can be compared group by group.
+                // In fours, so it can be compared with the KEY's screen a group at a time.
                 Text(grouped(address)).font(Brand.font(15, .semibold)).monospacedDigit().foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true)
                 Divider().overlay(Brand.line)
                 row("Amount", Amount.btc(paid) + " BTC", strong: true)

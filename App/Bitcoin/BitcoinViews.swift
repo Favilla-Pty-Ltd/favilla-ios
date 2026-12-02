@@ -46,7 +46,7 @@ struct BitcoinHome: View {
     @ObservedObject private var store = BitcoinStore.shared
     @State private var adding = Demo.mode == "btc-add" || Demo.mode == "btc-multisig"
     @State private var showServer = Demo.mode == "btc-server"
-    @State private var open: UUID? = (Demo.mode?.hasPrefix("btc-wallet") == true || Demo.mode?.hasPrefix("btc-send") == true || Demo.mode == "btc-receive") ? BitcoinStore.shared.wallets.first?.id : nil
+    @State private var open: UUID? = (Demo.mode?.hasPrefix("btc-wallet") == true || Demo.mode?.hasPrefix("btc-send") == true || Demo.mode == "btc-receive" || Demo.mode?.hasPrefix("btc-address") == true) ? BitcoinStore.shared.wallets.first?.id : nil
 
     var body: some View {
         NavigationStack {
@@ -290,10 +290,12 @@ struct WalletPage: View {
     @ObservedObject private var store = BitcoinStore.shared
     @Environment(\.dismiss) private var dismiss
     enum Tab: String, CaseIterable { case history = "Transactions", receive = "Receive", send = "Send", coins = "Coins" }
-    @State private var tab: Tab = Demo.mode == "btc-receive" ? .receive : Demo.mode?.hasPrefix("btc-send") == true ? .send : Demo.mode == "btc-wallet-coins" ? .coins : .history
+    @State private var tab: Tab = (Demo.mode == "btc-receive" || Demo.mode?.hasPrefix("btc-address") == true) ? .receive : Demo.mode?.hasPrefix("btc-send") == true ? .send : Demo.mode == "btc-wallet-coins" ? .coins : .history
     @State private var chosen = Set<String>()         // coin control: empty means every coin
     @State private var showInfo = Demo.mode == "btc-wallet-info"
     @State private var receiveIndex: UInt32?
+    @State private var tapped: String?                // a transaction row was tapped: its id
+    @State private var showAddresses = Demo.mode == "btc-addresses" || Demo.mode == "btc-address-search"
 
     private var wallet: BitcoinWallet? { store.wallets.first { $0.id == id } }
 
@@ -310,6 +312,18 @@ struct WalletPage: View {
             ToolbarItem(placement: .primaryAction) { Button { showInfo = true } label: { Image(systemName: "info.circle") }.foregroundStyle(Brand.brass).accessibilityLabel("Wallet details") }
         }
         .sheet(isPresented: $showInfo) { if let w = wallet { WalletInfo(wallet: w, onDelete: { showInfo = false; store.remove(id); dismiss() }) } }
+        .confirmationDialog("Transaction", isPresented: Binding(get: { tapped != nil }, set: { if !$0 { tapped = nil } }), titleVisibility: .visible, presenting: tapped) { txid in
+            Button("Open in mempool.space") { if let u = URL(string: "https://mempool.space/tx/" + txid) { UIApplication.shared.open(u) } }
+            Button("Copy the transaction id") { UIPasteboard.general.string = txid }
+            Button("Cancel", role: .cancel) {}
+        } message: { txid in
+            Text(txid + "\n\nmempool.space is a public site: it sees that this iPhone looked up this transaction.")
+        }
+        .sheet(isPresented: $showAddresses) {
+            if let w = wallet, let d = w.parsed, let v = store.view(w) {
+                AddressBook(wallet: w, descriptor: d, view: v) { i in receiveIndex = i; showAddresses = false; tab = .receive }
+            }
+        }
         .task { if wallet?.data.syncedAt == 0 { await store.sync(id) } }
     }
 
@@ -367,6 +381,7 @@ struct WalletPage: View {
             VStack(spacing: 0) {
                 ForEach(Array(v.rows.enumerated()), id: \.element.txid) { i, r in
                     if i > 0 { Divider().overlay(Brand.line) }
+                    Button { tapped = r.txid } label: {
                     HStack(alignment: .center, spacing: 12) {
                         Image(systemName: r.delta >= 0 ? "arrow.down.left" : "arrow.up.right").font(.system(size: 14, weight: .bold))
                             .foregroundStyle(r.delta >= 0 ? Brand.good : Brand.ink).frame(width: 30, height: 30).background(Brand.bg).clipShape(Circle())
@@ -381,9 +396,13 @@ struct WalletPage: View {
                         }
                     }
                     .padding(.horizontal, 14).padding(.vertical, 12)
+                    .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
                 }
             }
             .background(Brand.card).clipShape(RoundedRectangle(cornerRadius: 14))
+            note("Tap a transaction to open it in mempool.space or copy its id.")
         }
     }
 
@@ -405,6 +424,21 @@ struct WalletPage: View {
                     Button("Next address") { receiveIndex = index + 1 }.font(Brand.font(15, .semibold)).foregroundStyle(Brand.brass)
                     if index != v.nextReceive { Button("Back to unused") { receiveIndex = nil }.font(Brand.font(15, .semibold)).foregroundStyle(Brand.brass) }
                 }
+            }
+            Button { showAddresses = true } label: {
+                HStack {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("All addresses").font(Brand.font(16, .semibold)).foregroundStyle(Brand.ink)
+                        Text("See every address, or go to one by its number").font(Brand.small).foregroundStyle(Brand.grey)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(Brand.grey)
+                }
+                .padding(16).background(Brand.card).clipShape(RoundedRectangle(cornerRadius: 14))
+            }.buttonStyle(.plain)
+            if index >= v.nextReceive + UInt32(WalletSync.gap) {
+                Text("This address is more than \(WalletSync.gap) past the last one used. The wallet only looks \(WalletSync.gap) ahead, as other wallets do, so a payment here will not show in the balance until the addresses before it are used. The bitcoin would still be yours and the KEY could still spend it.")
+                    .font(Brand.small).foregroundStyle(Brand.danger).fixedSize(horizontal: false, vertical: true)
             }
             note("Before a large payment, prove the address is your KEY's: on the KEY choose BITCOIN > RECEIVE > Verify address and scan this code. The KEY says whether it is address \(index + 1) of this wallet.")
         }
@@ -434,6 +468,92 @@ struct WalletPage: View {
             .background(Brand.card).clipShape(RoundedRectangle(cornerRadius: 14))
             if !chosen.isEmpty { Button("Use all coins again") { chosen = [] }.font(Brand.font(15, .semibold)).foregroundStyle(Brand.brass) }
         }
+    }
+}
+
+// MARK: - Every address (Receive > All addresses)
+
+struct AddressBook: View {
+    let wallet: BitcoinWallet
+    let descriptor: Descriptor
+    let view: WalletView
+    var onPick: (UInt32) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var change = false
+    @State private var query = Demo.mode == "btc-address-search" ? "101010" : ""
+    @State private var shown = 30
+
+    /// What the wallet's transactions say about its addresses: which have been paid to, and what sits on each now.
+    private var used: Set<Data> {
+        var out = Set<Data>()
+        for st in wallet.data.txs.values { if let raw = Data(hex: st.raw), let t = BitcoinTx(raw) { for o in t.outputs { out.insert(o.script) } } }
+        return out
+    }
+    private func held(_ index: UInt32) -> UInt64 { view.coins.filter { $0.change == change && $0.index == index }.reduce(0) { $0 + $1.value } }
+
+    /// The number typed, as an address number from 1; nil when it is not one.
+    private var wanted: UInt32? {
+        let t = query.trimmingCharacters(in: .whitespaces)
+        guard let n = UInt32(t), n >= 1, n <= 0x7FFF_FFFF else { return nil }
+        return n - 1
+    }
+
+    var body: some View {
+        let usedScripts = used
+        let next = change ? view.nextChange : view.nextReceive
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack { Text("All addresses").font(Brand.headline).foregroundStyle(Brand.ink); Spacer(); Button("Close") { dismiss() }.foregroundStyle(Brand.grey) }
+                Picker("", selection: $change) { Text("Receive").tag(false); Text("Change").tag(true) }.pickerStyle(.segmented)
+                Panel {
+                    label("Go to address number")
+                    TextField("101010", text: $query).font(Brand.font(20, .bold)).foregroundStyle(Brand.ink).keyboardType(.numberPad)
+                    if !query.isEmpty && wanted == nil { Text("Type a number from 1 to 2147483647.").font(Brand.small).foregroundStyle(Brand.danger) }
+                }
+                if let i = wanted {
+                    VStack(spacing: 0) { row(i, usedScripts, next) }.background(Brand.card).clipShape(RoundedRectangle(cornerRadius: 14))
+                    if i >= next + UInt32(WalletSync.gap) {
+                        Text("Address \(i + 1) is more than \(WalletSync.gap) past the last one used. The wallet only looks \(WalletSync.gap) ahead, so a payment to it will not show in the balance until the addresses before it are used.")
+                            .font(Brand.small).foregroundStyle(Brand.danger).fixedSize(horizontal: false, vertical: true)
+                    }
+                } else {
+                    VStack(spacing: 0) {
+                        ForEach(0..<shown, id: \.self) { n in
+                            if n > 0 { Divider().overlay(Brand.line) }
+                            row(UInt32(n), usedScripts, next)
+                        }
+                    }
+                    .background(Brand.card).clipShape(RoundedRectangle(cornerRadius: 14))
+                    BrandButton(title: "SHOW 30 MORE", filled: false) { shown += 30 }
+                }
+                note(change
+                     ? "Change addresses are where the rest of a spent coin comes back to. The wallet picks them itself; they are listed to check against the KEY or another wallet."
+                     : "Tap a receive address to show its QR code. Every one of these belongs to this wallet and the KEY can spend from any of them.")
+            }
+            .padding(20)
+        }
+        .background(Brand.bg.ignoresSafeArea())
+    }
+
+    @ViewBuilder private func row(_ i: UInt32, _ usedScripts: Set<Data>, _ next: UInt32) -> some View {
+        let addr = descriptor.address(change: change, index: i) ?? ""
+        let isUsed = descriptor.scriptPubKey(change: change, index: i).map { usedScripts.contains($0) } ?? false
+        let sats = held(i)
+        Button { if !change { onPick(i) } else { UIPasteboard.general.string = addr } } label: {
+            HStack(alignment: .center, spacing: 12) {
+                Text("\(i + 1)").font(Brand.font(15, .bold)).monospacedDigit().foregroundStyle(Brand.brass).frame(minWidth: 34, alignment: .leading)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(addr).font(Brand.font(13, .semibold)).foregroundStyle(Brand.ink).lineLimit(1).truncationMode(.middle)
+                    Text(sats > 0 ? "\(Amount.btc(sats)) BTC here" : isUsed ? "Used before, empty now" : i == next ? "Next unused" : "Unused")
+                        .font(Brand.small).foregroundStyle(sats > 0 ? Brand.good : i == next ? Brand.brass : Brand.grey)
+                }
+                Spacer(minLength: 4)
+                Image(systemName: change ? "doc.on.doc" : "qrcode").font(.system(size: 14, weight: .semibold)).foregroundStyle(Brand.grey)
+            }
+            .padding(.horizontal, 14).padding(.vertical, 12).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel((change ? "Change address " : "Address ") + "\(i + 1)")
     }
 }
 

@@ -406,7 +406,7 @@ final class FolderStore: ObservableObject {
     func delete(_ gone: [Item]) {
         guard !gone.isEmpty else { return }
         touch()
-        let ids = Set(gone.map(\.id))
+        let ids = Set<String>(gone.map { $0.id })
         for item in gone {
             try? FileManager.default.removeItem(at: url(item))
             try? FileManager.default.removeItem(at: thumbsDir.appendingPathComponent(item.id))

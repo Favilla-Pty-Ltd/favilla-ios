@@ -118,6 +118,20 @@ struct SealedFolderView: View {
 
     private var picked: [FolderStore.Item] { store.items.filter { selected.contains($0.id) } }
     private func endSelecting() { selecting = false; selected = [] }
+    private var allChosen: Bool { selected.count == store.items.count }
+    private func chooseAllOrNone() {
+        if allChosen { selected = [] } else {
+            let all: [String] = store.items.map { $0.id }
+            selected = Set<String>(all)
+        }
+    }
+    private var headLine: String {
+        if !selecting { return openLine }
+        return selected.isEmpty ? "Tap the files to choose" : "\(selected.count) chosen"
+    }
+    private func toggle(_ id: String) {
+        if selected.contains(id) { selected.remove(id) } else { selected.insert(id) }
+    }
 
     private var asking: Bool { !model.busy.isEmpty }
 
@@ -202,7 +216,11 @@ struct SealedFolderView: View {
             if Demo.mode == "vault-folder" || Demo.mode == "vault-folder-file" || Demo.mode == "vault-folder-select" {
                 await store.unlock(model)
                 if Demo.mode == "vault-folder-file" { open = store.items.first { $0.kind == .pdf } }
-                if Demo.mode == "vault-folder-select" { selecting = true; selected = Set(store.items.prefix(2).map(\.id)) }
+                if Demo.mode == "vault-folder-select" {
+                    let firstTwo: [String] = store.items.prefix(2).map { $0.id }
+                    selecting = true
+                    selected = Set<String>(firstTwo)
+                }
             }
             // The folder does not stay open unattended.
             while !Task.isCancelled {
@@ -286,13 +304,11 @@ struct SealedFolderView: View {
             HStack(alignment: .bottom) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Sealed folder").font(Brand.headline).foregroundStyle(Brand.ink)
-                    quiet(selecting ? (selected.isEmpty ? "Tap the files to choose" : "\(selected.count) chosen") : openLine)
+                    quiet(headLine)
                 }
                 Spacer(minLength: 8)
                 if selecting {
-                    Button(selected.count == store.items.count ? "None" : "All") {
-                        selected = selected.count == store.items.count ? [] : Set(store.items.map(\.id))
-                    }
+                    Button(allChosen ? "None" : "All") { chooseAllOrNone() }
                     .font(Brand.button).foregroundStyle(Brand.brass).frame(minWidth: 44, minHeight: 44)
                     Button("Done") { endSelecting() }.font(Brand.button).foregroundStyle(Brand.brass).frame(minWidth: 44, minHeight: 44)
                 } else if store.items.count > 1 {
@@ -352,7 +368,7 @@ struct SealedFolderView: View {
         HStack(spacing: 0) {
             Button {
                 store.touch()
-                if selecting { if selected.contains(item.id) { selected.remove(item.id) } else { selected.insert(item.id) } } else { open = item }
+                if selecting { toggle(item.id) } else { open = item }
             } label: {
                 HStack(spacing: 12) {
                     if selecting {

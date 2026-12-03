@@ -860,6 +860,12 @@ do {
     check(SealedFolder.parseResult(Data()) == nil && SealedFolder.parseResult(Data([1, 2]) + answer) == nil && SealedFolder.parseResult(Data([1, 1]) + answer + Data([0])) == nil
           && SealedFolder.parseResult(Data([1, 3]) + answer + answer + answer) == nil && SealedFolder.parseResult(Data([0, 0])) == nil && SealedFolder.parseResult(Data([9])) == nil, "folder: FOLDER_RESULT short, long or unknown refused")
     check(AppChannel.encrypted.contains(SealedFolder.rResult), "folder: the answers cross encrypted")
+    // The KEY's own vectors (protocol doc, "The sealed folder", KEY 11ic).
+    let keyA1 = hex("063986177fd00c81e5877c15d1e29f8bc8b777dc3f0d8876fc10862b007a6d91"), keyA2 = hex("d1729ecc1e1bc55dc31130f79abe7eba71cb641ee4aba22091e687135baf5aef")
+    check(Data(HMAC<SHA256>.authenticationCode(for: Data("FAVILLA-FOLDER-ANSWER-v1\u{0}".utf8) + Data(0x20..<0x40), using: key)) == keyA1, "folder: the KEY's answer vector")
+    let folderCreds = Credentials(key: Data(0..<32), clientId: hex("a0a1a2a3a4a5a6a7"))
+    let folderAnswer = try? AppChannel.open(hex("c7a0a1a2a3a4a5a6a707000000e4a81a6a5580e63f16add24498bb9a2d106f73383f535f5184f986d8e4070d9f53a00108920ddbb0e63277737237623bd6e12af5fd3a5102ba2ed4130d422ecd9b3446b5c91f1d20283aa3d5ba8e4857dce8"), folderCreds)
+    check(folderAnswer?.rsp == 0xC7 && folderAnswer?.ctr == 7 && folderAnswer.flatMap { SealedFolder.parseResult($0.body) } == .done([keyA1, keyA2]), "folder: the KEY's 0xC7 message opens to both answers")
 
     let wrap = SealedFolder.seal(key: key, challenge: challenge, answer: answer, nonce: Data(0..<12))
     check(wrap?.wrap == hex("000102030405060708090a0b7588dd0bcedf6074b51344856f13974b376a7d5957aab9be6591f8741ad1ecdd3206dc01403d85101adbdebb480c39d8"), "folder: the wrapped folder key, byte for byte")

@@ -67,14 +67,14 @@ final class AccountsModel: ObservableObject {
         let why = await job("Asking the KEY") { s in
             let a = try await s.request(SealedFolder.cOpen, body, timeout: 8)
             let st = a.body.first ?? 0xFF
-            if a.rsp == AppChannel.rErr, st == 0x07 { return ("This KEY's firmware has no sealed folder yet. It needs a newer drop.", false) }
+            if a.rsp == AppChannel.rErr, st == 0x07 { return ("This KEY's firmware has no sealed folder yet. It needs KEY 11ic or later, with G0 v28.", false) }
             guard st == 0x00 else {
                 self.note(String(format: "FOLDER_OPEN refused at once, 0x%02X", st))
                 return (a.rsp == AppChannel.rErr ? KeySession.refusal(st) : SealedFolder.openStatusText(st), false)
             }
             self.asking = "Press ENTER on the KEY to open the sealed folder"
-            for _ in 0..<170 {      // the KEY's question lasts at most about two minutes
-                try await Task.sleep(nanoseconds: 700_000_000)
+            for _ in 0..<165 {      // the KEY waits up to 90 s to show the question and 60 s for the press
+                try await Task.sleep(nanoseconds: 1_000_000_000)
                 let r = try await s.request(SealedFolder.cResult, Data(), timeout: 6)
                 guard r.rsp == SealedFolder.rResult, let res = SealedFolder.parseResult(r.body) else {
                     self.note("FOLDER_RESULT unreadable: type \(String(r.rsp, radix: 16)), \(r.body.count) bytes")
@@ -86,7 +86,7 @@ final class AccountsModel: ObservableObject {
                     guard got.count == challenges.count else { return ("The KEY answered for a different number of challenges.", false) }
                     self.folderGot = got
                     return (nil, false)
-                case .refused: return ("Not opened: BACK was pressed on the KEY.", false)
+                case .refused: return ("Not opened: DECLINE was pressed on the KEY, or the KEY locked.", false)
                 case .timedOut: return ("Not opened: the KEY stopped waiting for ENTER.", false)
                 case .nothing: return ("The KEY has no answer waiting. Try again.", false)
                 }

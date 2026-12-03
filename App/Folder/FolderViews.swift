@@ -205,7 +205,7 @@ struct SealedFolderView: View {
 
             if asking {
                 WaitCard(title: model.asking.isEmpty ? model.busy : model.asking,
-                         detail: model.asking.isEmpty ? nil : "The KEY shows OPEN SEALED FOLDER. BACK on the KEY refuses.")
+                         detail: model.asking.isEmpty ? nil : "The KEY shows SEALED FOLDER, Open it? ENTER opens, BACK declines. It waits 60 seconds.")
             } else {
                 BrandButton(title: store.phase == .absent ? "MAKE THE FOLDER" : "OPEN WITH THE KEY") { Task { await store.unlock(model) } }
                 Button(store.phase == .absent ? "Make it by QR code instead" : "Open by QR code instead") { byQR = true }
@@ -365,6 +365,7 @@ struct FolderQRSheet: View {
                         BrandButton(title: "SCAN THE KEY'S CODE") { why = ""; scanning = true }
                         FolderOutcome(text: why, refused: true)
                         quiet("Nothing here needs Bluetooth or a paired iPhone. The KEY's code is sealed to this one request: a photo of either screen opens nothing.")
+                        quiet("The KEY's side of the QR way comes in a later firmware drop than the Bluetooth way (KEY 11ic).")
                     }
                     .padding(20)
                 }

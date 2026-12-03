@@ -17,7 +17,7 @@ import CryptoKit
 // Everything here is bytes and files only (no UI, no Bluetooth): tested in
 // Tests/main.swift with the vectors the Android app checks too.
 enum SealedFolder {
-    // MARK: - The KEY's bytes (numbers as proposed in issue #111)
+    // MARK: - The KEY's bytes (KEY 11ic with G0 v28; protocol doc, "The sealed folder")
 
     static let cOpen: UInt8 = 0x5A      // [n][challenge 32 x n], n 1 or 2 -> 0xB1 [status]
     static let cResult: UInt8 = 0x5B    // none -> rResult
@@ -59,9 +59,9 @@ enum SealedFolder {
     /// What FOLDER_OPEN's status byte means, as a sentence.
     static func openStatusText(_ st: UInt8) -> String {
         switch st {
-        case 0x04: return "The KEY is not in VAULT. Restart the KEY and choose VAULT, then open the folder again."
+        case 0x04: return "The KEY is not in VAULT, or its signer chip needs the newer firmware (G0 v28). Restart the KEY and choose VAULT, then open the folder again."
         case 0x05: return "Your KEY is locked. Enter the VAULT PIN on the KEY, then open the folder again."
-        case 0x06: return "The KEY is still asking about something else. Answer that on the KEY, then try again."
+        case 0x06: return "The KEY is busy with another question or an import. Finish that on the KEY, then try again."
         case 0x07: return "The KEY did not take the request. The sealed folder needs newer KEY firmware."
         default: return String(format: "The KEY refused (status 0x%02X).", st)
         }

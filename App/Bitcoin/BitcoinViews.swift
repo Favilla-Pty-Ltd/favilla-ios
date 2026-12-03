@@ -595,7 +595,7 @@ struct WalletInfo: View {
                         Panel {
                             label("Register on each KEY")
                             note("On the KEY: BITCOIN > WALLETS > Import multisig, then scan this. Do it once on every KEY that signs for this wallet, and check the KEY shows \(d.threshold) of \(d.keys.count).")
-                            AnimatedQR(make: { Exchange.multisigConfigEncoder(name: wallet.name, d) ?? UREncoder(type: "bytes", cbor: Data([0x40])) })
+                            AnimatedQR(make: { n in Exchange.multisigConfigEncoder(name: wallet.name, d, maxFragment: n) ?? UREncoder(type: "bytes", cbor: Data([0x40])) })
                             if !wallet.registered { Button("My KEYs have registered it") { store.setRegistered(wallet.id) }.font(Brand.font(15, .semibold)).foregroundStyle(Brand.brass) }
                         }
                     }
@@ -845,11 +845,9 @@ struct SendFlow: View {
     @ViewBuilder private var sign: some View {
         if let s = spend {
             let have = s.psbt.signatureCount(0)
-            Panel {
-                label(descriptor.isMultisig ? "Signature \(min(have.have + 1, have.need)) of \(have.need)" : "For the KEY's camera")
-                note("Hold the KEY's camera to this code until it has read every frame. Then check the address and amount on the KEY's own screen: that screen, not this one, is what you are signing.")
-                AnimatedQR(make: { Exchange.psbtEncoder(s.psbt) })
-            }
+            label(descriptor.isMultisig ? "Signature \(min(have.have + 1, have.need)) of \(have.need)" : "For the KEY's camera")
+            AnimatedQR(make: { n in Exchange.psbtEncoder(s.psbt, maxFragment: n) })
+            note("Hold the KEY's camera to this code until it has read every frame. Then check the address and amount on the KEY's own screen: that screen, not this one, is what you are signing.")
             BrandButton(title: "SCAN THE KEY'S ANSWER") { problem = nil; step = .scan }
             BrandButton(title: "BACK", filled: false) { step = .review }
         }

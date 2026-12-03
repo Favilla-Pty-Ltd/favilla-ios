@@ -20,6 +20,7 @@ enum QR {
 /// One QR code on a white card (white whatever the appearance: cameras need the contrast).
 struct QRCard: View {
     let text: String
+    var inset: CGFloat = 14
     var body: some View {
         Group {
             if let img = QR.image(text) {
@@ -28,7 +29,7 @@ struct QRCard: View {
                 Text("This is too long for one QR code.").font(Brand.small).foregroundStyle(.black).padding(24)
             }
         }
-        .padding(14)
+        .padding(inset)
         .frame(maxWidth: .infinity)
         .aspectRatio(1, contentMode: .fit)
         .background(Color.white)
@@ -38,27 +39,107 @@ struct QRCard: View {
 }
 
 /// An animated UR for the KEY's camera: the parts in turn, then mixed parts for as long as it shows.
+/// The owner sets the pace and the size of the squares (3 Dec 2026): a slower run and bigger squares are
+/// easier for a small camera, at the cost of more frames. Tap the code to fill the screen with it.
 struct AnimatedQR: View {
-    let make: () -> UREncoder
-    var interval: TimeInterval = 0.25
+    /// Makes the encoder for a frame size in bytes.
+    let make: (Int) -> UREncoder
+    /// The reader's limit on frames (the KEY takes 32); the frame size is raised to stay inside it.
+    var maxFrames = 32
+    @AppStorage("btcQRSeconds") private var seconds = 0.3        // per frame
+    @AppStorage("btcQRBytes") private var bytes = 150.0          // per frame: fewer makes bigger squares
     @State private var encoder: UREncoder?
     @State private var part = ""
     @State private var shown = 0
-    private let tick = Timer.publish(every: 0.25, on: .main, in: .common).autoconnect()
+    @State private var full = false
 
     var body: some View {
-        VStack(spacing: 10) {
-            // UR text is case-blind; upper case packs into a smaller, easier code.
-            QRCard(text: part.uppercased())
+        VStack(alignment: .leading, spacing: 12) {
+            Button { full = true } label: { QRCard(text: part.uppercased(), inset: 10) }.buttonStyle(.plain)
+                .accessibilityHint("Shows the code on the whole screen")
+            status
+            controls
+        }
+        .onAppear { if encoder == nil { rebuild() } }
+        .task(id: seconds) { await run() }
+        .fullScreenCover(isPresented: $full) { fullScreen }
+    }
+
+    private var status: some View {
+        HStack {
             if let e = encoder, !e.isSinglePart {
                 Text("Frame \(((shown - 1) % max(1, e.seqLen)) + 1) of \(e.seqLen), repeating").font(Brand.small).foregroundStyle(Brand.grey)
-            }
+            } else { Text("One code").font(Brand.small).foregroundStyle(Brand.grey) }
+            Spacer()
+            Button("Full screen") { full = true }.font(Brand.font(14, .semibold)).foregroundStyle(Brand.brass)
         }
-        .onAppear { if encoder == nil { var e = make(); part = e.nextPart(); shown = 1; encoder = e } }
-        .onReceive(tick) { _ in
-            guard var e = encoder, !e.isSinglePart, Demo.mode == nil else { return }
+    }
+
+    private var controls: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Text("Speed").font(Brand.small).foregroundStyle(Brand.grey).frame(width: 58, alignment: .leading)
+                Text("Slow").font(Brand.font(11)).foregroundStyle(Brand.faint)
+                // Left is slow: the slider holds frames a second, the setting seconds a frame.
+                Slider(value: Binding(get: { 1 / seconds }, set: { seconds = 1 / $0 }), in: 0.5...8).tint(Brand.brassFill)
+                Text("Fast").font(Brand.font(11)).foregroundStyle(Brand.faint)
+            }
+            HStack(spacing: 10) {
+                Text("Squares").font(Brand.small).foregroundStyle(Brand.grey).frame(width: 58, alignment: .leading)
+                Text("Big").font(Brand.font(11)).foregroundStyle(Brand.faint)
+                Slider(value: Binding(get: { bytes }, set: { bytes = ($0 / 10).rounded() * 10; rebuild() }), in: 40...250).tint(Brand.brassFill)
+                Text("Small").font(Brand.font(11)).foregroundStyle(Brand.faint)
+            }
+            Text(String(format: "%.1f frames a second", 1 / seconds) + " · \(Int(bytes)) bytes a frame").font(Brand.font(11)).foregroundStyle(Brand.faint)
+        }
+    }
+
+    /// The code alone, as large as the screen allows, on white, with the screen at full brightness while it shows.
+    private var fullScreen: some View {
+        FullScreenQR(text: part.uppercased(), caption: encoder.map { $0.isSinglePart ? "" : "Frame \(((shown - 1) % max(1, $0.seqLen)) + 1) of \($0.seqLen)" } ?? "", controls: AnyView(controls)) { full = false }
+    }
+
+    /// A new encoder at the chosen frame size, raised if that many frames would be more than the reader takes.
+    private func rebuild() {
+        var size = Int(bytes)
+        var e = make(size)
+        while e.seqLen > maxFrames && size < 400 { size += 10; e = make(size) }
+        part = e.nextPart(); shown = 1; encoder = e
+    }
+
+    private func run() async {
+        while !Task.isCancelled {
+            try? await Task.sleep(nanoseconds: UInt64(max(0.1, seconds) * 1_000_000_000))
+            guard var e = encoder, !e.isSinglePart, Demo.mode == nil else { continue }
             part = e.nextPart(); shown += 1; encoder = e
         }
+    }
+}
+
+private struct FullScreenQR: View {
+    let text: String
+    let caption: String
+    let controls: AnyView
+    var onClose: () -> Void
+    @State private var brightness: CGFloat = 0.5
+
+    var body: some View {
+        VStack(spacing: 14) {
+            HStack {
+                Text(caption).font(Brand.small).foregroundStyle(Brand.grey)
+                Spacer()
+                Button("Close", action: onClose).font(Brand.body).foregroundStyle(Brand.brass)
+            }
+            .padding(.horizontal, 16)
+            Spacer(minLength: 0)
+            QRCard(text: text, inset: 6).padding(.horizontal, 4)
+            Spacer(minLength: 0)
+            controls.padding(.horizontal, 16)
+        }
+        .padding(.vertical, 12)
+        .background(Brand.bg.ignoresSafeArea())
+        .onAppear { brightness = UIScreen.main.brightness; UIScreen.main.brightness = 1; UIApplication.shared.isIdleTimerDisabled = true }
+        .onDisappear { UIScreen.main.brightness = brightness; UIApplication.shared.isIdleTimerDisabled = false }
     }
 }
 

@@ -1784,7 +1784,7 @@ private struct AccountSheet: View {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Image(systemName: refused ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
                     .font(.system(size: 13)).foregroundStyle(refused ? Brand.danger : Brand.brass)
-                Text(text).font(Brand.font(14, .medium)).foregroundStyle(refused ? Brand.danger : Brand.ink)
+                Text(text).font(Brand.font(14, .semibold)).foregroundStyle(refused ? Brand.danger : Brand.ink)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .padding(.horizontal, 2)

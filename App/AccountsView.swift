@@ -254,12 +254,21 @@ final class AccountsModel: ObservableObject {
     /// PW_ALSO: add a website to a login, or take one away. A 1 s hold on the KEY.
     func also(add: Bool, _ e: AppChannel.ListEntry, website: String) async -> String? {
         guard let id = e.id, let body = AppChannel.pwAlsoBody(add: add, id: id, website: website) else {
-            return "Type a website address, like my.example.com."
+            return AppChannel.pwAlsoAck(0x07, add: add)
+        }
+        let domain = NewPassword.family(website)
+        if add {
+            // What the KEY would refuse is said here, without asking it (issue #109, 3 Dec).
+            if let by = NewPassword.covering([e.site] + (e.websites ?? []), website: website) { return AppChannel.pwAlsoCovered(by: by, domain: domain) }
+            if (e.websites?.count ?? 0) >= 8 { return AppChannel.pwAlsoAck(0x12, add: true) }
         }
         return await job(add ? "Adding the website…" : "Removing the website…") { s in
             let a = try await s.request(AppChannel.cPwAlso, body, timeout: 10)
             guard a.rsp == AppChannel.rAck, let st = a.body.first else { return ("Websites need KEY firmware 11ht or later.", false) }
-            guard st == 0x00 else { return (AppChannel.pwAlsoAck(st, add: add), false) }
+            guard st == 0x00 else {
+                self.note(String(format: "PW_ALSO refused at once, 0x%02X", st))
+                return (st == 0x17 && add ? AppChannel.pwAlsoCovered(by: nil, domain: domain) : AppChannel.pwAlsoAck(st, add: add), false)
+            }
             self.asking = add ? "It shows ADD WEBSITE with this login and the address. Hold ENTER there." : "It shows REMOVE WEBSITE with this login and the address. Hold ENTER there."
             return (try await self.result(s), true)
         }
@@ -271,7 +280,7 @@ final class AccountsModel: ObservableObject {
         return await job("Joining the two logins…") { s in
             let a = try await s.request(AppChannel.cPwMerge, body, timeout: 10)
             guard a.rsp == AppChannel.rAck, let st = a.body.first else { return ("Joining logins needs KEY firmware 11ht or later.", false) }
-            guard st == 0x00 else { return (AppChannel.pwMergeAck(st), false) }
+            guard st == 0x00 else { self.note(String(format: "PW_MERGE refused at once, 0x%02X", st)); return (AppChannel.pwMergeAck(st), false) }
             self.asking = "It shows SAME ACCOUNT? with \(keep.site) and \(other.site). Hold ENTER there for 2 seconds."
             return (try await self.result(s), true)
         }
@@ -1102,7 +1111,7 @@ struct AccountsView: View {
                 // Sample runs in the simulator: a sheet opened for its screenshot.
                 guard let d = Demo.mode else { return }
                 try? await Task.sleep(nanoseconds: 1_500_000_000)
-                if d == "vault-sheet", let e = m.entries.first { picked = PickedAccount(e: e) }
+                if d == "vault-sheet" || d == "vault-websites", let e = m.entries.first { picked = PickedAccount(e: e) }
                 if d == "vault-add" { adding = true }
                 if d == "vault-import" { importing = true }
                 if d == "vault-voice" || d == "vault-voice-key" { voice = true }
@@ -1651,7 +1660,18 @@ private struct AccountSheet: View {
                             if h.origin == 1 { Text("Made on this KEY").font(Brand.small).foregroundStyle(Brand.grey) }
                         }
                     }
-                    accountParts
+                    ScrollViewReader { proxy in
+                        VStack(alignment: .leading, spacing: 18) { accountParts }
+                            .task {
+                                // Sample run: an address the login already covers, refused on the page.
+                                guard Demo.mode == "vault-websites" else { return }
+                                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                                newSite = "signon." + NewPassword.family(e.websites?.first ?? e.site)
+                                addSite()
+                                try? await Task.sleep(nanoseconds: 600_000_000)
+                                proxy.scrollTo("websites", anchor: .center)
+                            }
+                    }
                     if let old = model.oldCopy(of: e) { oldSection(old) }
                     else if AccountsModel.isOld(e) {
                         Line("Old password", "CHANGE PASSWORD on the KEY kept this until the site takes the new one. Delete it below once the new one works, or put it back on the KEY: open it in PASSWORDS, press DOWN for MORE, then PUT THIS ONE BACK.", bad: false)
@@ -1752,7 +1772,33 @@ private struct AccountSheet: View {
 
     /// 11az: the login's old copy, kept until the owner says the new one works.
     @State private var newSite = ""
-    @State private var partNote = ""
+    @State private var siteNote = ""          // what came of Add or Remove, under WEBSITES
+    @State private var siteRefused = false
+    @State private var joinNote = ""          // what came of Join, under SAME ACCOUNT?
+    @State private var joinRefused = false
+    @FocusState private var siteFocus: Bool
+
+    /// An outcome where the owner is looking: a refusal in the warning colour with a mark.
+    @ViewBuilder private func outcome(_ text: String, refused: Bool) -> some View {
+        if !text.isEmpty {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Image(systemName: refused ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                    .font(.system(size: 13)).foregroundStyle(refused ? Brand.danger : Brand.brass)
+                Text(text).font(Brand.font(14, .medium)).foregroundStyle(refused ? Brand.danger : Brand.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.horizontal, 2)
+        }
+    }
+    private func addSite() {
+        let w = newSite.trimmingCharacters(in: .whitespaces)
+        siteFocus = false                     // the keyboard would sit on the answer
+        Task {
+            let why = await model.also(add: true, e, website: w)
+            siteNote = why ?? "Added \(w)."; siteRefused = why != nil
+            if why == nil { newSite = "" }
+        }
+    }
 
     private func sectionLabel(_ t: String) -> some View {
         Text(t).font(Brand.label).tracking(2).foregroundStyle(Brand.grey).padding(.top, 6)
@@ -1791,7 +1837,7 @@ private struct AccountSheet: View {
                         HStack {
                             Text(w).font(Brand.body).foregroundStyle(Brand.ink).lineLimit(1).minimumScaleFactor(0.8)
                             Spacer()
-                            pill("Remove", danger: true) { Task { partNote = await model.also(add: false, e, website: w) ?? "Removed \(w)." } }
+                            pill("Remove", danger: true) { Task { let why = await model.also(add: false, e, website: w); siteNote = why ?? "Removed \(w)."; siteRefused = why != nil } }
                         }
                         .padding(.horizontal, 14).frame(minHeight: 48)
                     }
@@ -1800,15 +1846,16 @@ private struct AccountSheet: View {
                         TextField("Add a website, like my.example.com", text: $newSite)
                             .font(Brand.body).foregroundStyle(Brand.ink)
                             .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
-                        pill("Add") {
-                            let w = newSite
-                            Task { let why = await model.also(add: true, e, website: w); partNote = why ?? "Added \(w)."; if why == nil { newSite = "" } }
-                        }
+                            .focused($siteFocus).submitLabel(.done)
+                            .onSubmit { if newSite.trimmingCharacters(in: .whitespaces).count >= 3 { addSite() } }
+                            .onChange(of: newSite) { _, _ in if siteRefused { siteNote = ""; siteRefused = false } }
+                        pill("Add") { addSite() }
                         .disabled(newSite.trimmingCharacters(in: .whitespaces).count < 3)
                     }
                     .padding(.horizontal, 14).frame(minHeight: 52)
                 }
                 .background(Brand.card).clipShape(RoundedRectangle(cornerRadius: 14))
+                outcome(siteNote, refused: siteRefused).id("websites")
                 if e.websites == nil {
                     Text("The KEY has not read this login's websites since it was unlocked. They show after the next sign-in or list read.")
                         .font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
@@ -1829,19 +1876,21 @@ private struct AccountSheet: View {
                                 Text(o.user.isEmpty ? "(no username)" : o.user).font(Brand.small).foregroundStyle(Brand.grey).lineLimit(1)
                             }
                             Spacer()
-                            pill("Join") { Task { partNote = await model.merge(keep: e, other: o) ?? "Joined: \(o.site) is now one of this login's websites." } }
+                            pill("Join") { Task { let why = await model.merge(keep: e, other: o); joinNote = why ?? "Joined: \(o.site) is now one of this login's websites."; joinRefused = why != nil } }
                         }
                         .padding(.horizontal, 14).frame(minHeight: 56)
                     }
                 }
                 .background(Brand.card).clipShape(RoundedRectangle(cornerRadius: 14))
+                outcome(joinNote, refused: joinRefused)
                 Text("Join makes them one login with both websites. The KEY keeps the newer password and the other as the old copy, and asks you to hold ENTER first.")
                     .font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
             }
             if !model.asking.isEmpty, model.busy.hasPrefix("Adding") || model.busy.hasPrefix("Removing") || model.busy.hasPrefix("Joining") {
                 WaitCard(title: "Check your KEY", detail: model.asking)
             }
-            if !partNote.isEmpty { Text(partNote).font(Brand.small).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true) }
+            // A join takes the other login off the list, and its card with it: say so here.
+            if same.isEmpty { outcome(joinNote, refused: joinRefused) }
         }
     }
 

@@ -461,6 +461,20 @@ do {
     check(Bunker.decodeReplies(b.dropLast()) == nil, "bunker: 0xB9 short reply refused")
     check(Bunker.decodeReplies(b + hex("00")) == nil, "bunker: 0xB9 trailing byte refused")
     check(Bunker.decodeReplies(hex("000100000000")) == nil, "bunker: 0xB9 zero-length reply refused")
+    // KEY 11gj, flags bit1: a drops list after the replies (issue #103, bench 3 Dec).
+    let dropsVector = hex("0301" + "0400" + "5b22225d" + "02" + "ce311877aabbccdd" + "01" + "0102030405060708" + "05")
+    let withDrops = Bunker.decodeReplies(dropsVector)
+    check(withDrops == Bunker.Replies(more: true, messages: [Data(#"[""]"#.utf8)], drops: [
+        Bunker.Drop(id: hex("ce311877aabbccdd"), reason: 1), Bunker.Drop(id: hex("0102030405060708"), reason: 5)]), "bunker: 0xB9 with a reply and two drops")
+    check(withDrops?.drops.map(\.text) == ["unpaired", "throttled"], "bunker: drop reasons in words")
+    check(Bunker.decodeReplies(hex("0200" + "00")) == Bunker.Replies(more: false, messages: [], drops: []), "bunker: 0xB9 with an empty drops list")
+    check(Bunker.decodeReplies(hex("0200" + "01" + "ce311877aabbccdd" + "03"))?.drops == [Bunker.Drop(id: hex("ce311877aabbccdd"), reason: 3)], "bunker: 0xB9 with drops and no reply")
+    check(Bunker.decodeReplies(hex("0200")) == nil && Bunker.decodeReplies(dropsVector.dropLast()) == nil && Bunker.decodeReplies(dropsVector + hex("00")) == nil, "bunker: 0xB9 drops list missing, short or with a trailing byte refused")
+    check(Bunker.decodeReplies(hex("0000" + "01" + "ce311877aabbccdd" + "03")) == nil, "bunker: 0xB9 drops without the flag refused")
+    check(NewPassword.covering(["telstra.com", "my.telstra.com.au"], website: "signon.telstra.com.au") == "my.telstra.com.au"
+          && NewPassword.covering(["telstra.com", "my.telstra.com.au"], website: "https://www.Telstra.com/login") == "telstra.com"
+          && NewPassword.covering(["telstra.com", "my.telstra.com.au"], website: "bigpond.com") == nil, "also: the name or website that already covers a new address")
+    check(AppChannel.pwAlsoCovered(by: "my.telstra.com.au", domain: "telstra.com.au") == "Already covered: my.telstra.com.au covers every telstra.com.au address.", "also: the already-covered sentence")
 
     var info = Data(repeating: 0xDC, count: 32) + Data([2])
     for h in ["relay.favillakey.io", "nos.lol"] { info.append(UInt8(h.utf8.count)); info.append(Data(h.utf8)) }

@@ -247,6 +247,14 @@ enum NewPassword {
         if lab.count >= 3, lab[lab.count - 1].count == 2, lab[lab.count - 2].count <= 3 { m = lab.count - 3 }
         return lab[m...].joined(separator: ".")
     }
+    /// The one of a login's names (its site, then its websites) that already
+    /// covers a new website: the same registrable name, as the KEY's PW_ALSO
+    /// rules (site_also.h ownsName). nil: the website would be new to the login.
+    static func covering(_ names: [String], website: String) -> String? {
+        let f = family(website)
+        guard !f.isEmpty else { return nil }
+        return names.first { family($0) == f }
+    }
     /// Whether a KEY entry belongs to the family of the page asked about.
     static func sameFamily(_ entrySite: String, _ name: String, isApp: Bool) -> Bool {
         isApp ? same(entrySite, name, isApp: true) : family(entrySite) == family(name)

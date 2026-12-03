@@ -43,6 +43,24 @@ enum Bunker {
     struct Replies: Equatable {
         var more: Bool
         var messages: [Data]      // relay messages: ["EVENT",{...}]
+        /// KEY 11gj (issue #52): requests the KEY took and dropped without a reply.
+        var drops: [Drop] = []
+    }
+    struct Drop: Equatable {
+        var id: Data              // the first 8 bytes of the request event's id
+        var reason: UInt8
+        var text: String {
+            switch reason {
+            case 1: return "unpaired"
+            case 2: return "unauthorised"
+            case 3: return "duplicate"
+            case 4: return "stale"
+            case 5: return "throttled"
+            case 6: return "bad"
+            case 7: return "low memory: send it again later"
+            default: return "reason \(reason)"
+            }
+        }
     }
 
     static func decodeReplies(_ b: Data) -> Replies? {
@@ -57,8 +75,16 @@ enum Bunker {
             out.append(Data(v[off..<(off + n)]))
             off += n
         }
+        // flags bit1 (KEY 11gj): [n] then [id 8][reason 1] per drop, after the replies.
+        var drops: [Drop] = []
+        if v[0] & 2 != 0 {
+            guard off < v.count else { return nil }
+            let n = Int(v[off]); off += 1
+            guard off + 9 * n <= v.count else { return nil }
+            for _ in 0..<n { drops.append(Drop(id: Data(v[off..<(off + 8)]), reason: v[off + 8])); off += 9 }
+        }
         guard off == v.count else { return nil }
-        return Replies(more: v[0] & 1 != 0, messages: out)
+        return Replies(more: v[0] & 1 != 0, messages: out, drops: drops)
     }
 
     struct Info: Codable, Equatable {
@@ -159,6 +185,7 @@ enum Bunker {
     /// The 0xB9 answer, or a sentence saying why not.
     static func replies(_ a: AppChannel.Answer) -> Result<Replies, KeySession.Failure> {
         if a.rsp == rNip46, let r = decodeReplies(a.body) { return .success(r) }
+        if a.rsp == rNip46 { return .failure(KeySession.Failure("The KEY's answer couldn't be read (type b9, \(a.body.count) bytes). Its replies were not published.")) }
         if a.rsp == AppChannel.rErr { return .failure(KeySession.Failure(refusal(a.body.first ?? 0xFF))) }
         return .failure(KeySession.Failure(String(format: "The KEY answered type %02x (needs the bunker drop, issue #11).", a.rsp)))
     }
@@ -256,6 +283,10 @@ enum Bunker {
             case .success(let r):
                 more = r.more
                 o.replies += r.messages.count
+                for d in r.drops {
+                    let id = d.id.map { String(format: "%02x", $0) }.joined()
+                    log("request " + id + " dropped by the KEY: " + d.text)
+                }
                 if !r.messages.isEmpty {
                     // The KEY's own events (KEY 11o: a CIPHER run, kind 1888, and its note,
                     // kind 1) go to every relay and wait for each: relay.favillakey.io is

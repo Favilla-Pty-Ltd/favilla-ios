@@ -14,7 +14,7 @@ The two apps are twins (see "The twin app" in CLAUDE.md). This list is kept the 
 | VAULT accounts list, health ring, filters | yes | yes | |
 | One account, one row (passkeys beside the password) | yes | yes | Same rule, same sample data in tests |
 | A login's page: facts, updated date, passkeys, websites | yes | yes | |
-| Add or remove a login's websites (PW_ALSO), join two logins (PW_MERGE) | yes | no | Android shows the websites only |
+| Add or remove a login's websites (PW_ALSO), join two logins (PW_MERGE) | yes | no | Android shows the websites only. The KEY's refusals are said under the WEBSITES card on iPhone, and an address already covered is said without asking the KEY (3 Dec); the same sentences and check are in Android's protocol module for when it gets Add |
 | Proposals from Apple's shared-credentials list | yes | no | |
 | Add a login from the app (PW_SAVE, PW_RESULT, GEN_PW) | yes | yes | |
 | Edit a login's site, username, password or note | yes | no | |
@@ -40,7 +40,7 @@ The two apps are twins (see "The twin app" in CLAUDE.md). This list is kept the 
 | NOSTR routes: Bluetooth (API 0x3A) and Wi-Fi (local addresses only) | yes | yes | Android not run on a phone yet |
 | NOSTR: client's device pairing cleared after the app is paired again | yes | yes | |
 | NOSTR: pictures from the phone into a post (file chooser) | yes | yes | |
-| NOSTR: Sign for other apps (the bunker), nudges, lock nudge to the page | yes | no | Android next; needs a background service |
+| NOSTR: Sign for other apps (the bunker), nudges, lock nudge to the page | yes | no | Android next; needs a background service. The 0xB9 answer with its drops list (3 Dec) is read and tested in both; only the iPhone app uses it |
 | NOSTR: calls (call window, ringing, push), camera and microphone in the page | yes | no | |
 | NOSTR: link preview cards, in-app browser, YouTube player | yes | no | Android opens links and videos outside the app |
 | NOSTR: hand-over page when the KEY is in the other mode | yes | no | |

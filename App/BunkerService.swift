@@ -255,7 +255,7 @@ final class BunkerService: ObservableObject {
             Bunker.log("bunker keys \(why): listening for \(n) app key\(n == 1 ? "" : "s") and the Nostr key")
             // Keys that went (an app revoked on the KEY): the bridge forgets them.
             let tok = PushTest.shared.token
-            if !tok.isEmpty { for gone in (old?.all ?? []) where !got.all.contains(gone) { await Bunker.unregister(token: tok, pubkey: gone) } }
+            if !tok.isEmpty { for gone in (old?.all ?? []) where !got.all.contains(gone) { bridgeHas[gone] = nil; await Bunker.unregister(token: tok, pubkey: gone) } }
             if active { stop(); startIfReady() }
             await registerPush()
             reloadLog()
@@ -265,6 +265,7 @@ final class BunkerService: ObservableObject {
     func turnOff() {
         NostrLink.shared.setNudges(false)   // the KEY stops nudging; on again in the same connection sends it again (#102)
         let tok = PushTest.shared.token
+        bridgeHas = [:]; bridgeRetry?.cancel(); bridgeRetry = nil
         if let i = info, !tok.isEmpty { Task { for pk in i.all { await Bunker.unregister(token: tok, pubkey: pk) } } }
         Bunker.on = false; on = false
         Bunker.log("turned off")
@@ -278,6 +279,22 @@ final class BunkerService: ObservableObject {
     /// One registration covers the bunker (when on) and incoming calls (always,
     /// once the client has said who you are): the identity's pubkey, the union
     /// of the bunker's and the call relays, the APNs token and the VoIP token.
+    /// What the bridge last took for each pubkey, and when: the same registration
+    /// is not sent again within the hour. The bridge allows 20 calls a minute
+    /// from one address, and every new bunker key used to send them all again
+    /// (bench 3 Dec, issue #103: "slow down" after a new link, so its key was
+    /// never registered).
+    private var bridgeHas: [String: (what: String, at: Date)] = [:]
+    private var bridgeRetry: Task<Void, Never>?
+    private var bridgeTries = 0
+
+    private func registerOnce(token: String, pubkey: String, relays: [String], voip: String? = nil) async throws {
+        let what = ([token, BunkerService.env, voip ?? ""] + relays.sorted()).joined(separator: "|")
+        if let h = bridgeHas[pubkey], h.what == what, Date().timeIntervalSince(h.at) < 3600 { return }
+        try await Bunker.register(token: token, env: BunkerService.env, info: Bunker.Info(pubkey: pubkey, relays: relays), voip: voip)
+        bridgeHas[pubkey] = (what, Date())
+    }
+
     func registerPush() async {
         let client = Bunker.ClientInfo.load()
         let pk = (on ? info?.pubkey : nil) ?? client?.pubkey
@@ -295,16 +312,30 @@ final class BunkerService: ObservableObject {
         }
         let voip = CallRing.shared.voipToken
         do {
-            try await Bunker.register(token: tok, env: BunkerService.env, info: Bunker.Info(pubkey: pk, relays: relays), voip: voip)
+            try await registerOnce(token: tok, pubkey: pk, relays: relays, voip: voip)
             // 11hf: one registration per bunker key, on the KEY's bunker relays (no call ring: calls go to the Nostr key).
             if on, let i = info {
                 for key in i.all where key != pk {
-                    try await Bunker.register(token: tok, env: BunkerService.env, info: Bunker.Info(pubkey: key, relays: i.relays))
+                    try await registerOnce(token: tok, pubkey: key, relays: i.relays)
                 }
             }
             if on { status = "On. Other apps can reach your KEY through this iPhone, even with Favilla closed." }
+            bridgeTries = 0; bridgeRetry?.cancel(); bridgeRetry = nil
             Bunker.log("push bridge: registered" + (voip.isEmpty ? " (no call ring token yet)" : ", calls ring"))
+        } catch let e as NSError where e.domain == "bunker" && e.code == 429 && bridgeTries < 4 {
+            // The bridge's "slow down": what it took stays taken; the rest goes again once its minute has passed.
+            bridgeTries += 1
+            let wait = [20, 40, 70, 120][bridgeTries - 1]
+            if on { status = "On. The push bridge asked for a pause; the rest of the registration goes again in \(wait) seconds." }
+            Bunker.log("push bridge: asked to slow down, trying again in \(wait) s (try \(bridgeTries) of 4)")
+            bridgeRetry?.cancel()
+            bridgeRetry = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(wait) * 1_000_000_000)
+                guard !Task.isCancelled else { return }
+                await self?.registerPush()
+            }
         } catch {
+            bridgeTries = 0
             if on { status = "On while Favilla is open. The push bridge isn't answering (\(error.localizedDescription)), so it can't sign while Favilla is closed." }
             Bunker.log("push bridge: \(error.localizedDescription)")
         }

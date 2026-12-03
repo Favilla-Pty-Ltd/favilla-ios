@@ -71,7 +71,11 @@ final class VaultService: ObservableObject {
                 bg.end()
             }
         }
-        if where_ == "background" { note(String(format: "background time left: %.0f s", UIApplication.shared.backgroundTimeRemaining)) }
+        if where_ == "background" {
+            // In front, iOS gives the largest number there is instead of a time.
+            let left = UIApplication.shared.backgroundTimeRemaining
+            note(left > 86_400 ? "background time: none counted, iOS has the app in front" : String(format: "background time left: %.0f s", left))
+        }
         Task {
             defer { busy = ""; bg.end() }
             let log: (String) -> Void = { [weak self] s in Task { @MainActor in self?.note(s) } }

@@ -148,12 +148,18 @@ enum AppChannel {
     }
     static func pwAlsoAck(_ st: UInt8, add: Bool) -> String {
         switch st {
-        case 0x07: return "That isn't a website the KEY can take. Type an address with a dot, like my.example.com."
-        case 0x03: return add ? "The KEY no longer has this login." : "The KEY doesn't list that website for this login."
-        case 0x17: return "This login already covers that website."
-        case 0x12: return "No room: a login holds 8 other websites at most."
+        case 0x07: return "Not a website. Type an address like my.example.com."
+        case 0x03: return "That login or website isn't on the KEY any more. Read the list again."
+        case 0x17: return "Already covered: this login already takes every address of that site."
+        case 0x12: return "No room: a login holds up to 8 websites."
         default: return pwStatusText(st)
         }
+    }
+    /// S_EXISTS (0x17) in full: a website covers its whole registrable domain,
+    /// so the one already there takes the new address too (issue #109, 3 Dec).
+    static func pwAlsoCovered(by: String?, domain: String) -> String {
+        guard let by, !by.isEmpty else { return "Already covered: this login already takes every \(domain) address." }
+        return "Already covered: \(by) covers every \(domain) address."
     }
     static func pwMergeAck(_ st: UInt8) -> String {
         switch st {

@@ -1487,7 +1487,7 @@ enum Demo {
                              health: AppChannel.Health(raw: raw), id: Data(repeating: n, count: 8))
     }
     static let accounts: [AppChannel.ListEntry] = [
-        entry(1, "example-bank.com", "you@example.com", 0x62),
+        { () -> AppChannel.ListEntry in var e = entry(1, "example-bank.com", "you@example.com", 0x62); e.sited = true; e.websites = ["my.example-bank.com.au"]; return e }(),
         entry(2, "mail.example.com", "you@example.com", 0x52),
         entry(3, "shop.example.net", "you", 0x41),
         entry(4, "code.example.org", "you", 0xC7),

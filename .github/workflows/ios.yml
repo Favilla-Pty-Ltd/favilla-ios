@@ -73,7 +73,7 @@ jobs:
           xcrun simctl install "$UDID" "$APP"
           BID=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP/Info.plist")
           mkdir -p shots
-          for m in btc-send-fiat btc-addresses btc-address-search btc-home btc-wallet btc-receive btc-wallet-coins btc-send-form btc-send-review btc-send-sign btc-add btc-multisig btc-server btc-wallet-info unknown home-vault to-nostr vault vault-end vault-sheet vault-websites vault-folder-new vault-folder-locked vault-folder vault-folder-file vault-add vault-import vault-tidy vault-voice vault-voice-key settings-vault settings-nostr x-signin x-signin-name x-passkey-none x-newpw-choose x-newpw-new x-newpw-asking x-newpw-done x-save-user x-save-asking x-wait-key x-waits x-pair-search x-pair-none nostr nostr-connect nostr-profile; do
+          for m in btc-send-fiat btc-addresses btc-address-search btc-home btc-wallet btc-receive btc-wallet-coins btc-send-form btc-send-review btc-send-sign btc-add btc-multisig btc-server btc-wallet-info unknown home-vault to-nostr vault vault-end vault-sheet vault-websites vault-folder-new vault-folder-locked vault-folder-qr vault-folder vault-folder-file vault-add vault-import vault-tidy vault-voice vault-voice-key settings-vault settings-nostr x-signin x-signin-name x-passkey-none x-newpw-choose x-newpw-new x-newpw-asking x-newpw-done x-save-user x-save-asking x-wait-key x-waits x-pair-search x-pair-none nostr nostr-connect nostr-profile; do
             xcrun simctl launch --terminate-running-process "$UDID" "$BID" -FavillaDemo "$m"
             # The profile run opens a profile at 14 s and its fetch can take 13 s more.
             if [ "$m" = nostr-profile ]; then sleep 40; elif [ "$m" = nostr-profiles ]; then sleep 175; else sleep 10; fi

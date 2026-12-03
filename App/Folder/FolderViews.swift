@@ -86,6 +86,7 @@ struct SealedFolderView: View {
     @State private var exporting: FolderStore.Item?
     @State private var shared: FolderSharedFile?
     @State private var destroying = false
+    @State private var byQR = Demo.mode == "vault-folder-qr"
 
     private var asking: Bool { !model.busy.isEmpty }
 
@@ -148,6 +149,7 @@ struct SealedFolderView: View {
             Button("Delete the folder", role: .destructive) { store.destroy() }
             Button("Cancel", role: .cancel) {}
         }
+        .sheet(isPresented: $byQR) { FolderQRSheet { byQR = false } }
         .sheet(item: $shared, onDismiss: { FolderStore.cleanExports() }) { f in FolderShareSheet(url: f.url) }
         .task {
             // Sample runs in the simulator: the folder open, and one file shown.
@@ -206,6 +208,8 @@ struct SealedFolderView: View {
                          detail: model.asking.isEmpty ? nil : "The KEY shows OPEN SEALED FOLDER. BACK on the KEY refuses.")
             } else {
                 BrandButton(title: store.phase == .absent ? "MAKE THE FOLDER" : "OPEN WITH THE KEY") { Task { await store.unlock(model) } }
+                Button(store.phase == .absent ? "Make it by QR code instead" : "Open by QR code instead") { byQR = true }
+                    .font(Brand.font(15, .semibold)).foregroundStyle(Brand.brass).frame(maxWidth: .infinity, minHeight: 44)
             }
             FolderOutcome(text: store.note, refused: store.refused)
             if store.foreign {
@@ -322,6 +326,74 @@ struct SealedFolderView: View {
             if ok { done += 1 } else { failed.append(name) }
         }
         await store.ended(done: done, failed: failed)
+    }
+}
+
+// MARK: - By QR code: no Bluetooth, no pairing
+
+/// The iPhone shows a code, the KEY scans it and shows one back, the iPhone
+/// scans that. The KEY's answers cross sealed to a key made for this one
+/// exchange (Shared/SealedFolder.swift), so a photo of either screen opens nothing.
+struct FolderQRSheet: View {
+    var onDone: () -> Void
+    @ObservedObject private var store = FolderStore.shared
+    @State private var pending: FolderStore.Pending?
+    @State private var ask: SealedFolder.QRAsk?
+    @State private var scanning = false
+    @State private var why = ""
+
+    var body: some View {
+        Group {
+            if scanning {
+                QRScanner(hint: "Scan the code the KEY shows after ENTER.", onResult: got, onCancel: { scanning = false })
+                    .padding(20)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        HStack {
+                            Lockup(mark: 22, word: 15)
+                            Spacer()
+                            Button("Close", action: onDone).font(Brand.body).foregroundStyle(Brand.grey)
+                        }
+                        Text(pending?.wrap == nil ? "Make the folder by QR code" : "Open by QR code").font(Brand.headline).foregroundStyle(Brand.ink)
+                        if let ask { QRCard(text: ask.text, inset: 12) }
+                        VStack(alignment: .leading, spacing: 10) {
+                            qrStep(1, "On the KEY, in VAULT with its PIN entered: choose the sealed folder and scan this code.")
+                            qrStep(2, "On the KEY: press ENTER when it asks. It then shows a code of its own.")
+                            qrStep(3, "Here: scan the KEY's code.")
+                        }
+                        BrandButton(title: "SCAN THE KEY'S CODE") { why = ""; scanning = true }
+                        FolderOutcome(text: why, refused: true)
+                        quiet("Nothing here needs Bluetooth or a paired iPhone. The KEY's code is sealed to this one request: a photo of either screen opens nothing.")
+                    }
+                    .padding(20)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Brand.bg.ignoresSafeArea())
+        .onAppear {
+            guard pending == nil else { return }
+            let p = store.begin()
+            pending = p
+            ask = SealedFolder.qrAsk(p.challenges)
+        }
+    }
+
+    private func qrStep(_ n: Int, _ s: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Text("\(n)").font(Brand.font(13, .bold)).foregroundStyle(Brand.brass).frame(width: 16, alignment: .leading)
+            Text(s).font(Brand.body).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func got(_ s: Scanned) {
+        scanning = false
+        guard case .text(let t) = s, let ask, let pending, let answers = SealedFolder.qrOpen(t, ask: ask) else {
+            why = "That is not the KEY's answer to this code. Scan the code the KEY shows after ENTER."
+            return
+        }
+        Task { if await store.finish(pending, answers: answers) { onDone() } else { why = store.note } }
     }
 }
 

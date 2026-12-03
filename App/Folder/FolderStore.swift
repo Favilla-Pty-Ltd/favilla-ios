@@ -101,36 +101,54 @@ final class FolderStore: ObservableObject {
 
     // MARK: - Open and lock
 
-    /// Ask the KEY (VAULT PIN in, ENTER pressed on it) and open the folder; the
-    /// first time, make it. One press covers this open and the next wrap.
-    func unlock(_ m: AccountsModel) async {
+    /// What an open needs from the KEY: the stored challenge and a fresh one
+    /// (one press covers this open and the next wrap), or one for a new folder.
+    struct Pending {
+        let wrap: SealedFolder.Wrap?
+        let challenges: [Data]
+    }
+
+    func begin() -> Pending {
         say(""); foreign = false
-        if let w = loadWrap() {
-            let next = SealedFolder.newChallenge()
-            let r = await m.folderAnswers([w.challenge, next])
-            guard let a = r.answers, a.count == 2 else { say(r.why ?? "The KEY gave no answer.", refused: true); return }
+        if let w = loadWrap() { return Pending(wrap: w, challenges: [w.challenge, SealedFolder.newChallenge()]) }
+        return Pending(wrap: nil, challenges: [SealedFolder.newChallenge()])
+    }
+
+    func failed(_ why: String) { say(why, refused: true) }
+
+    /// The KEY's answers, however they came (Bluetooth or QR): open the folder, or make it.
+    @discardableResult
+    func finish(_ p: Pending, answers a: [Data]) async -> Bool {
+        guard a.count == p.challenges.count else { say("The KEY gave no answer.", refused: true); return false }
+        if let w = p.wrap {
             guard let k = SealedFolder.open(w, answer: a[0]) else {
                 foreign = true
                 say("This KEY does not open this folder. It was sealed with another KEY, or with this KEY before it was set up again. Nothing has been deleted.", refused: true)
-                return
+                return false
             }
             // The same key under the fresh challenge, kept only if it opens again.
-            if let fresh = SealedFolder.seal(key: k, challenge: next, answer: a[1]), SealedFolder.open(fresh, answer: a[1]) != nil { _ = saveWrap(fresh) }
+            if let fresh = SealedFolder.seal(key: k, challenge: p.challenges[1], answer: a[1]), SealedFolder.open(fresh, answer: a[1]) != nil { _ = saveWrap(fresh) }
             key = k
         } else {
-            let c = SealedFolder.newChallenge()
-            let r = await m.folderAnswers([c])
-            guard let a = r.answers, a.count == 1 else { say(r.why ?? "The KEY gave no answer.", refused: true); return }
             let k = SymmetricKey(size: .bits256)
-            guard let w = SealedFolder.seal(key: k, challenge: c, answer: a[0]), SealedFolder.open(w, answer: a[0]) != nil, saveWrap(w) else {
+            guard let w = SealedFolder.seal(key: k, challenge: p.challenges[0], answer: a[0]), SealedFolder.open(w, answer: a[0]) != nil, saveWrap(w) else {
                 say("The folder could not be made on this iPhone.", refused: true)
-                return
+                return false
             }
             key = k
         }
         phase = .open
         touch()
         await reload()
+        return true
+    }
+
+    /// Over Bluetooth: ask the KEY (VAULT PIN in, ENTER pressed on it) and open the folder.
+    func unlock(_ m: AccountsModel) async {
+        let p = begin()
+        let r = await m.folderAnswers(p.challenges)
+        guard let a = r.answers else { say(r.why ?? "The KEY gave no answer.", refused: true); return }
+        await finish(p, answers: a)
     }
 
     func lock() {

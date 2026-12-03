@@ -871,6 +871,27 @@ do {
     let fresh = SealedFolder.seal(key: key, challenge: answer, answer: challenge)
     check(fresh != nil && fresh?.wrap != wrap?.wrap && fresh.flatMap { SealedFolder.open($0, answer: challenge) } != nil, "folder: wrapped again under a fresh challenge")
 
+    // By QR code: the same exchange with the answers sealed to a key made for it.
+    let challenge2 = Data(0x40..<0x60), answer2 = hex("d1729ecc1e1bc55dc31130f79abe7eba71cb641ee4aba22091e687135baf5aef")
+    let appKey = try! P256.KeyAgreement.PrivateKey(rawRepresentation: Data(repeating: 0x11, count: 32))
+    let keyKey = try! P256.KeyAgreement.PrivateKey(rawRepresentation: Data(repeating: 0x22, count: 32))
+    let ask = SealedFolder.qrAsk([challenge, challenge2], key: appKey)
+    let askText = "FVFOLDER1:02A0A1A2A3A4A5A6A7A8A9AAABACADAEAFB0B1B2B3B4B5B6B7B8B9BABBBCBDBEBF404142434445464748494A4B4C4D4E4F505152535455565758595A5B5C5D5E5F040217E617F0B6443928278F96999E69A23A4F2C152BDF6D6CDF66E5B80282D4ED194A7DEBCB97712D2DDA3CA85AA8765A56F45FC758599652F2897C65306E5794"
+    let answerText = "FVFOLDERA1:04D65A93977CAA3D1B081852FF57A79E465F1660577304BAEAD505DD3A48589CF350185E895372DF6221EA3A137557E473FDDB6755F05BD507C3C533FCE9C91285505152535455565758595A5B3BD35271D7F231CC605DED80F83C0A00FF90EBC094906EAB8E3D0F7F3D546E7314BD9839A8BD93E1DA0B0243642E39BE954B4F04E8832CF173C179E2489145B4B2D639B213E735B19B5599DFDCA5945E"
+    check(ask?.text == askText, "folder QR: the code the iPhone shows, byte for byte")
+    check(ask.flatMap { SealedFolder.qrOpen(answerText, ask: $0) } == [answer, answer2], "folder QR: the KEY's code opens to both answers")
+    check(ask.flatMap { SealedFolder.qrOpen("  " + answerText.lowercased() + "\n", ask: $0) } == [answer, answer2], "folder QR: lower case and spaces around it are taken")
+    let folderKey = SymmetricKey(data: Data(0..<32))
+    let made = SealedFolder.qrAnswer(to: askText, key: keyKey, nonce: Data(0x50..<0x5c)) { c in Data(HMAC<SHA256>.authenticationCode(for: Data("FAVILLA-FOLDER-ANSWER-v1\u{0}".utf8) + c, using: folderKey)) }
+    check(made == answerText, "folder QR: the KEY's side makes the same code")
+    let otherAsk = SealedFolder.qrAsk([challenge, challenge2])
+    check(otherAsk.flatMap { SealedFolder.qrOpen(answerText, ask: $0) } == nil, "folder QR: an answer sealed to another iPhone key is refused")
+    let moved2 = SealedFolder.qrAsk([challenge2, challenge], key: appKey)
+    check(moved2.flatMap { SealedFolder.qrOpen(answerText, ask: $0) } == nil, "folder QR: an answer to another request is refused")
+    var bent = Array(answerText); bent[200] = bent[200] == "0" ? "1" : "0"
+    check(ask.flatMap { SealedFolder.qrOpen(String(bent), ask: $0) } == nil && ask.flatMap { SealedFolder.qrOpen(askText, ask: $0) } == nil && ask.flatMap { SealedFolder.qrOpen(String(answerText.dropLast(2)), ask: $0) } == nil, "folder QR: a changed, wrong or short code is refused")
+    check(SealedFolder.qrAnswer(to: answerText) { $0 } == nil && SealedFolder.qrAsk([]) == nil, "folder QR: only a request is answered")
+
     let fileId = Data(0x10..<0x20), added: UInt32 = 1_796_256_000
     let plain = Data("sealed folder test".utf8)
     let sealed = SealedFolder.sealData(plain, key: key, fileId: fileId, name: "Deed.pdf", added: added, metaNonce: Data(0x30..<0x3c))

@@ -67,6 +67,86 @@ enum SealedFolder {
         }
     }
 
+    // MARK: - By QR code (the owner, 3 Dec 2026: the folder opens over Bluetooth or by QR)
+    //
+    // For a KEY with its radios off, or a phone that is not paired. The iPhone
+    // shows   FVFOLDER1:<hex of [n][challenge 32 x n][iPhone key 65]>
+    // the KEY scans it, asks for ENTER, and shows
+    //         FVFOLDERA1:<hex of [KEY key 65][nonce 12][sealed answers 32 x n][tag 16]>
+    // The two keys are P-256 points made for this one exchange (uncompressed, as
+    // in the app pairing). The answers are sealed with AES-256-GCM under
+    // HKDF-SHA256(the shared x, salt: iPhone key || KEY key, "FAVILLA-FOLDER-QR-v1"),
+    // with the whole request authenticated: a photo of the KEY's screen opens
+    // nothing, and an answer made for another request is refused.
+
+    static let qrAskPrefix = "FVFOLDER1:"
+    static let qrAnswerPrefix = "FVFOLDERA1:"
+
+    struct QRAsk {
+        let key: P256.KeyAgreement.PrivateKey   // lives only while the code is on the screen
+        let request: Data                       // [n][challenge 32 x n][iPhone key 65]
+        var text: String { SealedFolder.qrAskPrefix + SealedFolder.upperHex(request) }
+    }
+
+    private static func upperHex(_ d: Data) -> String { d.map { String(format: "%02X", $0) }.joined() }
+
+    private static func unhex(_ s: Substring) -> Data? {
+        let c = Array(s.utf8)
+        guard c.count % 2 == 0 else { return nil }
+        func v(_ x: UInt8) -> UInt8? {
+            switch x {
+            case 48...57: return x - 48
+            case 65...70: return x - 55
+            case 97...102: return x - 87
+            default: return nil
+            }
+        }
+        var out = Data(capacity: c.count / 2)
+        for i in stride(from: 0, to: c.count, by: 2) {
+            guard let h = v(c[i]), let l = v(c[i + 1]) else { return nil }
+            out.append(h << 4 | l)
+        }
+        return out
+    }
+
+    private static func qrKey(_ mine: P256.KeyAgreement.PrivateKey, _ theirs: P256.KeyAgreement.PublicKey, appKey: Data, keyKey: Data) -> SymmetricKey? {
+        guard let shared = try? mine.sharedSecretFromKeyAgreement(with: theirs) else { return nil }
+        return shared.hkdfDerivedSymmetricKey(using: SHA256.self, salt: appKey + keyKey, sharedInfo: Data("FAVILLA-FOLDER-QR-v1".utf8), outputByteCount: 32)
+    }
+
+    /// The code the iPhone shows. `key` is for the tests only.
+    static func qrAsk(_ challenges: [Data], key: P256.KeyAgreement.PrivateKey = P256.KeyAgreement.PrivateKey()) -> QRAsk? {
+        guard let body = openBody(challenges) else { return nil }
+        return QRAsk(key: key, request: body + key.publicKey.x963Representation)
+    }
+
+    /// The answers in the code the KEY shows; nil when it is not an answer to this request.
+    static func qrOpen(_ text: String, ask: QRAsk) -> [Data]? {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard t.uppercased().hasPrefix(qrAnswerPrefix), let b = unhex(t.dropFirst(qrAnswerPrefix.count)), let n = ask.request.first.map(Int.init),
+              b.count == 65 + 12 + 32 * n + tagSize,
+              let theirs = try? P256.KeyAgreement.PublicKey(x963Representation: b.prefix(65)),
+              let k = qrKey(ask.key, theirs, appKey: ask.key.publicKey.x963Representation, keyKey: Data(b.prefix(65))),
+              let box = try? AES.GCM.SealedBox(combined: Data(b.dropFirst(65))),
+              let plain = try? AES.GCM.open(box, using: k, authenticating: ask.request), plain.count == 32 * n else { return nil }
+        let p = [UInt8](plain)
+        return (0..<n).map { Data(p[(32 * $0)..<(32 * $0 + 32)]) }
+    }
+
+    /// What the KEY does with a scanned request (here for the tests and the sample run).
+    static func qrAnswer(to askText: String, key: P256.KeyAgreement.PrivateKey = P256.KeyAgreement.PrivateKey(), nonce n: Data? = nil, answer: (Data) -> Data) -> String? {
+        let t = askText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard t.uppercased().hasPrefix(qrAskPrefix), let req = unhex(t.dropFirst(qrAskPrefix.count)), let count = req.first.map(Int.init),
+              (1...2).contains(count), req.count == 1 + 32 * count + 65,
+              let theirs = try? P256.KeyAgreement.PublicKey(x963Representation: req.suffix(65)),
+              let k = qrKey(key, theirs, appKey: Data(req.suffix(65)), keyKey: key.publicKey.x963Representation), let n = nonce(n) else { return nil }
+        let r = [UInt8](req)
+        var plain = Data()
+        for i in 0..<count { plain.append(answer(Data(r[(1 + 32 * i)..<(33 + 32 * i)]))) }
+        guard plain.count == 32 * count, let box = try? AES.GCM.seal(plain, using: k, nonce: n, authenticating: req).combined else { return nil }
+        return qrAnswerPrefix + upperHex(key.publicKey.x963Representation + box)
+    }
+
     // MARK: - The folder key, wrapped
 
     struct Wrap: Codable, Equatable {

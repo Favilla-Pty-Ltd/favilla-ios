@@ -35,6 +35,13 @@ struct SealedFolderRow: View {
     @ObservedObject private var store = FolderStore.shared
     let action: () -> Void
 
+    private var line: String {
+        let total = store.sealedCount + store.waiting
+        if total == 0 { return "Documents, PDFs and photos, sealed on this iPhone" }
+        let n = total == 1 ? "1 sealed file" : "\(total) sealed files"
+        return store.waiting == 0 ? n : n + " · \(store.waiting) arrived since it was locked"
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             folderCaps("Sealed folder")
@@ -44,9 +51,7 @@ struct SealedFolderRow: View {
                         .frame(width: 44, height: 44).background(Brand.bg).clipShape(RoundedRectangle(cornerRadius: 10))
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Files only your KEY opens").font(Brand.font(16, .semibold)).foregroundStyle(Brand.ink)
-                        Text(store.sealedCount == 0 ? "Documents, PDFs and photos, sealed on this iPhone"
-                             : store.sealedCount == 1 ? "1 sealed file" : "\(store.sealedCount) sealed files")
-                            .font(Brand.small).foregroundStyle(Brand.grey)
+                        Text(line).font(Brand.small).foregroundStyle(Brand.grey)
                     }
                     Spacer(minLength: 0)
                     Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(Brand.grey)
@@ -62,12 +67,31 @@ struct SealedFolderRow: View {
 
 private struct FolderSharedFile: Identifiable {
     let id = UUID()
-    let url: URL
+    let urls: [URL]
+}
+
+/// A file's small picture in the list: the symbol until it is ready, and for kinds with none.
+private struct FolderThumb: View {
+    let item: FolderStore.Item
+    let symbol: String
+    @State private var image: UIImage?
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(uiImage: image).resizable().scaledToFill()
+            } else {
+                Image(systemName: symbol).font(.system(size: 18)).foregroundStyle(Brand.brass)
+            }
+        }
+        .frame(width: 44, height: 44).background(Brand.bg).clipShape(RoundedRectangle(cornerRadius: 10))
+        .task(id: item.id) { image = await FolderStore.shared.thumb(item) }
+    }
 }
 
 private struct FolderShareSheet: UIViewControllerRepresentable {
-    let url: URL
-    func makeUIViewController(context: Context) -> UIActivityViewController { UIActivityViewController(activityItems: [url], applicationActivities: nil) }
+    let urls: [URL]
+    func makeUIViewController(context: Context) -> UIActivityViewController { UIActivityViewController(activityItems: urls, applicationActivities: nil) }
     func updateUIViewController(_ c: UIActivityViewController, context: Context) {}
 }
 
@@ -87,6 +111,13 @@ struct SealedFolderView: View {
     @State private var shared: FolderSharedFile?
     @State private var destroying = false
     @State private var byQR = Demo.mode == "vault-folder-qr"
+    @State private var selecting = false
+    @State private var selected: Set<String> = []
+    @State private var deletingMany = false
+    @State private var exportingMany = false
+
+    private var picked: [FolderStore.Item] { store.items.filter { selected.contains($0.id) } }
+    private func endSelecting() { selecting = false; selected = [] }
 
     private var asking: Bool { !model.busy.isEmpty }
 
@@ -123,7 +154,22 @@ struct SealedFolderView: View {
         }
         .onChange(of: photos) { _, picks in Task { await addPhotos(picks) } }
         .onChange(of: scene) { _, now in if now == .background { store.lock() } }
-        .onChange(of: store.phase) { _, now in if now != .open { open = nil; shared = nil } }
+        .onChange(of: store.phase) { _, now in if now != .open { open = nil; shared = nil; endSelecting() } }
+        .safeAreaInset(edge: .bottom) { if selecting, store.phase == .open { selectionBar } }
+        .confirmationDialog(picked.count == 1 ? "Delete the 1 chosen file from the folder? It cannot be brought back."
+                            : "Delete the \(picked.count) chosen files from the folder? They cannot be brought back.",
+                            isPresented: $deletingMany, titleVisibility: .visible) {
+            Button(picked.count == 1 ? "Delete 1 file" : "Delete \(picked.count) files", role: .destructive) { store.delete(picked); endSelecting() }
+            Button("Cancel", role: .cancel) {}
+        }
+        .confirmationDialog("Exported copies are plain: they are no longer sealed, and whoever holds them can read them.",
+                            isPresented: $exportingMany, titleVisibility: .visible) {
+            Button(picked.count == 1 ? "Export 1 plain copy" : "Export \(picked.count) plain copies") {
+                let many = picked
+                Task { let urls = await store.export(many); if !urls.isEmpty { shared = FolderSharedFile(urls: urls); endSelecting() } }
+            }
+            Button("Cancel", role: .cancel) {}
+        }
         .alert("Rename", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField("Name", text: $newName).textInputAutocapitalization(.never).autocorrectionDisabled()
             Button("Save") { if let r = renaming { store.rename(r, to: newName) }; renaming = nil }
@@ -139,7 +185,7 @@ struct SealedFolderView: View {
             Button("Export a plain copy") {
                 guard let e = exporting else { return }
                 exporting = nil
-                Task { if let u = await store.export(e) { shared = FolderSharedFile(url: u) } }
+                Task { if let u = await store.export(e) { shared = FolderSharedFile(urls: [u]) } }
             }
             Button("Cancel", role: .cancel) { exporting = nil }
         }
@@ -150,12 +196,13 @@ struct SealedFolderView: View {
             Button("Cancel", role: .cancel) {}
         }
         .sheet(isPresented: $byQR) { FolderQRSheet { byQR = false } }
-        .sheet(item: $shared, onDismiss: { FolderStore.cleanExports() }) { f in FolderShareSheet(url: f.url) }
+        .sheet(item: $shared, onDismiss: { FolderStore.cleanExports() }) { f in FolderShareSheet(urls: f.urls) }
         .task {
             // Sample runs in the simulator: the folder open, and one file shown.
-            if Demo.mode == "vault-folder" || Demo.mode == "vault-folder-file" {
+            if Demo.mode == "vault-folder" || Demo.mode == "vault-folder-file" || Demo.mode == "vault-folder-select" {
                 await store.unlock(model)
                 if Demo.mode == "vault-folder-file" { open = store.items.first { $0.kind == .pdf } }
+                if Demo.mode == "vault-folder-select" { selecting = true; selected = Set(store.items.prefix(2).map(\.id)) }
             }
             // The folder does not stay open unattended.
             while !Task.isCancelled {
@@ -212,11 +259,16 @@ struct SealedFolderView: View {
                     .font(Brand.font(15, .semibold)).foregroundStyle(Brand.brass).frame(maxWidth: .infinity, minHeight: 44)
             }
             FolderOutcome(text: store.note, refused: store.refused)
+            if store.waiting > 0 {
+                quiet(store.waiting == 1 ? "1 file has arrived since the folder was locked. It is sealed, and shows at the next open."
+                      : "\(store.waiting) files have arrived since the folder was locked. They are sealed, and show at the next open.")
+            }
             if store.foreign {
                 Button("Delete this folder and start a new one") { destroying = true }
                     .font(Brand.font(15, .semibold)).foregroundStyle(Brand.danger).frame(minHeight: 44)
             }
             quiet("The sealed files are part of this iPhone's backup, still sealed. A KEY restored from its words opens them again; a KEY set up with new words does not.")
+            quiet("To put a file in from another app (an email attachment, a download): share it, choose Favilla, and it is sealed on arrival, even while the folder is locked.")
         }
     }
 
@@ -231,10 +283,23 @@ struct SealedFolderView: View {
 
     private var openPage: some View {
         VStack(alignment: .leading, spacing: 16) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Sealed folder").font(Brand.headline).foregroundStyle(Brand.ink)
-                quiet(openLine)
+            HStack(alignment: .bottom) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Sealed folder").font(Brand.headline).foregroundStyle(Brand.ink)
+                    quiet(selecting ? (selected.isEmpty ? "Tap the files to choose" : "\(selected.count) chosen") : openLine)
+                }
+                Spacer(minLength: 8)
+                if selecting {
+                    Button(selected.count == store.items.count ? "None" : "All") {
+                        selected = selected.count == store.items.count ? [] : Set(store.items.map(\.id))
+                    }
+                    .font(Brand.button).foregroundStyle(Brand.brass).frame(minWidth: 44, minHeight: 44)
+                    Button("Done") { endSelecting() }.font(Brand.button).foregroundStyle(Brand.brass).frame(minWidth: 44, minHeight: 44)
+                } else if store.items.count > 1 {
+                    Button("Select") { selecting = true }.font(Brand.button).foregroundStyle(Brand.brass).frame(minWidth: 44, minHeight: 44)
+                }
             }
+            if !selecting {
             HStack(spacing: 10) {
                 BrandButton(title: "ADD FILES") { picking = true }
                 PhotosPicker(selection: $photos, maxSelectionCount: 20, matching: .images) {
@@ -246,6 +311,7 @@ struct SealedFolderView: View {
                 }
             }
             .disabled(!store.working.isEmpty)
+            }
             if !store.working.isEmpty { WaitCard(title: store.working) }
             FolderOutcome(text: store.note, refused: store.refused)
 
@@ -257,7 +323,7 @@ struct SealedFolderView: View {
                 .padding(16).frame(maxWidth: .infinity, alignment: .leading)
                 .background(Brand.card).clipShape(RoundedRectangle(cornerRadius: 14))
             } else {
-                VStack(spacing: 0) {
+                LazyVStack(spacing: 0) {
                     ForEach(Array(store.items.enumerated()), id: \.element.id) { i, item in
                         if i > 0 { Rectangle().fill(Brand.line).frame(height: 1).padding(.leading, 70) }
                         row(item)
@@ -284,10 +350,16 @@ struct SealedFolderView: View {
 
     private func row(_ item: FolderStore.Item) -> some View {
         HStack(spacing: 0) {
-            Button { store.touch(); open = item } label: {
+            Button {
+                store.touch()
+                if selecting { if selected.contains(item.id) { selected.remove(item.id) } else { selected.insert(item.id) } } else { open = item }
+            } label: {
                 HStack(spacing: 12) {
-                    Image(systemName: symbol(item.kind)).font(.system(size: 18)).foregroundStyle(Brand.brass)
-                        .frame(width: 44, height: 44).background(Brand.bg).clipShape(RoundedRectangle(cornerRadius: 10))
+                    if selecting {
+                        Image(systemName: selected.contains(item.id) ? "checkmark.circle.fill" : "circle")
+                            .font(.system(size: 22)).foregroundStyle(selected.contains(item.id) ? Brand.brass : Brand.faint)
+                    }
+                    FolderThumb(item: item, symbol: symbol(item.kind))
                     VStack(alignment: .leading, spacing: 2) {
                         Text(item.name).font(Brand.font(16, .semibold)).foregroundStyle(Brand.ink).lineLimit(1).truncationMode(.middle)
                         Text(folderBytes(item.size) + " · " + item.added.formatted(date: .abbreviated, time: .omitted))
@@ -298,6 +370,8 @@ struct SealedFolderView: View {
                 .padding(.leading, 14).padding(.vertical, 10).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityAddTraits(selecting && selected.contains(item.id) ? .isSelected : [])
+            if selecting { Color.clear.frame(width: 14, height: 56) } else {
             Menu {
                 Button { newName = item.name; renaming = item } label: { Label("Rename", systemImage: "pencil") }
                 Button { exporting = item } label: { Label("Export a plain copy", systemImage: "square.and.arrow.up") }
@@ -307,7 +381,26 @@ struct SealedFolderView: View {
                     .frame(width: 48, height: 56).contentShape(Rectangle())
             }
             .accessibilityLabel("More for \(item.name)")
+            }
         }
+    }
+
+    /// With files chosen: what to do with the lot.
+    private var selectionBar: some View {
+        HStack(spacing: 10) {
+            BrandButton(title: selected.isEmpty ? "EXPORT" : "EXPORT \(selected.count)", filled: false) { exportingMany = true }
+            Button { deletingMany = true } label: {
+                Text(selected.isEmpty ? "DELETE" : "DELETE \(selected.count)").font(Brand.button).tracking(2)
+                    .frame(maxWidth: .infinity, minHeight: 50)
+                    .background(Brand.card).foregroundStyle(Brand.danger)
+                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(Brand.danger.opacity(0.6), lineWidth: 1))
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+            }
+        }
+        .disabled(selected.isEmpty || !store.working.isEmpty)
+        .opacity(selected.isEmpty ? 0.45 : 1)
+        .padding(.horizontal, 20).padding(.top, 10).padding(.bottom, 8)
+        .background(Brand.bg)
     }
 
     private func addPhotos(_ picks: [PhotosPickerItem]) async {

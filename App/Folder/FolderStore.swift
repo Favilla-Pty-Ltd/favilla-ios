@@ -1,5 +1,7 @@
 import CryptoKit
 import Foundation
+import ImageIO
+import PDFKit
 import SwiftUI
 import UIKit
 
@@ -13,6 +15,10 @@ import UIKit
 // the owner's ruling: the files are useless without the KEY):
 //   folder.key     the wrapped folder key and its challenge
 //   files/<id>     one sealed file each; the name is inside, sealed
+//   thumbs/<id>    a small sealed picture of an image or a PDF's first page
+//   inbox.key      the folder's public key, and its private half sealed
+//   drops/<id>     files that arrived while the folder was locked, sealed to
+//                  that public key; they join the folder at its next open
 @MainActor
 final class FolderStore: ObservableObject {
     static let shared = FolderStore()
@@ -50,6 +56,8 @@ final class FolderStore: ObservableObject {
     /// What can be told without the key: how many sealed files, and their size on disk.
     @Published private(set) var sealedCount = 0
     @Published private(set) var sealedBytes: UInt64 = 0
+    /// Files that arrived while the folder was locked, waiting for its next open.
+    @Published private(set) var waiting = 0
 
     static let idleSeconds: TimeInterval = 300
     /// The most that is opened into memory to be shown. Larger files are exported.
@@ -60,6 +68,10 @@ final class FolderStore: ObservableObject {
     private let dir: URL
     private var filesDir: URL { dir.appendingPathComponent("files", isDirectory: true) }
     private var wrapURL: URL { dir.appendingPathComponent("folder.key") }
+    private var thumbsDir: URL { dir.appendingPathComponent("thumbs", isDirectory: true) }
+    private var dropsDir: URL { dir.appendingPathComponent("drops", isDirectory: true) }
+    private var inboxURL: URL { dir.appendingPathComponent("inbox.key") }
+    private var thumbs: [String: UIImage] = [:]         // in memory only, gone at lock
     private static var exportDir: URL { FileManager.default.temporaryDirectory.appendingPathComponent("SealedExport", isDirectory: true) }
 
     private init() {
@@ -70,11 +82,15 @@ final class FolderStore: ObservableObject {
         } else {
             dir = (fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first ?? fm.temporaryDirectory).appendingPathComponent("SealedFolder", isDirectory: true)
         }
-        try? fm.createDirectory(at: filesDir, withIntermediateDirectories: true)
+        makeDirs()
         Self.cleanExports()
         if Demo.mode?.hasPrefix("vault-folder") == true, Demo.mode != "vault-folder-new" { seedSample() }
         phase = loadWrap() == nil ? .absent : .locked
         count()
+    }
+
+    private func makeDirs() {
+        for d in [filesDir, thumbsDir, dropsDir] { try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true) }
     }
 
     // MARK: - The wrap
@@ -97,6 +113,7 @@ final class FolderStore: ObservableObject {
         let all = (try? fm.contentsOfDirectory(at: filesDir, includingPropertiesForKeys: [.fileSizeKey])) ?? []
         sealedCount = all.count
         sealedBytes = all.reduce(UInt64(0)) { $0 + UInt64((try? $1.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
+        waiting = ((try? fm.contentsOfDirectory(at: dropsDir, includingPropertiesForKeys: nil)) ?? []).filter { $0.pathExtension.isEmpty }.count
     }
 
     // MARK: - Open and lock
@@ -139,8 +156,79 @@ final class FolderStore: ObservableObject {
         }
         phase = .open
         touch()
+        let took = await takeInDrops()
         await reload()
+        if took > 0 { say(took == 1 ? "1 file that arrived while the folder was locked is now in it." : "\(took) files that arrived while the folder was locked are now in it.") }
         return true
+    }
+
+    // MARK: - The way in while locked
+
+    private func loadInbox() -> SealedFolder.Inbox? {
+        guard let d = try? Data(contentsOf: inboxURL) else { return nil }
+        return try? JSONDecoder().decode(SealedFolder.Inbox.self, from: d)
+    }
+
+    /// With the folder open: make its way in if it has none, and take in what arrived.
+    private func takeInDrops() async -> Int {
+        guard let key else { return 0 }
+        var inbox = loadInbox()
+        if inbox.flatMap({ SealedFolder.inboxKey($0, folderKey: key) }) == nil {
+            // None yet, or one from another folder key: a new one. Drops sealed to the old one stay as they are.
+            inbox = SealedFolder.makeInbox(folderKey: key)
+            if let inbox, let d = try? JSONEncoder().encode(inbox) { try? d.write(to: inboxURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]) }
+        }
+        guard let inbox, let priv = SealedFolder.inboxKey(inbox, folderKey: key) else { return 0 }
+        let drops = dropsDir, files = filesDir
+        return await Task.detached(priority: .userInitiated) { () -> Int in
+            let fm = FileManager.default
+            var took = 0
+            for u in ((try? fm.contentsOfDirectory(at: drops, includingPropertiesForKeys: nil)) ?? []) where u.pathExtension.isEmpty {
+                let dest = files.appendingPathComponent(u.lastPathComponent)
+                do {
+                    try SealedFolder.adoptDrop(from: u, to: dest, inbox: priv, folderKey: key)
+                    guard SealedFolder.readMeta(dest, key: key) != nil else { try? fm.removeItem(at: dest); continue }
+                    try? fm.removeItem(at: u)
+                    took += 1
+                } catch {
+                    try? fm.removeItem(at: dest)     // the drop stays: nothing is lost
+                }
+            }
+            return took
+        }.value
+    }
+
+    /// A file another app handed to Favilla (Mail, Files, a download). It is sealed
+    /// at once: into the open folder, or as a drop for the locked one. The copy iOS
+    /// made for Favilla is deleted; the other app's own copy is not Favilla's to touch.
+    func receive(_ url: URL) async -> (text: String, ok: Bool) {
+        let name = SealedFolder.fitName(url.lastPathComponent)
+        let fm = FileManager.default
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer {
+            if scoped { url.stopAccessingSecurityScopedResource() }
+            // iOS puts a file opened in Favilla into Documents/Inbox: that plain copy goes either way.
+            if url.path.contains("/Documents/Inbox/") || url.path.hasPrefix(fm.temporaryDirectory.path) { try? fm.removeItem(at: url) }
+        }
+        if phase == .open, key != nil {
+            await add([url])
+            let failed = refused
+            say(failed ? "\(name) could not be sealed." : "\(name) is sealed in the folder.", refused: failed)
+            return (note, !failed)
+        }
+        guard phase != .absent, let inbox = loadInbox() else {
+            return (phase == .absent ? "There is no sealed folder yet. Make it first (VAULT, at the foot of the list), then send \(name) to Favilla again. Nothing was kept."
+                                     : "Open the sealed folder once with this version of Favilla, then send \(name) again: after that, files can arrive while it is locked. Nothing was kept.", false)
+        }
+        let id = Self.hex(SealedFolder.newFileId())
+        let dest = dropsDir.appendingPathComponent(id)
+        let ok = await Task.detached(priority: .userInitiated) { () -> Bool in
+            (try? SealedFolder.dropFile(from: url, to: dest, folderPub: inbox.pub, name: name, added: UInt32(Date().timeIntervalSince1970))) != nil
+        }.value
+        if !ok { try? fm.removeItem(at: dest) }
+        count()
+        say(ok ? "\(name) is sealed. It joins the folder the next time your KEY opens it." : "\(name) could not be sealed.", refused: !ok)
+        return (note, ok)
     }
 
     /// Over Bluetooth: ask the KEY (VAULT PIN in, ENTER pressed on it) and open the folder.
@@ -155,6 +243,7 @@ final class FolderStore: ObservableObject {
         guard phase == .open else { return }
         key = nil
         items = []
+        thumbs = [:]
         phase = .locked
         say("")
         Self.cleanExports()
@@ -167,9 +256,9 @@ final class FolderStore: ObservableObject {
 
     /// The owner's own tap, after a second question: every sealed file and the folder key go.
     func destroy() {
-        key = nil; items = []; foreign = false
+        key = nil; items = []; thumbs = [:]; foreign = false
         try? FileManager.default.removeItem(at: dir)
-        try? FileManager.default.createDirectory(at: filesDir, withIntermediateDirectories: true)
+        makeDirs()
         Self.cleanExports()
         phase = .absent
         count()
@@ -312,12 +401,62 @@ final class FolderStore: ObservableObject {
         }
     }
 
-    func delete(_ item: Item) {
+    func delete(_ item: Item) { delete([item]) }
+
+    func delete(_ gone: [Item]) {
+        guard !gone.isEmpty else { return }
         touch()
-        try? FileManager.default.removeItem(at: url(item))
-        items.removeAll { $0.id == item.id }
+        let ids = Set(gone.map(\.id))
+        for item in gone {
+            try? FileManager.default.removeItem(at: url(item))
+            try? FileManager.default.removeItem(at: thumbsDir.appendingPathComponent(item.id))
+            thumbs[item.id] = nil
+        }
+        items.removeAll { ids.contains($0.id) }
         count()
-        say("\(item.name) is deleted from the folder.")
+        say(gone.count == 1 ? "\(gone[0].name) is deleted from the folder." : "\(gone.count) files are deleted from the folder.")
+    }
+
+    /// Plain copies of several files for one share sheet.
+    func export(_ many: [Item]) async -> [URL] {
+        var out: [URL] = []
+        for item in many { if let u = await export(item) { out.append(u) } }
+        return out
+    }
+
+    // MARK: - Small pictures for the list (sealed on disk like everything else)
+
+    static let thumbSide = 132          // points 44 at 3x
+    /// The most that is opened to make a small picture of it.
+    static let thumbLimit = 80 * 1024 * 1024
+
+    func thumb(_ item: Item) async -> UIImage? {
+        guard item.kind == .image || item.kind == .pdf, let key else { return nil }
+        if let t = thumbs[item.id] { return t }
+        let from = url(item), kept = thumbsDir.appendingPathComponent(item.id)
+        let kind = item.kind, side = Self.thumbSide, limit = Self.thumbLimit
+        let tooBig = item.size > UInt64(limit)
+        let jpeg = await Task.detached(priority: .utility) { () -> Data? in
+            if let sealed = try? Data(contentsOf: kept), let got = SealedFolder.openData(sealed, key: key) { return got.plain }
+            guard !tooBig, let plain = try? SealedFolder.openFile(from: from, to: nil, key: key, limit: limit).plain else { return nil }
+            var small: UIImage?
+            if kind == .pdf {
+                small = PDFDocument(data: plain)?.page(at: 0)?.thumbnail(of: CGSize(width: side, height: side), for: .cropBox)
+            } else if let src = CGImageSourceCreateWithData(plain as CFData, nil),
+                      let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
+                                                                             kCGImageSourceThumbnailMaxPixelSize: side * 2] as [CFString: Any] as CFDictionary) {
+                small = UIImage(cgImage: cg)
+            }
+            guard let data = small?.jpegData(compressionQuality: 0.7) else { return nil }
+            // Its own file id: the same id under the same key would reuse the picture's nonces.
+            if let sealed = SealedFolder.sealData(data, key: key, fileId: SealedFolder.newFileId(), name: "thumb", added: 0) {
+                try? sealed.write(to: kept, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            }
+            return data
+        }.value
+        guard phase == .open, let jpeg, let img = UIImage(data: jpeg) else { return nil }
+        thumbs[item.id] = img
+        return img
     }
 
     // MARK: - Sample run (the simulator's screenshots: no KEY, made-up files)

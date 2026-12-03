@@ -936,6 +936,24 @@ do {
     check((try? Data(contentsOf: back)) == three, "folder: the sealed file opened to disk")
     try? SealedFolder.rename(box, key: key, to: "Title deed.bin")
     check(SealedFolder.readMeta(box, key: key)?.meta.name == "Title deed.bin" && (try? SealedFolder.openFile(from: box, to: nil, key: key))?.plain == three, "folder: renamed in place, the contents untouched")
+
+    // The way in while locked: a file sealed to the folder's public key, taken in at the next open.
+    let inboxScalar = try! P256.KeyAgreement.PrivateKey(rawRepresentation: Data(repeating: 0x44, count: 32))
+    let fileScalar = try! P256.KeyAgreement.PrivateKey(rawRepresentation: Data(repeating: 0x33, count: 32))
+    let inbox = SealedFolder.makeInbox(folderKey: key, key: inboxScalar, nonce: Data(0x60..<0x6c))
+    check(inbox?.pub == hex("045b36890dacbd7c9a96bb74a1ee28b3d2d75b72e09a20ef25cf8e6fd8a9f0350d0e14bed8d4682a34d83538bdff5b96e89a6666ec0db5745d02fa1210072df75a") && inbox?.sealedKey == hex("606162636465666768696a6b49eda687c87311428d86f52abf752aaa3d4518cb0e065938f7b985cfa06090eb255ab978f48157b8651538f565e81635"), "folder inbox: the folder's public key and its sealed private half, byte for byte")
+    check(inbox.flatMap { SealedFolder.inboxKey($0, folderKey: key) }?.rawRepresentation == Data(repeating: 0x44, count: 32), "folder inbox: the folder key opens the private half")
+    check(inbox.flatMap { SealedFolder.inboxKey($0, folderKey: SymmetricKey(data: Data(1..<33))) } == nil, "folder inbox: another folder key does not")
+    let start = inbox.flatMap { SealedFolder.dropStart(to: $0.pub, key: fileScalar) }
+    check(start?.prefix == Data("FVD1".utf8) + hex("0451a7580833898ea1b183cbd7350a4099078c6ef1c1e18e970cd7683035f25e7d0110522712b0b5a7cff081685486984a94e6831edac46e7360fa9d834a7a81a1") && start?.key.withUnsafeBytes { Data($0) } == hex("2b471a9ff212f5cb9db32ed1d982bcd2ba9d5419cc32e6fb6dc6d112baa1910b"), "folder inbox: the drop's prefix and key, byte for byte")
+    check(start.flatMap { SealedFolder.dropKey(prefix: $0.prefix, inbox: inboxScalar) }?.withUnsafeBytes { Data($0) } == hex("2b471a9ff212f5cb9db32ed1d982bcd2ba9d5419cc32e6fb6dc6d112baa1910b"), "folder inbox: the open folder finds the same key")
+    check(SealedFolder.dropKey(prefix: Data("FVD2".utf8) + hex("0451a7580833898ea1b183cbd7350a4099078c6ef1c1e18e970cd7683035f25e7d0110522712b0b5a7cff081685486984a94e6831edac46e7360fa9d834a7a81a1"), inbox: inboxScalar) == nil && SealedFolder.dropStart(to: Data(count: 65)) == nil, "folder inbox: a wrong prefix or a bad point is refused")
+    let drop = dir.appendingPathComponent("drop"), adopted = dir.appendingPathComponent("adopted")
+    let dropped = inbox.flatMap { try? SealedFolder.dropFile(from: src, to: drop, folderPub: $0.pub, name: "Mail attachment.pdf", added: added) }
+    check(dropped == 150_000 && SealedFolder.readMeta(drop, key: key) == nil, "folder inbox: a file sealed with no folder key at hand")
+    try? SealedFolder.adoptDrop(from: drop, to: adopted, inbox: inboxScalar, folderKey: key)
+    check(SealedFolder.readMeta(adopted, key: key)?.meta == SealedFolder.Meta(name: "Mail attachment.pdf", size: 150_000, added: added) && (try? SealedFolder.openFile(from: adopted, to: nil, key: key))?.plain == three, "folder inbox: taken into the folder at the next open, whole")
+    check((try? SealedFolder.adoptDrop(from: drop, to: dir.appendingPathComponent("x"), inbox: fileScalar, folderKey: key)) == nil, "folder inbox: another folder's key takes nothing in")
     try? FileManager.default.removeItem(at: dir)
 }
 

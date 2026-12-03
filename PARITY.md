@@ -15,7 +15,7 @@ The two apps are twins (see "The twin app" in CLAUDE.md). This list is kept the 
 | One account, one row (passkeys beside the password) | yes | yes | Same rule, same sample data in tests |
 | A login's page: facts, updated date, passkeys, websites | yes | yes | |
 | Add or remove a login's websites (PW_ALSO), join two logins (PW_MERGE) | yes | no | Android shows the websites only. The KEY's refusals are said under the WEBSITES card on iPhone, and an address already covered is said without asking the KEY (3 Dec); the same sentences and check are in Android's protocol module for when it gets Add |
-| VAULT: the sealed folder (files, PDFs and photos sealed on the phone, opened by the KEY with its PIN in and ENTER, over Bluetooth or by QR code; firmware issue #111) | yes (Bluetooth: KEY 11ic with G0 v28; the KEY's QR side is not built yet) | no | Android has the bytes, the sealing and the vectors in its protocol module (`SealedFolder.kt`); its pages come once the iPhone side has been run against a KEY |
+| VAULT: the sealed folder (files, PDFs and photos sealed on the phone, opened by the KEY with its PIN in and ENTER, over Bluetooth or by QR code; firmware issue #111) | yes (Bluetooth: KEY 11ic with G0 v28; the KEY's QR side is not built yet). Thumbnails, select several to delete or export, and files shared from other apps sealed on arrival even while locked (3 Dec) | no | Android has the bytes, the sealing, the way in while locked and the vectors in its protocol module (`SealedFolder.kt`); its pages come once the iPhone side has been run against a KEY |
 | Proposals from Apple's shared-credentials list | yes | no | |
 | Add a login from the app (PW_SAVE, PW_RESULT, GEN_PW) | yes | yes | |
 | Edit a login's site, username, password or note | yes | no | |

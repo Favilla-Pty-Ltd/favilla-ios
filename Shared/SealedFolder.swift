@@ -402,4 +402,107 @@ enum SealedFolder {
         try out.seek(toOffset: 0)
         try out.write(contentsOf: h)
     }
+
+    // MARK: - The way in while the folder is locked (3 Dec 2026)
+    //
+    // A file sent to Favilla from another app (an email attachment, a download)
+    // is sealed the moment it arrives, with no KEY at hand. The folder has a
+    // P-256 key of its own for this: the public half is kept plain, the private
+    // half only sealed under the folder key. An arriving file is sealed to the
+    // public half (a "drop"), and joins the folder at its next open:
+    //
+    //   drop = [ "FVD1" ][ a key made for this file, 65 ] then a sealed file as
+    //   above, under HKDF(the shared x, salt: that key || the folder's public
+    //   key, "FAVILLA-FOLDER-DROP-v1") in the folder key's place.
+    //
+    // The iPhone can add to a locked folder and read nothing back out of it.
+
+    struct Inbox: Codable, Equatable {
+        var v = 1
+        var pub: Data           // the folder's public key, 65 bytes, plain
+        var sealedKey: Data     // its private half: nonce 12, sealed scalar 32, tag 16
+    }
+
+    static let dropMagic = Data("FVD1".utf8)
+    static let dropPrefix = 4 + 65
+
+    /// A new way in for this folder. `key` and `nonce` are for the tests only.
+    static func makeInbox(folderKey: SymmetricKey, key: P256.KeyAgreement.PrivateKey = P256.KeyAgreement.PrivateKey(), nonce n: Data? = nil) -> Inbox? {
+        let pub = key.publicKey.x963Representation
+        guard let n = nonce(n), let box = try? AES.GCM.seal(key.rawRepresentation, using: derive(folderKey, salt: pub, "FAVILLA-FOLDER-INBOX-v1"), nonce: n, authenticating: pub).combined else { return nil }
+        return Inbox(pub: pub, sealedKey: box)
+    }
+
+    /// The private half, with the folder open.
+    static func inboxKey(_ inbox: Inbox, folderKey: SymmetricKey) -> P256.KeyAgreement.PrivateKey? {
+        guard let box = try? AES.GCM.SealedBox(combined: inbox.sealedKey),
+              let raw = try? AES.GCM.open(box, using: derive(folderKey, salt: inbox.pub, "FAVILLA-FOLDER-INBOX-v1"), authenticating: inbox.pub),
+              let key = try? P256.KeyAgreement.PrivateKey(rawRepresentation: raw), key.publicKey.x963Representation == inbox.pub else { return nil }
+        return key
+    }
+
+    private static func dropSecret(_ mine: P256.KeyAgreement.PrivateKey, _ theirs: Data, fileKey: Data, folderPub: Data) -> SymmetricKey? {
+        guard let pub = try? P256.KeyAgreement.PublicKey(x963Representation: theirs), let shared = try? mine.sharedSecretFromKeyAgreement(with: pub) else { return nil }
+        return shared.hkdfDerivedSymmetricKey(using: SHA256.self, salt: fileKey + folderPub, sharedInfo: Data("FAVILLA-FOLDER-DROP-v1".utf8), outputByteCount: 32)
+    }
+
+    /// For a file arriving now: the drop's first 69 bytes and the key to seal it under. `key` is for the tests only.
+    static func dropStart(to folderPub: Data, key: P256.KeyAgreement.PrivateKey = P256.KeyAgreement.PrivateKey()) -> (prefix: Data, key: SymmetricKey)? {
+        let mine = key.publicKey.x963Representation
+        guard folderPub.count == 65, let k = dropSecret(key, folderPub, fileKey: mine, folderPub: folderPub) else { return nil }
+        return (dropMagic + mine, k)
+    }
+
+    /// With the folder open: the key a drop was sealed under.
+    static func dropKey(prefix: Data, inbox: P256.KeyAgreement.PrivateKey) -> SymmetricKey? {
+        let p = Data(prefix)
+        guard p.count == dropPrefix, p.prefix(4) == dropMagic else { return nil }
+        let theirs = Data(p.suffix(65))
+        return dropSecret(inbox, theirs, fileKey: theirs, folderPub: inbox.publicKey.x963Representation)
+    }
+
+    /// Seal an arriving file as a drop. No folder key is needed, only the folder's public key.
+    static func dropFile(from: URL, to: URL, folderPub: Data, name: String, added: UInt32) throws -> UInt64 {
+        guard let start = dropStart(to: folderPub) else { throw Problem("The folder's way in is damaged.") }
+        let body = to.appendingPathExtension("part")
+        defer { try? FileManager.default.removeItem(at: body) }
+        let total = try sealFile(from: from, to: body, key: start.key, fileId: newFileId(), name: name, added: added)
+        guard FileManager.default.createFile(atPath: to.path, contents: nil) else { throw Problem("The sealed file could not be written.") }
+        let out = try FileHandle(forWritingTo: to)
+        defer { try? out.close() }
+        let input = try FileHandle(forReadingFrom: body)
+        defer { try? input.close() }
+        try out.write(contentsOf: start.prefix)
+        while true {
+            let part = try input.read(upToCount: 1 << 20) ?? Data()
+            if part.isEmpty { break }
+            try out.write(contentsOf: part)
+        }
+        return total
+    }
+
+    /// With the folder open: a drop becomes a file of the folder, chunk by chunk
+    /// (each is opened and sealed again under the folder key). The plain file never touches the disk.
+    static func adoptDrop(from: URL, to: URL, inbox: P256.KeyAgreement.PrivateKey, folderKey: SymmetricKey) throws {
+        let input = try FileHandle(forReadingFrom: from)
+        defer { try? input.close() }
+        guard let prefix = try input.read(upToCount: dropPrefix), let dk = dropKey(prefix: prefix, inbox: inbox),
+              let head = try input.read(upToCount: headerSize), let (fileId, meta) = readHeader(head, key: dk),
+              let newHead = header(key: folderKey, fileId: fileId, meta: meta) else { throw Problem("This file was not sealed for this folder.") }
+        guard FileManager.default.createFile(atPath: to.path, contents: nil) else { throw Problem("The sealed file could not be written.") }
+        let out = try FileHandle(forWritingTo: to)
+        defer { try? out.close() }
+        try out.write(contentsOf: newHead)
+        let oldKey = fileKey(dk, fileId: fileId), newKey = fileKey(folderKey, fileId: fileId)
+        var index: UInt32 = 0
+        while true {
+            let part = try input.read(upToCount: chunkSize + tagSize) ?? Data()
+            let last = part.count < chunkSize + tagSize
+            guard let plain = openChunk(part, fileKey: oldKey, fileId: fileId, index: index, last: last),
+                  let sealed = sealChunk(plain, fileKey: newKey, fileId: fileId, index: index, last: last) else { throw Problem("The file is damaged or was cut short.") }
+            try out.write(contentsOf: sealed)
+            if last { return }
+            index += 1
+        }
+    }
 }

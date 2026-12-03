@@ -53,6 +53,15 @@ targets:
         # Another App opens Favilla with this activity (CredentialImport.swift). The
         # value is the first string; the second is the name Apple's docs give it.
         NSUserActivityTypes: [ASCredentialExchangeActivity, ASCredentialExchangeActivityType]
+        # The sealed folder (3 Dec 2026): Favilla is offered in other apps' share sheets
+        # for any file, and seals what it is handed (FolderStore.receive). iOS gives the
+        # app its own copy (not opened in place); that copy is deleted once sealed.
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: A file for the sealed folder
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [public.data, public.content]
+        LSSupportsOpeningDocumentsInPlace: false
     entitlements:
       path: App/Favilla.entitlements
       properties:

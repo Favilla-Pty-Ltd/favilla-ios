@@ -38,6 +38,8 @@ struct RootView: View {
     @ObservedObject private var life = KeyLife.shared
     @ObservedObject private var importer = CredentialImport.shared   // Apple Passwords > Export to another app (issue #16)
     @State private var showImport = false
+    /// What came of a file another app handed over for the sealed folder (3 Dec 2026).
+    @State private var arrived: (text: String, ok: Bool)?
     /// The door the owner picked on the home page; nil is the home page.
     @State private var door: Door? = Demo.door
     /// BITCOIN mode (2 Dec 2026): over the home page; it needs no link to the KEY.
@@ -167,6 +169,17 @@ struct RootView: View {
         }
         .sheet(isPresented: $showImport, onDismiss: { if !importer.busy { importer.discard() } }) {
             CredentialImportSheet()
+        }
+        // A file handed over by another app (an email attachment, a download, Files):
+        // it is sealed for the folder as it arrives (FolderStore.receive).
+        .onOpenURL { url in
+            guard url.isFileURL else { return }
+            Task { arrived = await FolderStore.shared.receive(url) }
+        }
+        .alert(arrived?.ok == true ? "Sealed" : "Not sealed", isPresented: Binding(get: { arrived != nil }, set: { if !$0 { arrived = nil } })) {
+            Button("OK", role: .cancel) { arrived = nil }
+        } message: {
+            Text(arrived?.text ?? "")
         }
         .onReceive(NotificationCenter.default.publisher(for: PairIdentity.cleared)) { _ in paired = false }
         .onReceive(link.$outcome) { _ in paired = KeyLink.appPaired }

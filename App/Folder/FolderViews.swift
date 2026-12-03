@@ -135,7 +135,7 @@ struct SealedFolderView: View {
 
     private var asking: Bool { !model.busy.isEmpty }
 
-    var body: some View {
+    private var page: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
@@ -170,26 +170,49 @@ struct SealedFolderView: View {
         .onChange(of: scene) { _, now in if now == .background { store.lock() } }
         .onChange(of: store.phase) { _, now in if now != .open { open = nil; shared = nil; endSelecting() } }
         .safeAreaInset(edge: .bottom) { if selecting, store.phase == .open { selectionBar } }
-        .confirmationDialog(picked.count == 1 ? "Delete the 1 chosen file from the folder? It cannot be brought back."
-                            : "Delete the \(picked.count) chosen files from the folder? They cannot be brought back.",
-                            isPresented: $deletingMany, titleVisibility: .visible) {
-            Button(picked.count == 1 ? "Delete 1 file" : "Delete \(picked.count) files", role: .destructive) { store.delete(picked); endSelecting() }
+    }
+
+    private var deleteManyTitle: String {
+        picked.count == 1 ? "Delete the 1 chosen file from the folder? It cannot be brought back."
+                          : "Delete the \(picked.count) chosen files from the folder? They cannot be brought back."
+    }
+    private var destroyTitle: String {
+        store.sealedCount == 1 ? "Delete the 1 sealed file for good? Without the KEY that sealed it, it cannot be opened, and after this it cannot be brought back."
+                               : "Delete the \(store.sealedCount) sealed files for good? Without the KEY that sealed them they cannot be opened, and after this they cannot be brought back."
+    }
+    private var deleteOneTitle: String { "Delete \(deleting?.name ?? "this file") from the folder? It cannot be brought back." }
+
+    private var deleteManyButton: String { picked.count == 1 ? "Delete 1 file" : "Delete \(picked.count) files" }
+    private var exportManyButton: String { picked.count == 1 ? "Export 1 plain copy" : "Export \(picked.count) plain copies" }
+    private var makeOrOpen: String { store.phase == .absent ? "MAKE THE FOLDER" : "OPEN WITH THE KEY" }
+    private var byQRTitle: String { store.phase == .absent ? "Make it by QR code instead" : "Open by QR code instead" }
+    private var exportBarTitle: String { selected.isEmpty ? "EXPORT" : "EXPORT \(selected.count)" }
+    private var deleteBarTitle: String { selected.isEmpty ? "DELETE" : "DELETE \(selected.count)" }
+
+    private var pageWithManyQuestions: some View {
+        page
+        .confirmationDialog(deleteManyTitle, isPresented: $deletingMany, titleVisibility: .visible) {
+            Button(deleteManyButton, role: .destructive) { store.delete(picked); endSelecting() }
             Button("Cancel", role: .cancel) {}
         }
         .confirmationDialog("Exported copies are plain: they are no longer sealed, and whoever holds them can read them.",
                             isPresented: $exportingMany, titleVisibility: .visible) {
-            Button(picked.count == 1 ? "Export 1 plain copy" : "Export \(picked.count) plain copies") {
+            Button(exportManyButton) {
                 let many = picked
                 Task { let urls = await store.export(many); if !urls.isEmpty { shared = FolderSharedFile(urls: urls); endSelecting() } }
             }
             Button("Cancel", role: .cancel) {}
         }
+    }
+
+    var body: some View {
+        pageWithManyQuestions
         .alert("Rename", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField("Name", text: $newName).textInputAutocapitalization(.never).autocorrectionDisabled()
             Button("Save") { if let r = renaming { store.rename(r, to: newName) }; renaming = nil }
             Button("Cancel", role: .cancel) { renaming = nil }
         }
-        .confirmationDialog("Delete \(deleting?.name ?? "this file") from the folder? It cannot be brought back.",
+        .confirmationDialog(deleteOneTitle,
                             isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible) {
             Button("Delete", role: .destructive) { if let d = deleting { store.delete(d) }; deleting = nil }
             Button("Cancel", role: .cancel) { deleting = nil }
@@ -203,30 +226,32 @@ struct SealedFolderView: View {
             }
             Button("Cancel", role: .cancel) { exporting = nil }
         }
-        .confirmationDialog(store.sealedCount == 1 ? "Delete the 1 sealed file for good? Without the KEY that sealed it, it cannot be opened, and after this it cannot be brought back."
-                            : "Delete the \(store.sealedCount) sealed files for good? Without the KEY that sealed them they cannot be opened, and after this they cannot be brought back.",
-                            isPresented: $destroying, titleVisibility: .visible) {
+        .confirmationDialog(destroyTitle, isPresented: $destroying, titleVisibility: .visible) {
             Button("Delete the folder", role: .destructive) { store.destroy() }
             Button("Cancel", role: .cancel) {}
         }
         .sheet(isPresented: $byQR) { FolderQRSheet { byQR = false } }
         .sheet(item: $shared, onDismiss: { FolderStore.cleanExports() }) { f in FolderShareSheet(urls: f.urls) }
-        .task {
-            // Sample runs in the simulator: the folder open, and one file shown.
-            if Demo.mode == "vault-folder" || Demo.mode == "vault-folder-file" || Demo.mode == "vault-folder-select" {
-                await store.unlock(model)
-                if Demo.mode == "vault-folder-file" { open = store.items.first { $0.kind == .pdf } }
-                if Demo.mode == "vault-folder-select" {
-                    let firstTwo: [String] = store.items.prefix(2).map { $0.id }
-                    selecting = true
-                    selected = Set<String>(firstTwo)
-                }
+        .task { await started() }
+    }
+
+    private func started() async {
+        // Sample runs in the simulator: the folder open, and one file shown.
+        let sample: String = Demo.mode ?? ""
+        let opens: [String] = ["vault-folder", "vault-folder-file", "vault-folder-select"]
+        if opens.contains(sample) {
+            await store.unlock(model)
+            if sample == "vault-folder-file" { open = store.items.first { $0.kind == .pdf } }
+            if sample == "vault-folder-select" {
+                let firstTwo: [String] = store.items.prefix(2).map { $0.id }
+                selecting = true
+                selected = Set<String>(firstTwo)
             }
-            // The folder does not stay open unattended.
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 20_000_000_000)
-                store.lockIfIdle()
-            }
+        }
+        // The folder does not stay open unattended.
+        while !Task.isCancelled {
+            try? await Task.sleep(nanoseconds: 20_000_000_000)
+            store.lockIfIdle()
         }
     }
 
@@ -272,8 +297,8 @@ struct SealedFolderView: View {
                 WaitCard(title: model.asking.isEmpty ? model.busy : model.asking,
                          detail: model.asking.isEmpty ? nil : "The KEY shows SEALED FOLDER, Open it? ENTER opens, BACK declines. It waits 60 seconds.")
             } else {
-                BrandButton(title: store.phase == .absent ? "MAKE THE FOLDER" : "OPEN WITH THE KEY") { Task { await store.unlock(model) } }
-                Button(store.phase == .absent ? "Make it by QR code instead" : "Open by QR code instead") { byQR = true }
+                BrandButton(title: makeOrOpen) { Task { await store.unlock(model) } }
+                Button(byQRTitle) { byQR = true }
                     .font(Brand.font(15, .semibold)).foregroundStyle(Brand.brass).frame(maxWidth: .infinity, minHeight: 44)
             }
             FolderOutcome(text: store.note, refused: store.refused)
@@ -404,9 +429,9 @@ struct SealedFolderView: View {
     /// With files chosen: what to do with the lot.
     private var selectionBar: some View {
         HStack(spacing: 10) {
-            BrandButton(title: selected.isEmpty ? "EXPORT" : "EXPORT \(selected.count)", filled: false) { exportingMany = true }
+            BrandButton(title: exportBarTitle, filled: false) { exportingMany = true }
             Button { deletingMany = true } label: {
-                Text(selected.isEmpty ? "DELETE" : "DELETE \(selected.count)").font(Brand.button).tracking(2)
+                Text(deleteBarTitle).font(Brand.button).tracking(2)
                     .frame(maxWidth: .infinity, minHeight: 50)
                     .background(Brand.card).foregroundStyle(Brand.danger)
                     .overlay(RoundedRectangle(cornerRadius: 12).stroke(Brand.danger.opacity(0.6), lineWidth: 1))

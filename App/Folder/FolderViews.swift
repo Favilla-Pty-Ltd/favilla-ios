@@ -1,0 +1,415 @@
+import PDFKit
+import PhotosUI
+import SwiftUI
+import UIKit
+import UniformTypeIdentifiers
+
+// The sealed folder's pages (3 Dec 2026, firmware issue #111): a place in VAULT
+// for files only the KEY opens. Closed, it shows how many sealed files there
+// are and one button. Open, it lists them; a PDF, a picture or a text file is
+// shown from memory, anything else leaves as an exported plain copy.
+
+private func folderCaps(_ s: String) -> some View { Text(s.uppercased()).font(Brand.label).tracking(2).foregroundStyle(Brand.grey) }
+private func quiet(_ s: String) -> some View { Text(s).font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true) }
+private func folderBytes(_ n: UInt64) -> String { ByteCountFormatter.string(fromByteCount: Int64(min(n, UInt64(Int64.max))), countStyle: .file) }
+
+/// What came of the last thing asked: a refusal in the warning colour with a mark.
+private struct FolderOutcome: View {
+    let text: String
+    let refused: Bool
+    var body: some View {
+        if !text.isEmpty {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Image(systemName: refused ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                    .font(.system(size: 13)).foregroundStyle(refused ? Brand.danger : Brand.brass)
+                Text(text).font(Brand.font(14, .semibold)).foregroundStyle(refused ? Brand.danger : Brand.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+/// The row in VAULT that leads here.
+struct SealedFolderRow: View {
+    @ObservedObject private var store = FolderStore.shared
+    let action: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            folderCaps("Sealed folder")
+            Button(action: action) {
+                HStack(spacing: 12) {
+                    Image(systemName: "lock.doc.fill").font(.system(size: 18)).foregroundStyle(Brand.brass)
+                        .frame(width: 44, height: 44).background(Brand.bg).clipShape(RoundedRectangle(cornerRadius: 10))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Files only your KEY opens").font(Brand.font(16, .semibold)).foregroundStyle(Brand.ink)
+                        Text(store.sealedCount == 0 ? "Documents, PDFs and photos, sealed on this iPhone"
+                             : store.sealedCount == 1 ? "1 sealed file" : "\(store.sealedCount) sealed files")
+                            .font(Brand.small).foregroundStyle(Brand.grey)
+                    }
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(Brand.grey)
+                }
+                .padding(.horizontal, 14).padding(.vertical, 12)
+                .background(Brand.card).clipShape(RoundedRectangle(cornerRadius: 14))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Sealed folder. Files only your KEY opens.")
+        }
+    }
+}
+
+private struct FolderSharedFile: Identifiable {
+    let id = UUID()
+    let url: URL
+}
+
+private struct FolderShareSheet: UIViewControllerRepresentable {
+    let url: URL
+    func makeUIViewController(context: Context) -> UIActivityViewController { UIActivityViewController(activityItems: [url], applicationActivities: nil) }
+    func updateUIViewController(_ c: UIActivityViewController, context: Context) {}
+}
+
+struct SealedFolderView: View {
+    @ObservedObject var model: AccountsModel
+    var onClose: () -> Void
+    @ObservedObject private var store = FolderStore.shared
+    @Environment(\.scenePhase) private var scene
+
+    @State private var picking = false
+    @State private var photos: [PhotosPickerItem] = []
+    @State private var open: FolderStore.Item?
+    @State private var renaming: FolderStore.Item?
+    @State private var newName = ""
+    @State private var deleting: FolderStore.Item?
+    @State private var exporting: FolderStore.Item?
+    @State private var shared: FolderSharedFile?
+    @State private var destroying = false
+
+    private var asking: Bool { !model.busy.isEmpty }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    if store.phase == .open { openPage } else { closedPage }
+                }
+                .padding(20)
+            }
+            .background(Brand.bg.ignoresSafeArea())
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(Brand.bg, for: .navigationBar)
+            .toolbar {
+                ToolbarItem(placement: .principal) { Lockup(mark: 22, word: 15) }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("VAULT") { store.lock(); onClose() }.font(Brand.button).foregroundStyle(Brand.brass)
+                }
+                if store.phase == .open {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button { store.lock() } label: { Label("Lock", systemImage: "lock.fill").labelStyle(.titleAndIcon).font(Brand.button) }
+                            .foregroundStyle(Brand.brass).accessibilityLabel("Lock the folder now")
+                    }
+                }
+            }
+            .navigationDestination(item: $open) { item in
+                FolderFileView(item: item) { exporting = item }
+            }
+        }
+        .tint(Brand.brass)
+        .fileImporter(isPresented: $picking, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+            if case .success(let urls) = result { Task { await store.add(urls) } }
+        }
+        .onChange(of: photos) { _, picks in Task { await addPhotos(picks) } }
+        .onChange(of: scene) { _, now in if now == .background { store.lock() } }
+        .onChange(of: store.phase) { _, now in if now != .open { open = nil; shared = nil } }
+        .alert("Rename", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+            TextField("Name", text: $newName).textInputAutocapitalization(.never).autocorrectionDisabled()
+            Button("Save") { if let r = renaming { store.rename(r, to: newName) }; renaming = nil }
+            Button("Cancel", role: .cancel) { renaming = nil }
+        }
+        .confirmationDialog("Delete \(deleting?.name ?? "this file") from the folder? It cannot be brought back.",
+                            isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible) {
+            Button("Delete", role: .destructive) { if let d = deleting { store.delete(d) }; deleting = nil }
+            Button("Cancel", role: .cancel) { deleting = nil }
+        }
+        .confirmationDialog("An exported copy is plain: it is no longer sealed, and whoever holds it can read it.",
+                            isPresented: Binding(get: { exporting != nil }, set: { if !$0 { exporting = nil } }), titleVisibility: .visible) {
+            Button("Export a plain copy") {
+                guard let e = exporting else { return }
+                exporting = nil
+                Task { if let u = await store.export(e) { shared = FolderSharedFile(url: u) } }
+            }
+            Button("Cancel", role: .cancel) { exporting = nil }
+        }
+        .confirmationDialog(store.sealedCount == 1 ? "Delete the 1 sealed file for good? Without the KEY that sealed it, it cannot be opened, and after this it cannot be brought back."
+                            : "Delete the \(store.sealedCount) sealed files for good? Without the KEY that sealed them they cannot be opened, and after this they cannot be brought back.",
+                            isPresented: $destroying, titleVisibility: .visible) {
+            Button("Delete the folder", role: .destructive) { store.destroy() }
+            Button("Cancel", role: .cancel) {}
+        }
+        .sheet(item: $shared, onDismiss: { FolderStore.cleanExports() }) { f in FolderShareSheet(url: f.url) }
+        .task {
+            // Sample runs in the simulator: the folder open, and one file shown.
+            if Demo.mode == "vault-folder" || Demo.mode == "vault-folder-file" {
+                await store.unlock(model)
+                if Demo.mode == "vault-folder-file" { open = store.items.first { $0.kind == .pdf } }
+            }
+            // The folder does not stay open unattended.
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 20_000_000_000)
+                store.lockIfIdle()
+            }
+        }
+    }
+
+    private var closedLine: String {
+        if store.phase == .absent { return "Your KEY makes it" }
+        if store.sealedCount == 0 { return "Empty" }
+        let n = store.sealedCount == 1 ? "1 sealed file" : "\(store.sealedCount) sealed files"
+        return n + " · " + folderBytes(store.sealedBytes)
+    }
+
+    private var openLine: String {
+        if store.items.isEmpty { return "Open, and empty." }
+        let total: UInt64 = store.items.reduce(0) { $0 + $1.size }
+        let n = store.items.count == 1 ? "Open · 1 file" : "Open · \(store.items.count) files"
+        return n + " · " + folderBytes(total)
+    }
+
+    // MARK: Closed
+
+    private var closedPage: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Sealed folder").font(Brand.headline).foregroundStyle(Brand.ink)
+                quiet("Documents, PDFs and photos kept encrypted on this iPhone. The iPhone holds no key for them: your KEY opens the folder, each time.")
+            }
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 12) {
+                    Image(systemName: "lock.doc.fill").font(.system(size: 22)).foregroundStyle(Brand.brass)
+                        .frame(width: 52, height: 52).background(Brand.bg).clipShape(RoundedRectangle(cornerRadius: 12))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(store.phase == .absent ? "No folder yet" : "Locked").font(Brand.font(18, .bold)).foregroundStyle(Brand.ink)
+                        Text(closedLine).font(Brand.small).foregroundStyle(Brand.grey)
+                    }
+                }
+                step(1, "On the KEY: VAULT, with its PIN entered.")
+                step(2, store.phase == .absent ? "Here: tap MAKE THE FOLDER." : "Here: tap OPEN WITH THE KEY.")
+                step(3, "On the KEY: press ENTER when it asks.")
+            }
+            .padding(16).frame(maxWidth: .infinity, alignment: .leading)
+            .background(Brand.card).clipShape(RoundedRectangle(cornerRadius: 14))
+
+            if asking {
+                WaitCard(title: model.asking.isEmpty ? model.busy : model.asking,
+                         detail: model.asking.isEmpty ? nil : "The KEY shows OPEN SEALED FOLDER. BACK on the KEY refuses.")
+            } else {
+                BrandButton(title: store.phase == .absent ? "MAKE THE FOLDER" : "OPEN WITH THE KEY") { Task { await store.unlock(model) } }
+            }
+            FolderOutcome(text: store.note, refused: store.refused)
+            if store.foreign {
+                Button("Delete this folder and start a new one") { destroying = true }
+                    .font(Brand.font(15, .semibold)).foregroundStyle(Brand.danger).frame(minHeight: 44)
+            }
+            quiet("The sealed files are part of this iPhone's backup, still sealed. A KEY restored from its words opens them again; a KEY set up with new words does not.")
+        }
+    }
+
+    private func step(_ n: Int, _ s: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Text("\(n)").font(Brand.font(13, .bold)).foregroundStyle(Brand.brass).frame(width: 16, alignment: .leading)
+            Text(s).font(Brand.body).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    // MARK: Open
+
+    private var openPage: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Sealed folder").font(Brand.headline).foregroundStyle(Brand.ink)
+                quiet(openLine)
+            }
+            HStack(spacing: 10) {
+                BrandButton(title: "ADD FILES") { picking = true }
+                PhotosPicker(selection: $photos, maxSelectionCount: 20, matching: .images) {
+                    Text("ADD PHOTOS").font(Brand.button).tracking(2)
+                        .frame(maxWidth: .infinity, minHeight: 50)
+                        .background(Brand.card).foregroundStyle(Brand.ink)
+                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Brand.line, lineWidth: 1))
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                }
+            }
+            .disabled(!store.working.isEmpty)
+            if !store.working.isEmpty { WaitCard(title: store.working) }
+            FolderOutcome(text: store.note, refused: store.refused)
+
+            if store.items.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Nothing sealed yet").font(Brand.font(17, .semibold)).foregroundStyle(Brand.ink)
+                    quiet("Add a file from Files or a photo from your library. It is encrypted as it is copied in.")
+                }
+                .padding(16).frame(maxWidth: .infinity, alignment: .leading)
+                .background(Brand.card).clipShape(RoundedRectangle(cornerRadius: 14))
+            } else {
+                VStack(spacing: 0) {
+                    ForEach(Array(store.items.enumerated()), id: \.element.id) { i, item in
+                        if i > 0 { Rectangle().fill(Brand.line).frame(height: 1).padding(.leading, 70) }
+                        row(item)
+                    }
+                }
+                .background(Brand.card).clipShape(RoundedRectangle(cornerRadius: 14))
+            }
+            if store.strangers > 0 {
+                quiet(store.strangers == 1 ? "1 sealed file here was sealed by another folder key and is not shown."
+                      : "\(store.strangers) sealed files here were sealed by another folder key and are not shown.")
+            }
+            quiet("A file added here is a sealed copy: the original stays where it was until you delete it there. The folder locks when Favilla leaves the screen, and after 5 minutes unused.")
+        }
+    }
+
+    private func symbol(_ k: FolderStore.Kind) -> String {
+        switch k {
+        case .pdf: return "doc.richtext"
+        case .image: return "photo"
+        case .text: return "doc.plaintext"
+        case .other: return "doc"
+        }
+    }
+
+    private func row(_ item: FolderStore.Item) -> some View {
+        HStack(spacing: 0) {
+            Button { store.touch(); open = item } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: symbol(item.kind)).font(.system(size: 18)).foregroundStyle(Brand.brass)
+                        .frame(width: 44, height: 44).background(Brand.bg).clipShape(RoundedRectangle(cornerRadius: 10))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(item.name).font(Brand.font(16, .semibold)).foregroundStyle(Brand.ink).lineLimit(1).truncationMode(.middle)
+                        Text(folderBytes(item.size) + " · " + item.added.formatted(date: .abbreviated, time: .omitted))
+                            .font(Brand.small).foregroundStyle(Brand.grey)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.leading, 14).padding(.vertical, 10).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            Menu {
+                Button { newName = item.name; renaming = item } label: { Label("Rename", systemImage: "pencil") }
+                Button { exporting = item } label: { Label("Export a plain copy", systemImage: "square.and.arrow.up") }
+                Button(role: .destructive) { deleting = item } label: { Label("Delete", systemImage: "trash") }
+            } label: {
+                Image(systemName: "ellipsis").font(.system(size: 16, weight: .semibold)).foregroundStyle(Brand.grey)
+                    .frame(width: 48, height: 56).contentShape(Rectangle())
+            }
+            .accessibilityLabel("More for \(item.name)")
+        }
+    }
+
+    private func addPhotos(_ picks: [PhotosPickerItem]) async {
+        guard !picks.isEmpty else { return }
+        photos = []
+        let stamp = DateFormatter()
+        stamp.dateFormat = "yyyy-MM-dd HH.mm.ss"
+        let at = stamp.string(from: Date())
+        var done = 0, failed: [String] = []
+        for (i, p) in picks.enumerated() {
+            store.began(picks.count == 1 ? "Sealing the photo" : "Sealing photo \(i + 1) of \(picks.count)")
+            let ext = p.supportedContentTypes.first?.preferredFilenameExtension ?? "jpg"
+            let name = "Photo \(at)" + (picks.count > 1 ? " \(i + 1)" : "") + ".\(ext)"
+            var ok = false
+            if let d = try? await p.loadTransferable(type: Data.self) { ok = await store.add(d, name: name) }
+            if ok { done += 1 } else { failed.append(name) }
+        }
+        await store.ended(done: done, failed: failed)
+    }
+}
+
+// MARK: - One file, shown from memory
+
+private struct FolderPDF: UIViewRepresentable {
+    let data: Data
+    func makeUIView(context: Context) -> PDFView {
+        let v = PDFView()
+        v.autoScales = true
+        v.backgroundColor = .clear
+        v.document = PDFDocument(data: data)
+        return v
+    }
+    func updateUIView(_ v: PDFView, context: Context) {}
+}
+
+struct FolderFileView: View {
+    let item: FolderStore.Item
+    var onExport: () -> Void
+    @ObservedObject private var store = FolderStore.shared
+    @State private var data: Data?
+    @State private var why = ""
+    @State private var zoom: CGFloat = 1
+    @State private var zoomBase: CGFloat = 1
+
+    var body: some View {
+        Group {
+            if item.kind == .other {
+                message("Favilla can't show this kind of file. Export a plain copy to open it in another app.", export: true)
+            } else if let data {
+                shown(data)
+            } else if !why.isEmpty {
+                message(why, export: true)
+            } else {
+                VStack { WaitCard(title: "Opening \(item.name)").padding(20); Spacer() }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Brand.bg.ignoresSafeArea())
+        .navigationTitle(item.name)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(Brand.bg, for: .navigationBar)
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button(action: onExport) { Image(systemName: "square.and.arrow.up") }
+                    .foregroundStyle(Brand.brass).accessibilityLabel("Export a plain copy")
+            }
+        }
+        .task {
+            guard item.kind != .other, data == nil else { return }
+            do { data = try await store.plain(item) } catch { why = "\(error)" }
+        }
+    }
+
+    @ViewBuilder private func shown(_ d: Data) -> some View {
+        switch item.kind {
+        case .pdf:
+            FolderPDF(data: d).ignoresSafeArea(edges: .bottom)
+        case .image:
+            if let img = UIImage(data: d) {
+                Image(uiImage: img).resizable().scaledToFit()
+                    .scaleEffect(zoom)
+                    .gesture(MagnificationGesture()
+                        .onChanged { zoom = max(1, min(6, zoomBase * $0)) }
+                        .onEnded { _ in zoomBase = zoom })
+                    .onTapGesture(count: 2) { zoom = 1; zoomBase = 1 }
+                    .accessibilityLabel(item.name)
+            } else {
+                message("This picture could not be read. Export a plain copy to open it in another app.", export: true)
+            }
+        default:
+            ScrollView {
+                Text(String(decoding: d.prefix(400_000), as: UTF8.self))
+                    .font(Brand.body).foregroundStyle(Brand.ink)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(20)
+                    .textSelection(.enabled)
+            }
+        }
+    }
+
+    private func message(_ s: String, export: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text(item.name).font(Brand.font(18, .bold)).foregroundStyle(Brand.ink)
+            quiet(s)
+            if export { BrandButton(title: "EXPORT A PLAIN COPY", action: onExport) }
+            Spacer()
+        }
+        .padding(20)
+    }
+}

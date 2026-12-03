@@ -18,6 +18,7 @@
 // asks, each confirmed on the KEY with a held ENTER; ASSESS_ONE 0x4A scores one
 // entry now, and its prefix comes back among the others, unlinked.
 
+import CryptoKit
 import SafariServices
 import SwiftUI
 import UniformTypeIdentifiers
@@ -52,6 +53,50 @@ final class AccountsModel: ObservableObject {
     }
 
     func close() { session?.close(); session = nil }
+
+    // MARK: The sealed folder (firmware issue #111, 3 Dec 2026)
+
+    private var folderGot: [Data]?
+
+    /// FOLDER_OPEN: one ENTER on the KEY answers the challenges (one or two).
+    /// The answers, or why there are none as a sentence.
+    func folderAnswers(_ challenges: [Data]) async -> (answers: [Data]?, why: String?) {
+        guard let body = SealedFolder.openBody(challenges) else { return (nil, "The folder's challenge is damaged.") }
+        if Demo.mode != nil { return (challenges.map { Data(SHA256.hash(data: $0)) }, nil) }   // sample run: no KEY
+        folderGot = nil
+        let why = await job("Asking the KEY") { s in
+            let a = try await s.request(SealedFolder.cOpen, body, timeout: 8)
+            let st = a.body.first ?? 0xFF
+            if a.rsp == AppChannel.rErr, st == 0x07 { return ("This KEY's firmware has no sealed folder yet. It needs a newer drop.", false) }
+            guard st == 0x00 else {
+                self.note(String(format: "FOLDER_OPEN refused at once, 0x%02X", st))
+                return (a.rsp == AppChannel.rErr ? KeySession.refusal(st) : SealedFolder.openStatusText(st), false)
+            }
+            self.asking = "Press ENTER on the KEY to open the sealed folder"
+            for _ in 0..<170 {      // the KEY's question lasts at most about two minutes
+                try await Task.sleep(nanoseconds: 700_000_000)
+                let r = try await s.request(SealedFolder.cResult, Data(), timeout: 6)
+                guard r.rsp == SealedFolder.rResult, let res = SealedFolder.parseResult(r.body) else {
+                    self.note("FOLDER_RESULT unreadable: type \(String(r.rsp, radix: 16)), \(r.body.count) bytes")
+                    return ("The KEY's answer couldn't be read.", false)
+                }
+                switch res {
+                case .asking: continue
+                case .done(let got):
+                    guard got.count == challenges.count else { return ("The KEY answered for a different number of challenges.", false) }
+                    self.folderGot = got
+                    return (nil, false)
+                case .refused: return ("Not opened: BACK was pressed on the KEY.", false)
+                case .timedOut: return ("Not opened: the KEY stopped waiting for ENTER.", false)
+                case .nothing: return ("The KEY has no answer waiting. Try again.", false)
+                }
+            }
+            return ("The KEY did not answer in time.", false)
+        }
+        let got = folderGot
+        folderGot = nil
+        return (got, got == nil ? (why ?? "The KEY gave no answer.") : nil)
+    }
 
     // MARK: Tidy duplicates (KEY 11hl, issue #107)
 
@@ -952,6 +997,7 @@ struct AccountsView: View {
     @State private var dropOld: AppChannel.ListEntry?
     @State private var dropNote = ""
     @State private var importing = false
+    @State private var folder = Demo.mode?.hasPrefix("vault-folder") == true    // the sealed folder (3 Dec)
     @State private var voice = false
     @State private var selecting = false
     @State private var selected: Set<String> = []
@@ -1039,6 +1085,7 @@ struct AccountsView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 14))
                     .padding(.horizontal, 16)
                     if !selecting, scope == .all { passkeyOnlyCard }
+                    if !selecting, scope == .all, filter.trimmingCharacters(in: .whitespaces).isEmpty { SealedFolderRow { folder = true }.padding(.horizontal, 16) }
                     if selecting { selectionBar }
                     if m.listOff {
                         Text("To get these codes above the keyboard, turn on \"Show my accounts in the keyboard bar\" on the Settings page (it holds sites and usernames only, never a password or code), then Refresh here.")
@@ -1055,6 +1102,7 @@ struct AccountsView: View {
                 }
                 .padding(.vertical, 16)
             }
+            .defaultScrollAnchor(Demo.mode == "vault-end" ? .bottom : .top)    // sample run: the foot of the page
             .background(Brand.bg.ignoresSafeArea())
             .overlay(alignment: .bottomTrailing) {
                 // Voice sign-in (issue #90): say the login's name, the KEY types it by USB.
@@ -1105,6 +1153,7 @@ struct AccountsView: View {
             .sheet(item: $pickedKeys) { g in PasskeyAccountSheet(g: g) { pickedKeys = nil } }
             .sheet(isPresented: $adding) { EntryEditor(entry: nil, model: m) { adding = false } }
             .sheet(isPresented: $importing) { ImportSheet(model: m) }
+            .fullScreenCover(isPresented: $folder) { SealedFolderView(model: m) { folder = false } }
             .sheet(item: $qr) { p in SetupKeyQR(prefill: p) }
             .onAppear { if m.entries.isEmpty { m.load() } }
             .task {

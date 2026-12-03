@@ -121,7 +121,7 @@ enum AppChannel {
     static let rErr: UInt8 = 0xBF
 
     /// Answers whose body is encrypted.
-    static let encrypted: Set<UInt8> = [rLogin, rCtap, rList, rOtp, rApi, rHealth, rGenPw, rFind, rListState, rListAnswer, rDupCount, rDupGroups]
+    static let encrypted: Set<UInt8> = [rLogin, rCtap, rList, rOtp, rApi, rHealth, rGenPw, rFind, rListState, rListAnswer, rDupCount, rDupGroups, SealedFolder.rResult]
 
     // The account list cache (KEY 11gm, issues #92 and #93). VAULT mode, VAULT
     // PIN in; none of the three shows anything on the KEY.

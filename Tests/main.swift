@@ -845,5 +845,72 @@ do {
     check(AppChannel.typeLoginText(0x05, name: "x") == "Enter the VAULT PIN on the KEY first." && AppChannel.typeLoginText(0x18, name: "x") == "Plug the KEY into the computer by USB, then try again." && AppChannel.typeLoginAck(0x04).contains("VAULT mode"), "voice: locked, no computer, not in VAULT mode")
 }
 
+// The sealed folder (firmware issue #111, 3 Dec 2026). The same vectors as the
+// Android app (protocol/src/test FolderTest.kt), made with an independent
+// implementation (HKDF and AES-GCM from Python's cryptography).
+do {
+    let key = SymmetricKey(data: Data(0..<32))
+    let challenge = Data(0xa0..<0xc0)
+    let answer = hex("6d5b3ca4fbfae5c23e9ae2ccfa3f7a5d9624fa84427699c27f80274bfa080b9e")   // HMAC(00..1f, "FAVILLA-FOLDER-ANSWER-v1\0" || challenge)
+    check(Data(HMAC<SHA256>.authenticationCode(for: Data("FAVILLA-FOLDER-ANSWER-v1\u{0}".utf8) + challenge, using: key)) == answer, "folder: the KEY's answer as issue #111 asks for it")
+    check(SealedFolder.openBody([challenge]) == Data([1]) + challenge && SealedFolder.openBody([challenge, answer]) == Data([2]) + challenge + answer, "folder: FOLDER_OPEN with one and two challenges")
+    check(SealedFolder.openBody([]) == nil && SealedFolder.openBody([challenge, challenge, challenge]) == nil && SealedFolder.openBody([challenge.dropLast()]) == nil, "folder: FOLDER_OPEN refuses none, three, or a short challenge")
+    check(SealedFolder.parseResult(Data([0])) == .asking && SealedFolder.parseResult(Data([2])) == .refused && SealedFolder.parseResult(Data([3])) == .timedOut && SealedFolder.parseResult(Data([4])) == .nothing, "folder: FOLDER_RESULT states")
+    check(SealedFolder.parseResult(Data([1, 1]) + answer) == .done([answer]) && SealedFolder.parseResult(Data([1, 2]) + answer + challenge) == .done([answer, challenge]), "folder: FOLDER_RESULT with one and two answers")
+    check(SealedFolder.parseResult(Data()) == nil && SealedFolder.parseResult(Data([1, 2]) + answer) == nil && SealedFolder.parseResult(Data([1, 1]) + answer + Data([0])) == nil
+          && SealedFolder.parseResult(Data([1, 3]) + answer + answer + answer) == nil && SealedFolder.parseResult(Data([0, 0])) == nil && SealedFolder.parseResult(Data([9])) == nil, "folder: FOLDER_RESULT short, long or unknown refused")
+    check(AppChannel.encrypted.contains(SealedFolder.rResult), "folder: the answers cross encrypted")
+
+    let wrap = SealedFolder.seal(key: key, challenge: challenge, answer: answer, nonce: Data(0..<12))
+    check(wrap?.wrap == hex("000102030405060708090a0b7588dd0bcedf6074b51344856f13974b376a7d5957aab9be6591f8741ad1ecdd3206dc01403d85101adbdebb480c39d8"), "folder: the wrapped folder key, byte for byte")
+    check(wrap.flatMap { SealedFolder.open($0, answer: answer) }?.withUnsafeBytes { Data($0) } == Data(0..<32), "folder: the answer opens the wrap")
+    var wrong = answer; wrong[0] ^= 1
+    check(wrap.flatMap { SealedFolder.open($0, answer: wrong) } == nil, "folder: another KEY's answer does not open it")
+    var moved = wrap; moved?.challenge[0] ^= 1
+    check(moved.flatMap { SealedFolder.open($0, answer: answer) } == nil, "folder: a wrap under another challenge does not open")
+    let fresh = SealedFolder.seal(key: key, challenge: answer, answer: challenge)
+    check(fresh != nil && fresh?.wrap != wrap?.wrap && fresh.flatMap { SealedFolder.open($0, answer: challenge) } != nil, "folder: wrapped again under a fresh challenge")
+
+    let fileId = Data(0x10..<0x20), added: UInt32 = 1_796_256_000
+    let plain = Data("sealed folder test".utf8)
+    let sealed = SealedFolder.sealData(plain, key: key, fileId: fileId, name: "Deed.pdf", added: added, metaNonce: Data(0x30..<0x3c))
+    check(sealed?.count == 1024 + 18 + 16 && sealed?.prefix(73) == hex("46564631101112131415161718191a1b1c1d1e1f0033303132333435363738393a3bff897bc0f8ff225af3a32992bb1da9dde089c04ddf60d78d6fb0802fa0530a0f3b76e915ca4cf1"), "folder: a file's header, byte for byte")
+    check(sealed?.suffix(34) == hex("f43b2f7cddad81d09649ab112d4bb8766a959bce958a15ffd39945859cd4cfa5f531"), "folder: a file's one chunk, byte for byte")
+    check(sealed.map { Data(SHA256.hash(data: $0)) } == hex("a576abf5b2c27503e05886bd3276405ed0190f92e288f9f4085df19ea7ef91da"), "folder: the whole sealed file")
+    let opened = sealed.flatMap { SealedFolder.openData($0, key: key) }
+    check(opened?.plain == plain && opened?.meta == SealedFolder.Meta(name: "Deed.pdf", size: 18, added: added), "folder: the file opens with its name, size and date")
+    check(sealed.flatMap { SealedFolder.openData($0, key: SymmetricKey(data: Data(1..<33))) } == nil, "folder: another folder key opens nothing")
+    check(sealed.flatMap { SealedFolder.openData($0.dropLast(), key: key) } == nil && sealed.flatMap { SealedFolder.openData($0.prefix(1024), key: key) } == nil, "folder: a file cut short does not open")
+    var flipped = sealed; flipped?[1030] ^= 1
+    check(flipped.flatMap { SealedFolder.openData($0, key: key) } == nil, "folder: a changed byte does not open")
+    var swapped = sealed; swapped?[5] ^= 1
+    check(swapped.flatMap { SealedFolder.openData($0, key: key) } == nil, "folder: a changed file id does not open")
+
+    let big = Data((0..<65536).map { UInt8($0 % 251) })
+    let sealedBig = SealedFolder.sealData(big, key: key, fileId: fileId, name: "Deed.pdf", added: added, metaNonce: Data(0x30..<0x3c))
+    check(sealedBig?.count == 66592 && sealedBig.map { Data(SHA256.hash(data: $0)) } == hex("25cd26591e3210393163f5b392487d09f3ad7507b2ee6de5ad1ec350fca2a098"), "folder: a file of exactly one chunk ends with an empty last chunk")
+    check(sealedBig.flatMap { SealedFolder.openData($0, key: key) }?.plain == big, "folder: the one-chunk file opens")
+    check(sealedBig.flatMap { SealedFolder.openData($0.dropLast(16), key: key) } == nil, "folder: the one-chunk file without its last chunk does not open")
+    let three = Data((0..<150_000).map { UInt8(($0 * 7) % 256) })
+    check(SealedFolder.sealData(three, key: key, fileId: fileId, name: "a", added: 1).flatMap { SealedFolder.openData($0, key: key) }?.plain == three, "folder: three chunks, there and back")
+    check(SealedFolder.sealData(Data(), key: key, fileId: fileId, name: "", added: 1).flatMap { SealedFolder.openData($0, key: key) }?.meta == SealedFolder.Meta(name: "File", size: 0, added: 1), "folder: an empty file with no name")
+    check(SealedFolder.fitName(String(repeating: "\u{E9}", count: 200)).utf8.count == 254 && SealedFolder.fitName(" a/b.pdf\n") == "a-b.pdf", "folder: a name fits 255 bytes at a whole character, no slash")
+
+    // File to file, as the app does it, and a rename in place.
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("favilla-folder-test-\(UInt32.random(in: 0...UInt32.max))")
+    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    let src = dir.appendingPathComponent("in.bin"), box = dir.appendingPathComponent("box"), back = dir.appendingPathComponent("out.bin")
+    try? three.write(to: src)
+    let wrote = try? SealedFolder.sealFile(from: src, to: box, key: key, fileId: fileId, name: "in.bin", added: added)
+    check(wrote == 150_000 && SealedFolder.readMeta(box, key: key)?.meta == SealedFolder.Meta(name: "in.bin", size: 150_000, added: added), "folder: a file sealed from disk, its name read from the first 1 KB")
+    check((try? SealedFolder.openFile(from: box, to: nil, key: key))?.plain == three, "folder: the sealed file opened into memory")
+    check((try? SealedFolder.openFile(from: box, to: nil, key: key, limit: 100_000)) == nil, "folder: a file over the limit is not loaded into memory")
+    _ = try? SealedFolder.openFile(from: box, to: back, key: key)
+    check((try? Data(contentsOf: back)) == three, "folder: the sealed file opened to disk")
+    try? SealedFolder.rename(box, key: key, to: "Title deed.bin")
+    check(SealedFolder.readMeta(box, key: key)?.meta.name == "Title deed.bin" && (try? SealedFolder.openFile(from: box, to: nil, key: key))?.plain == three, "folder: renamed in place, the contents untouched")
+    try? FileManager.default.removeItem(at: dir)
+}
+
 print(failures == 0 ? "ALL PASSED" : "\(failures) FAILED")
 exit(failures == 0 ? 0 : 1)

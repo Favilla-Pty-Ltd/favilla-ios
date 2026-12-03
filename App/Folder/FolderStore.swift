@@ -431,7 +431,8 @@ final class FolderStore: ObservableObject {
     static let thumbLimit = 80 * 1024 * 1024
 
     func thumb(_ item: Item) async -> UIImage? {
-        guard item.kind == .image || item.kind == .pdf, let key else { return nil }
+        // Pictures only: a PDF's first page at this size is a white square that says nothing.
+        guard item.kind == .image, let key else { return nil }
         if let t = thumbs[item.id] { return t }
         let from = url(item), kept = thumbsDir.appendingPathComponent(item.id)
         let kind = item.kind, side = Self.thumbSide, limit = Self.thumbLimit

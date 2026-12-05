@@ -24,8 +24,29 @@ private func label(_ s: String) -> some View { Text(s.uppercased()).font(Brand.l
 private func note(_ s: String) -> some View { Text(s).font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true) }
 
 private func kindText(_ d: Descriptor) -> String {
-    if d.isAddressOnly { return "Address-only · KEY \(d.fingerprint.hex)" }
-    return d.isMultisig ? "\(d.threshold) of \(d.keys.count) multisig" : "Full key (xpub) · KEY \(d.fingerprint.hex)"
+    if d.isAddressOnly { return "Single sig (private) · KEY \(d.fingerprint.hex)" }
+    return d.isMultisig ? "\(d.threshold) of \(d.keys.count) multisig" : "Single sig (xpub) · KEY \(d.fingerprint.hex)"
+}
+
+/// The wallet kinds' symbols (5 Dec 2026): a key, a key in a shield, keys on a ring.
+/// Made by scripts/make_btc_icons.py; the key, shield and history clock are Lucide's (App/lucide-LICENSE.txt).
+private func kindIcon(_ d: Descriptor) -> String { d.isAddressOnly ? "BtcKeyShield" : d.isMultisig ? "BtcKeyRing" : "BtcKey" }
+
+/// A symbol in its tile: one of the app's own (by asset name) or an SF Symbol.
+private struct IconTile: View {
+    let name: String
+    var system = false
+    var size: CGFloat = 48
+    var tint: Color = Brand.brass
+    var ground: Color = Brand.bg
+    var body: some View {
+        Group {
+            if system { Image(systemName: name).font(.system(size: size * 0.44, weight: .medium)) }
+            else { Image(name).resizable().scaledToFit().frame(width: size * 0.62, height: size * 0.62) }
+        }
+        .foregroundStyle(tint).frame(width: size, height: size).background(ground)
+        .clipShape(RoundedRectangle(cornerRadius: size * 0.25)).accessibilityHidden(true)
+    }
 }
 
 /// The KEY lists its batches by the numbers they hold: "0 to 99", "100 to 199"...
@@ -106,12 +127,15 @@ struct BitcoinHome: View {
     private func walletCard(_ w: BitcoinWallet) -> some View {
         let v = store.view(w)
         return VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text(w.name).font(Brand.font(18, .bold)).foregroundStyle(Brand.ink).lineLimit(1)
+            HStack(spacing: 12) {
+                if let d = w.parsed { IconTile(name: kindIcon(d), size: 44) }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(w.name).font(Brand.font(18, .bold)).foregroundStyle(Brand.ink).lineLimit(1)
+                    Text(w.parsed.map(kindText) ?? "Unreadable wallet").font(Brand.small).foregroundStyle(Brand.grey).lineLimit(1).minimumScaleFactor(0.8)
+                }
                 Spacer()
                 Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(Brand.grey)
             }
-            Text(w.parsed.map(kindText) ?? "Unreadable wallet").font(Brand.small).foregroundStyle(Brand.grey)
             BTCText(sats: v?.balance ?? 0, size: 24)
             if w.data.syncedAt == 0 { Text("Not read from the server yet").font(Brand.small).foregroundStyle(Brand.faint) }
         }
@@ -198,9 +222,11 @@ struct AddWallet: View {
     var body: some View {
         switch step {
         case .scanBatch:
-            QRScanner(hint: "On the KEY: BITCOIN > Wallets > Single-sig > Send addresses, then 0 to 99. Hold the iPhone on the moving code until it is read.", onResult: gotBatch, onCancel: { step = .choose })
+            QRScanner(hint: "On the KEY: BITCOIN > Wallets > Single-sig > Send addresses, then 0 to 99. Hold the iPhone on the moving code until it is read.",
+                      more: "The KEY sends 100 of its addresses and no key. This iPhone can see those addresses and nothing else: no xpub, and no public key until a coin is spent. Fetch more from the KEY when they run low.", onResult: gotBatch, onCancel: { step = .choose })
         case .scanSingle:
-            QRScanner(hint: "On the KEY: BITCOIN > Wallets > Single-sig > Export watch-only. Scan the first page.", onResult: gotSingle, onCancel: { step = .choose })
+            QRScanner(hint: "On the KEY: BITCOIN > Wallets > Single-sig > Export watch-only. Scan the first page.",
+                      more: "The KEY sends its account key (xpub). It shows this iPhone every address and public key the wallet will ever have. Simpler, and what Sparrow uses.", onResult: gotSingle, onCancel: { step = .choose })
         case .scanCosigner:
             QRScanner(hint: "On the KEY: BITCOIN > WALLETS > Export cosigner key. Scan the first page.", onResult: gotCosigner, onCancel: { step = .multisig })
         case .scanImport:
@@ -218,27 +244,29 @@ struct AddWallet: View {
         }
     }
 
-    private func option(_ title: String, _ text: String, _ go: @escaping () -> Void) -> some View {
+    private func option(_ icon: String, system: Bool = false, _ title: String, _ text: String, tag: String? = nil, _ go: @escaping () -> Void) -> some View {
         Button(action: go) {
-            HStack(spacing: 12) {
+            HStack(spacing: 14) {
+                IconTile(name: icon, system: system)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(title).font(Brand.font(17, .semibold)).foregroundStyle(Brand.ink)
+                    Text(title).font(Brand.font(17, .bold)).foregroundStyle(Brand.ink)
                     Text(text).font(Brand.small).foregroundStyle(Brand.grey).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                    if let tag { Text(tag).font(Brand.label).tracking(1.5).foregroundStyle(Brand.brass) }
                 }
-                Spacer()
+                Spacer(minLength: 0)
                 Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(Brand.grey)
             }
-            .padding(16).background(Brand.card).clipShape(RoundedRectangle(cornerRadius: 14))
+            .padding(14).background(Brand.card).clipShape(RoundedRectangle(cornerRadius: 14))
             .overlay(RoundedRectangle(cornerRadius: 14).stroke(Brand.line, lineWidth: 1))
         }.buttonStyle(.plain)
     }
 
     @ViewBuilder private var choose: some View {
-        option("Your KEY's wallet: addresses only", "The KEY sends 100 of its addresses and no key. This iPhone can see those addresses and nothing else: no xpub, and no public key until a coin is spent. Fetch more from the KEY when they run low.") { problem = nil; step = .scanBatch }
-        option("Your KEY's wallet: full key (xpub)", "The KEY sends its account key. It shows this iPhone every address and public key the wallet will ever have. Simpler, and what Sparrow uses.") { problem = nil; step = .scanSingle }
-        option("A new multisig wallet", "Several signers, any m of n to spend: KEYs, or other signing devices. Each one shows its cosigner key.") { problem = nil; step = .multisig }
-        option("A wallet made elsewhere", "Scan a descriptor or a multisig file from Sparrow or another wallet app.") { problem = nil; step = .scanImport }
-        option("Paste a descriptor", "wpkh([fingerprint/84h/0h/0h]xpub...) or wsh(sortedmulti(...)).") { problem = nil; step = .paste }
+        option("BtcKeyShield", "Single sig (private)", "Your KEY sends addresses, never a key. Quantum hygiene: no public key leaves the KEY until a coin is spent.", tag: "RECOMMENDED") { problem = nil; step = .scanBatch }
+        option("BtcKey", "Single sig (xpub)", "Your KEY sends its full account key. Shows every address. What Sparrow uses.") { problem = nil; step = .scanSingle }
+        option("BtcKeyRing", "Multisig", "Several signers, any m of n to spend.") { problem = nil; step = .multisig }
+        option("square.and.arrow.down", system: true, "Made elsewhere", "Scan a wallet from Sparrow or another app.") { problem = nil; step = .scanImport }
+        option("doc.on.clipboard", system: true, "Paste a descriptor", "wpkh(...) or wsh(sortedmulti(...)).") { problem = nil; step = .paste }
     }
 
     @ViewBuilder private var multisig: some View {
@@ -248,7 +276,7 @@ struct AddWallet: View {
         }
         Panel {
             label("Signers")
-            if cosigners.isEmpty { note("None yet. Add each signer's cosigner key, 2 to 7 of them.") }
+            if cosigners.isEmpty { note("None yet. Add each signer's cosigner key, 2 to 7 of them: KEYs, or other signing devices. Each one shows its cosigner key.") }
             ForEach(Array(cosigners.enumerated()), id: \.offset) { i, k in
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
@@ -337,7 +365,7 @@ struct WalletPage: View {
     let id: UUID
     @ObservedObject private var store = BitcoinStore.shared
     @Environment(\.dismiss) private var dismiss
-    enum Tab: String, CaseIterable { case history = "Transactions", receive = "Receive", send = "Send", coins = "Coins" }
+    enum Tab: String, CaseIterable { case history = "History", receive = "Receive", send = "Send", coins = "Coins" }
     @State private var tab: Tab = (Demo.mode == "btc-receive" || Demo.mode?.hasPrefix("btc-address") == true) ? .receive : Demo.mode?.hasPrefix("btc-send") == true ? .send : Demo.mode == "btc-wallet-coins" ? .coins : .history
     @State private var chosen = Set<String>()         // coin control: empty means every coin
     @State private var showInfo = Demo.mode == "btc-wallet-info" || Demo.mode == "btc-only-info"
@@ -347,6 +375,8 @@ struct WalletPage: View {
     @State private var moving = Demo.mode == "btc-send-move"   // Send is set up to move the exposed coins to a fresh address
     @State private var fetching = false               // scanning the next batch of addresses from the KEY
     @State private var batchNote: String?
+    @State private var showLow = Demo.mode == "btc-only-wallet"                // the addresses chip was tapped: its panel is open
+    @State private var showExposed = Demo.mode == "btc-wallet-coins"   // the exposed chip was tapped: its panel is open
 
     private var wallet: BitcoinWallet? { store.wallets.first { $0.id == id } }
 
@@ -393,8 +423,11 @@ struct WalletPage: View {
     private func page(_ w: BitcoinWallet, _ d: Descriptor, _ v: WalletView) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                HStack(spacing: 10) {
+                    IconTile(name: kindIcon(d), size: 36, ground: Brand.card)
+                    Text(kindText(d)).font(Brand.small).foregroundStyle(Brand.grey).lineLimit(1).minimumScaleFactor(0.8)
+                }
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(kindText(d)).font(Brand.small).foregroundStyle(Brand.grey)
                     BTCText(sats: v.balance)
                     HStack(spacing: 6) {
                         Text("\(Amount.sats(v.balance)) sats" + (store.fiat(v.balance).map { " · " + $0 } ?? "")).font(Brand.small).foregroundStyle(Brand.grey)
@@ -420,10 +453,10 @@ struct WalletPage: View {
                         Button("Show the QR code") { showInfo = true }.font(Brand.font(15, .semibold)).foregroundStyle(Brand.brass)
                     }
                 }
+                chips(d, v)
                 if let set = d.addresses { addressesPanel(set, v) }
-                if !v.exposedCoins.isEmpty && !moving { exposedPanel(v) }
-                Picker("", selection: $tab) { ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented)
-                    .onChange(of: tab) { _, now in if now != .send && moving { moving = false; chosen = [] } }
+                if !v.exposedCoins.isEmpty && !moving && showExposed { exposedPanel(v) }
+                tabBar.onChange(of: tab) { _, now in if now != .send && moving { moving = false; chosen = [] } }
                 switch tab {
                 case .history: history(v)
                 case .receive: receive(d, v)
@@ -433,6 +466,70 @@ struct WalletPage: View {
                 }
             }
             .padding(20)
+        }
+    }
+
+    /// The small flags under the balance (5 Dec 2026): addresses left, coins behind an exposed key. A tap opens the words and buttons.
+    @ViewBuilder private func chips(_ d: Descriptor, _ v: WalletView) -> some View {
+        let exposed: Int = moving ? 0 : v.exposedCoins.count
+        if d.addresses != nil || exposed > 0 {
+            HStack(spacing: 8) {
+                if let set = d.addresses {
+                    let left: Int = set.unused(change: false, from: v.nextReceive)
+                    let low: Bool = left < AddressSet.lowReceive || set.unused(change: true, from: v.nextChange) < AddressSet.lowChange
+                    let text: String = left == 1 ? "1 address left" : "\(left) addresses left"
+                    chip("list.number", text, alert: low, open: showLow) { showLow.toggle() }
+                }
+                if exposed > 0 {
+                    let text: String = exposed == 1 ? "1 coin exposed" : "\(exposed) coins exposed"
+                    chip("eye", text, alert: true, open: showExposed) { showExposed.toggle() }
+                }
+                Spacer(minLength: 0)
+            }
+        }
+    }
+
+    private func chip(_ symbol: String, _ text: String, alert: Bool, open: Bool, _ go: @escaping () -> Void) -> some View {
+        let tint: Color = alert ? Brand.danger : Brand.brass
+        let edge: Color = alert ? Brand.danger.opacity(0.45) : Brand.line
+        return Button(action: go) {
+            HStack(spacing: 8) {
+                Image(systemName: symbol).font(.system(size: 14, weight: .semibold)).foregroundStyle(tint)
+                Text(text).font(Brand.font(13, .semibold)).foregroundStyle(Brand.ink).lineLimit(1)
+                Image(systemName: open ? "chevron.up" : "chevron.down").font(.system(size: 10, weight: .bold)).foregroundStyle(Brand.grey)
+            }
+            .padding(.horizontal, 12).frame(minHeight: 44).background(Brand.card).clipShape(Capsule()).overlay(Capsule().stroke(edge, lineWidth: 1))
+        }
+        .buttonStyle(.plain).accessibilityHint(open ? "Hides the details" : "Shows the details")
+    }
+
+    private var tabBar: some View {
+        HStack(spacing: 4) {
+            ForEach(Tab.allCases, id: \.self) { t in tabButton(t) }
+        }
+        .padding(6).background(Brand.card).clipShape(RoundedRectangle(cornerRadius: 14))
+    }
+
+    private func tabButton(_ t: Tab) -> some View {
+        let on: Bool = tab == t
+        let traits: AccessibilityTraits = on ? .isSelected : []
+        return Button { tab = t } label: {
+            VStack(spacing: 4) {
+                tabIcon(t).foregroundStyle(on ? Brand.brass : Brand.grey)
+                Text(t.rawValue).font(Brand.font(12, on ? .bold : .semibold)).foregroundStyle(on ? Brand.ink : Brand.grey)
+            }
+            .frame(maxWidth: .infinity, minHeight: 56).background(on ? Brand.line : Color.clear)
+            .clipShape(RoundedRectangle(cornerRadius: 10)).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).accessibilityAddTraits(traits)
+    }
+
+    @ViewBuilder private func tabIcon(_ t: Tab) -> some View {
+        switch t {
+        case .history: Image("BtcHistory").resizable().scaledToFit().frame(width: 20, height: 20)
+        case .receive: Image(systemName: "arrow.down.left").font(.system(size: 16, weight: .semibold)).frame(width: 20, height: 20)
+        case .send: Image(systemName: "arrow.up.right").font(.system(size: 16, weight: .semibold)).frame(width: 20, height: 20)
+        case .coins: Image("BtcCoins").resizable().scaledToFit().frame(width: 20, height: 20)
         }
     }
 
@@ -451,13 +548,14 @@ struct WalletPage: View {
         let receiveLeft = set.unused(change: false, from: v.nextReceive)
         let changeLeft = set.unused(change: true, from: v.nextChange)
         let low = receiveLeft < AddressSet.lowReceive || changeLeft < AddressSet.lowChange
-        if low || batchNote != nil {
+        let out = receiveLeft == 0 || changeLeft == 0
+        // Out of addresses is never hidden behind the chip; nor is what the last scan said.
+        if showLow || out || batchNote != nil {
+            let title: String = out ? "Out of addresses" : low ? "Running low on addresses" : "Addresses from the KEY"
             Panel {
-                if low {
-                    Text(receiveLeft == 0 || changeLeft == 0 ? "Out of addresses" : "Running low on addresses").font(Brand.font(16, .semibold)).foregroundStyle(Brand.ink)
-                    note(lowText(receiveLeft, changeLeft, set.nextBatch))
-                    Button("Scan the next batch") { batchNote = nil; fetching = true }.font(Brand.font(15, .semibold)).foregroundStyle(Brand.brass)
-                }
+                Text(title).font(Brand.font(16, .semibold)).foregroundStyle(Brand.ink)
+                note(lowText(receiveLeft, changeLeft, set.nextBatch))
+                Button("Scan the next batch") { batchNote = nil; fetching = true }.font(Brand.font(15, .semibold)).foregroundStyle(Brand.brass)
                 if let b = batchNote { note(b) }
             }
         }
@@ -519,8 +617,8 @@ struct WalletPage: View {
                     if i > 0 { Divider().overlay(Brand.line) }
                     Button { tapped = r.txid } label: {
                     HStack(alignment: .center, spacing: 12) {
-                        Image(systemName: r.delta >= 0 ? "arrow.down.left" : "arrow.up.right").font(.system(size: 14, weight: .bold))
-                            .foregroundStyle(r.delta >= 0 ? Brand.good : Brand.ink).frame(width: 30, height: 30).background(Brand.bg).clipShape(Circle())
+                        Image(systemName: rowSymbol(r.height, r.delta)).font(.system(size: 14, weight: .bold))
+                            .foregroundStyle(rowTint(r.height, r.delta)).frame(width: 30, height: 30).background(Brand.bg).clipShape(Circle())
                         VStack(alignment: .leading, spacing: 2) {
                             Text(r.height == 0 ? "Unconfirmed" : when(r.time)).font(Brand.font(15, .semibold)).foregroundStyle(r.height == 0 ? Brand.brass : Brand.ink)
                             Text(r.height == 0 ? "Waiting for a block" : r.confirmations < 6 ? "\(r.confirmations) of 6 confirmations" : String(r.txid.prefix(10)) + "…").font(Brand.small).foregroundStyle(Brand.grey)
@@ -540,6 +638,17 @@ struct WalletPage: View {
             .background(Brand.card).clipShape(RoundedRectangle(cornerRadius: 14))
             note("Tap a transaction to open it in mempool.space or copy its id.")
         }
+    }
+
+    /// A row's symbol: a clock while it waits for a block, then the arrow in or out.
+    private func rowSymbol(_ height: Int, _ delta: Int64) -> String {
+        if height == 0 { return "clock" }
+        return delta >= 0 ? "arrow.down.left" : "arrow.up.right"
+    }
+
+    private func rowTint(_ height: Int, _ delta: Int64) -> Color {
+        if height == 0 { return Brand.brass }
+        return delta >= 0 ? Brand.good : Brand.ink
     }
 
     private func when(_ t: Int?) -> String {
@@ -760,7 +869,7 @@ struct WalletInfo: View {
                         Panel {
                             label("Addresses on this iPhone")
                             Text("\(set.receive.count) receive · \(set.change.count) change").font(Brand.font(16, .semibold)).foregroundStyle(Brand.ink)
-                            note("An address-only wallet. The KEY sent these addresses and no key: this iPhone holds no xpub, and learns an address's public key only when a coin is spent from it. It cannot work out any other address. Fetch more from the KEY when they run low.")
+                            note("Single sig (private): an address-only wallet. The KEY sent these addresses and no key: this iPhone holds no xpub, and learns an address's public key only when a coin is spent from it. It cannot work out any other address. Fetch more from the KEY when they run low.")
                         }
                     } else {
                     Panel {
@@ -768,7 +877,7 @@ struct WalletInfo: View {
                         Text(wallet.descriptor).font(Brand.font(12)).foregroundStyle(Brand.grey).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                         Button("Copy") { UIPasteboard.general.string = wallet.descriptor }.font(Brand.font(15, .semibold)).foregroundStyle(Brand.brass)
                         note("Public keys only: it shows this wallet's balance to whoever has it, and cannot spend. It opens the same wallet in Sparrow.")
-                        if !d.isMultisig { note("This is the wallet's full key (xpub): it shows this iPhone, and anyone who gets a copy, every address and public key the wallet will ever have. An address-only wallet holds none of that.") }
+                        if !d.isMultisig { note("This is the wallet's full key (xpub): it shows this iPhone, and anyone who gets a copy, every address and public key the wallet will ever have. A Single sig (private) wallet holds none of that.") }
                     }
                     }
                 }

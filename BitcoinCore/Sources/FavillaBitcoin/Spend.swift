@@ -12,6 +12,10 @@ public struct Coin: Equatable {
     public var index: UInt32
     public var height: Int             // 0 while unconfirmed
     public var previousTx: Data?       // the whole transaction that made it, when the wallet has it
+    /// The coin sits on an address the wallet has already spent from, so the
+    /// public key behind it (every cosigner's, in a multisig) is on the chain.
+    /// Set by WalletView; a hand-made coin is not marked.
+    public var exposed = false
     public init(txid: String, vout: UInt32, value: UInt64, change: Bool, index: UInt32, height: Int = 0, previousTx: Data? = nil) {
         self.txid = txid; self.vout = vout; self.value = value; self.change = change; self.index = index; self.height = height; self.previousTx = previousTx
     }

@@ -324,6 +324,7 @@ struct WalletPage: View {
     @State private var receiveIndex: UInt32?
     @State private var tapped: String?                // a transaction row was tapped: its id
     @State private var showAddresses = Demo.mode == "btc-addresses" || Demo.mode == "btc-address-search"
+    @State private var moving = Demo.mode == "btc-send-move"   // Send is set up to move the exposed coins to a fresh address
 
     private var wallet: BitcoinWallet? { store.wallets.first { $0.id == id } }
 
@@ -352,7 +353,14 @@ struct WalletPage: View {
                 AddressBook(wallet: w, descriptor: d, view: v) { i in receiveIndex = i; showAddresses = false; tab = .receive }
             }
         }
-        .task { await store.refreshPrice(); if wallet?.data.syncedAt == 0 { await store.sync(id) } }
+        .task {
+            // Sample run: the exposed coin chosen, Send set up to move it.
+            if Demo.mode == "btc-send-move", let w = wallet, let v = store.view(w) {
+                let ids: [String] = v.exposedCoins.map { $0.id }
+                chosen = Set<String>(ids)
+            }
+            await store.refreshPrice(); if wallet?.data.syncedAt == 0 { await store.sync(id) }
+        }
     }
 
     private func page(_ w: BitcoinWallet, _ d: Descriptor, _ v: WalletView) -> some View {
@@ -385,15 +393,53 @@ struct WalletPage: View {
                         Button("Show the QR code") { showInfo = true }.font(Brand.font(15, .semibold)).foregroundStyle(Brand.brass)
                     }
                 }
+                if !v.exposedCoins.isEmpty && !moving { exposedPanel(v) }
                 Picker("", selection: $tab) { ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented)
+                    .onChange(of: tab) { _, now in if now != .send && moving { moving = false; chosen = [] } }
                 switch tab {
                 case .history: history(v)
                 case .receive: receive(d, v)
-                case .send: SendFlow(wallet: w, descriptor: d, view: v, chosen: $chosen, onSent: { tab = .history; chosen = []; Task { await store.sync(id) } })
+                case .send: SendFlow(wallet: w, descriptor: d, view: v, chosen: $chosen, moveTo: moving ? v.nextReceive : nil,
+                                     onSent: { tab = .history; chosen = []; moving = false; Task { await store.sync(id) } })
                 case .coins: coins(v)
                 }
             }
             .padding(20)
+        }
+    }
+
+    /// The coins that sit behind a public key the chain has already seen (5 Dec 2026).
+    /// The KEY signs for 8 coins at a time, so a move takes the 8 largest.
+    private func exposedToMove(_ v: WalletView) -> [Coin] {
+        Array(v.exposedCoins.sorted { $0.value > $1.value }.prefix(PSBT.limitInputs))
+    }
+
+    private func exposedPanel(_ v: WalletView) -> some View {
+        let all = v.exposedCoins
+        let total: UInt64 = all.reduce(0) { $0 + $1.value }
+        let title = all.count == 1 ? "1 coin needs attention" : "\(all.count) coins need attention"
+        let one = all.count == 1
+        let sits: String = one ? "It sits on an address" : "They sit on addresses"
+        let it: String = one ? "it" : "them"
+        let amount: String = Amount.btc(total)
+        let why: String = "\(sits) this wallet has already spent from, so the public key is on the blockchain for anyone to read. \(amount) BTC. Moving \(it) to a fresh address puts \(it) behind a key nobody has seen."
+        return Panel {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 14)).foregroundStyle(Brand.danger)
+                Text(title).font(Brand.font(16, .semibold)).foregroundStyle(Brand.ink)
+            }
+            note(why)
+            if all.count > PSBT.limitInputs { note("The KEY signs for \(PSBT.limitInputs) coins at a time: a move takes the \(PSBT.limitInputs) largest, then the rest.") }
+            HStack(spacing: 18) {
+                Button("Move to a fresh address") {
+                    let ids: [String] = exposedToMove(v).map { $0.id }
+                    chosen = Set<String>(ids)
+                    moving = true
+                    tab = .send
+                }
+                .font(Brand.font(15, .semibold)).foregroundStyle(Brand.brass)
+                Button("Show the coins") { tab = .coins }.font(Brand.font(15, .semibold)).foregroundStyle(Brand.brass)
+            }
         }
     }
 
@@ -445,7 +491,7 @@ struct WalletPage: View {
         if let addr = d.address(change: false, index: index) {
             QRCard(text: "bitcoin:" + addr.uppercased())
             Panel {
-                label("Address " + String(index + 1) + (index == v.nextReceive ? " · unused" : index < v.nextReceive ? " · used before" : ""))
+                label("Address " + String(index + 1) + (index == v.nextReceive ? " · unused" : v.isSpentFrom(change: false, index: index) ? " · spent from" : index < v.nextReceive ? " · used before" : ""))
                 Text(addr).font(Brand.font(16, .semibold)).foregroundStyle(Brand.ink).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 18) {
                     Button("Copy") { UIPasteboard.general.string = addr }.font(Brand.font(15, .semibold)).foregroundStyle(Brand.brass)
@@ -453,6 +499,10 @@ struct WalletPage: View {
                     Button("All addresses") { showAddresses = true }.font(Brand.font(15, .semibold)).foregroundStyle(Brand.brass)
                 }
                 if index != v.nextReceive { Button("Back to the next unused address") { receiveIndex = nil }.font(Brand.font(15, .semibold)).foregroundStyle(Brand.brass) }
+            }
+            if v.isSpentFrom(change: false, index: index) {
+                Text("This wallet has spent from this address, so its public key is on the blockchain. Anything paid here sits behind a key that is already known. Use the next unused address.")
+                    .font(Brand.small).foregroundStyle(Brand.danger).fixedSize(horizontal: false, vertical: true)
             }
             if index >= v.nextReceive + UInt32(WalletSync.gap) {
                 Text(verbatim: "This address is more than \(WalletSync.gap) past the last one used. The wallet only looks \(WalletSync.gap) ahead, as other wallets do, so a payment here will not show in the balance until the addresses before it are used. The bitcoin would still be yours and the KEY could still spend it.")
@@ -475,6 +525,13 @@ struct WalletPage: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(Amount.btc(c.value)).font(Brand.font(15, .semibold)).monospacedDigit().foregroundStyle(Brand.ink)
                                 Text((c.change ? "Change \(c.index + 1)" : "Address \(c.index + 1)") + (c.height == 0 ? " · unconfirmed" : "")).font(Brand.small).foregroundStyle(Brand.grey)
+                                if c.exposed {
+                                    HStack(spacing: 5) {
+                                        Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 10))
+                                        Text("Public key exposed: this address has been spent from").font(Brand.small)
+                                    }
+                                    .foregroundStyle(Brand.danger)
+                                }
                             }
                             Spacer()
                             Text(String(c.txid.prefix(8)) + "…:\(c.vout)").font(Brand.small).foregroundStyle(Brand.faint)
@@ -485,6 +542,9 @@ struct WalletPage: View {
             }
             .background(Brand.card).clipShape(RoundedRectangle(cornerRadius: 14))
             if !chosen.isEmpty { Button("Use all coins again") { chosen = [] }.font(Brand.font(15, .semibold)).foregroundStyle(Brand.brass) }
+            note(v.exposedCoins.isEmpty
+                 ? "None of these coins has its public key on the blockchain: each sits on an address this wallet has never spent from."
+                 : "A coin is marked when its address has been spent from before. A spend publishes the address's public key, and the coin now sits behind that known key.")
         }
     }
 }
@@ -564,6 +624,9 @@ struct AddressBook: View {
                     Text(addr).font(Brand.font(13, .semibold)).foregroundStyle(Brand.ink).lineLimit(1).truncationMode(.middle)
                     Text(sats > 0 ? "\(Amount.btc(sats)) BTC here" : isUsed ? "Used before, empty now" : i == next ? "Next unused" : "Unused")
                         .font(Brand.small).foregroundStyle(sats > 0 ? Brand.good : i == next ? Brand.brass : Brand.grey)
+                    if view.isSpentFrom(change: change, index: i) {
+                        Text(sats > 0 ? "Spent from before: its public key is exposed" : "Spent from: do not reuse").font(Brand.small).foregroundStyle(Brand.danger)
+                    }
                 }
                 Spacer(minLength: 4)
                 Image(systemName: change ? "doc.on.doc" : "qrcode").font(.system(size: 14, weight: .semibold)).foregroundStyle(Brand.grey)
@@ -629,6 +692,8 @@ struct SendFlow: View {
     let descriptor: Descriptor
     let view: WalletView
     @Binding var chosen: Set<String>
+    /// Set when the chosen coins are being moved to the wallet's own receive address of this number (exposed keys, 5 Dec 2026).
+    var moveTo: UInt32? = nil
     var onSent: () -> Void
     @ObservedObject private var store = BitcoinStore.shared
 
@@ -663,6 +728,7 @@ struct SendFlow: View {
             }
         }
         .onAppear {
+            if let n = moveTo, let own = descriptor.address(change: false, index: n), step == .form { address = own; sendAll = true }
             if Demo.mode == "btc-send-review" || Demo.mode == "btc-send-sign", spend == nil { build(); if Demo.mode == "btc-send-sign", spend != nil { step = .sign } }
         }
         .fullScreenCover(isPresented: Binding(get: { step == .scan }, set: { if !$0 && step == .scan { step = .sign } })) {
@@ -674,7 +740,20 @@ struct SendFlow: View {
     }
 
     // The form
+    private var moveTitle: String { coins.count == 1 ? "Moving 1 exposed coin" : "Moving \(coins.count) exposed coins" }
+    private func moveNote(_ n: UInt32) -> String {
+        let what: String = coins.count == 1 ? "the coin" : "these coins"
+        return "To this wallet's own address \(n + 1), which has never been used. Everything in \(what) goes there, less the network fee. The KEY signs it like any payment."
+    }
+
     @ViewBuilder private var form: some View {
+        if let n = moveTo {
+            Panel {
+                Text(moveTitle).font(Brand.font(16, .semibold)).foregroundStyle(Brand.ink)
+                note(moveNote(n))
+                if coins.count > 1 { note("Moving several coins in one payment shows the world they belong to one wallet. To avoid that, go to Coins and move them one at a time.") }
+            }
+        }
         Panel {
             label("Pay to")
             TextField("bc1q...", text: $address, axis: .vertical).font(Brand.body).foregroundStyle(Brand.ink).textInputAutocapitalization(.never).autocorrectionDisabled().lineLimit(1...3)

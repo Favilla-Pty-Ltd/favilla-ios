@@ -209,6 +209,18 @@ func syncChecks(_ sp: Spend) async {
     check(view.balance == sp.changeValue && view.coins.count == 1 && view.coins[0].change && view.coins[0].index == 3, "after a payment: only the change is left")
     check(view.rows.first?.txid == spent.txid && view.rows.first?.delta == -Int64(200_000 + sp.fee) && view.rows.first?.fee == sp.fee, "the payment in the history, with its fee")
     check(view.nextChange == 4, "the next change address moves on")
+    // Exposed keys (5 Dec 2026): the payment spent from receive addresses 0 and 2, so their keys are on the chain.
+    check(view.spentFrom == ["0/0", "0/2"] && view.exposedCoins.isEmpty && !view.coins[0].exposed, "after a payment: the spent-from addresses are known, the fresh change is not exposed")
+    var late = BitcoinTx()
+    late.inputs = [TxIn(prevTxid: Data(repeating: 7, count: 32), vout: 0)]
+    late.outputs = [TxOut(value: 70_000, script: single.scriptPubKey(change: false, index: 0)!), TxOut(value: 30_000, script: single.scriptPubKey(change: false, index: 5)!)]
+    server.txs[late.txid] = (late.serialized(), 800_005)
+    try? await WalletSync.sync(single, &data, server, now: 3)
+    view = WalletView(single, data)
+    check(view.coins.count == 3 && view.exposedCoins.count == 1 && view.exposedCoins.first?.value == 70_000 && view.exposedCoins.first?.index == 0, "a payment to an address already spent from is an exposed coin")
+    check(view.coins.first { $0.index == 5 && !$0.change }?.exposed == false && view.isSpentFrom(change: false, index: 0) && !view.isSpentFrom(change: false, index: 5) && !view.isSpentFrom(change: true, index: 3), "a coin on a fresh address, and the change, are not exposed")
+    let sweep = try? Spend.make(wallet: single, coins: view.exposedCoins, payments: [.init(address: single.address(change: false, index: view.nextReceive)!, amount: 0)], feeRate: 2, changeIndex: view.nextChange, sendAll: true)
+    check(sweep?.inputs.count == 1 && sweep?.changeValue == 0 && sweep?.psbt.tx.outputs.count == 1 && (sweep?.psbt.tx.outputs.first?.value ?? 0) + (sweep?.fee ?? 0) == 70_000, "the exposed coin moves whole to the next fresh address")
     // Stored and read back
     if let enc = try? JSONEncoder().encode(data), let back = try? JSONDecoder().decode(WalletData.self, from: enc) { check(back == data, "the wallet's data stores and reads back") } else { check(false, "wallet data coding") }
     // Amounts

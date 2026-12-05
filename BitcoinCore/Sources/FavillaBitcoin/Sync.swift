@@ -113,6 +113,14 @@ public struct WalletView {
     public var unconfirmed: Int64 = 0      // the part of the balance not in a block yet (can be negative while a spend is pending)
     public var nextReceive: UInt32 = 0
     public var nextChange: UInt32 = 0
+    /// The wallet's addresses that have been spent from ("0/7" receive 7, "1/2" change 2):
+    /// a spend shows the public key, so anything paid there since sits behind a known key.
+    public var spentFrom: Set<String> = []
+
+    /// Coins on such an address (5 Dec 2026).
+    public var exposedCoins: [Coin] { coins.filter { $0.exposed } }
+    public static func addressKey(change: Bool, index: UInt32) -> String { "\(change ? 1 : 0)/\(index)" }
+    public func isSpentFrom(change: Bool, index: UInt32) -> Bool { spentFrom.contains(WalletView.addressKey(change: change, index: index)) }
 
     public init(_ d: Descriptor, _ data: WalletData) {
         nextReceive = UInt32(data.receiveUsed); nextChange = UInt32(data.changeUsed)
@@ -124,14 +132,24 @@ public struct WalletView {
         var txs = [String: (BitcoinTx, Int, Data)]()
         for (id, st) in data.txs { if let raw = Data(hex: st.raw), let t = BitcoinTx(raw) { txs[id] = (t, st.height, raw) } }
         var spent = Set<String>()
-        for (_, e) in txs { for i in e.0.inputs { spent.insert("\(i.prevTxidHex):\(i.vout)") } }
+        for (_, e) in txs {
+            for i in e.0.inputs {
+                spent.insert("\(i.prevTxidHex):\(i.vout)")
+                // A spend of one of our own outputs, in a block or still waiting: its address's key is public from here on.
+                if let prev = txs[i.prevTxidHex], Int(i.vout) < prev.0.outputs.count, let (change, index) = mine[prev.0.outputs[Int(i.vout)].script] {
+                    spentFrom.insert(WalletView.addressKey(change: change, index: index))
+                }
+            }
+        }
         for (id, e) in txs {
             var received: UInt64 = 0, sentFromUs: UInt64 = 0, allOurs = true, inputTotal: UInt64 = 0
             for (n, o) in e.0.outputs.enumerated() {
                 guard let (change, index) = mine[o.script] else { continue }
                 received += o.value
                 if !spent.contains("\(id):\(n)") {
-                    coins.append(Coin(txid: id, vout: UInt32(n), value: o.value, change: change, index: index, height: e.1, previousTx: e.2))
+                    var coin = Coin(txid: id, vout: UInt32(n), value: o.value, change: change, index: index, height: e.1, previousTx: e.2)
+                    coin.exposed = spentFrom.contains(WalletView.addressKey(change: change, index: index))
+                    coins.append(coin)
                 }
             }
             for i in e.0.inputs {

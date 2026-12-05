@@ -184,15 +184,25 @@ enum BitcoinDemo {
         guard let d = Descriptor(parse: single) else { return [] }
         var data = WalletData()
         data.tip = 926_010
-        func fund(_ index: UInt32, _ value: UInt64, _ height: Int, _ salt: UInt8) {
+        @discardableResult
+        func fund(_ index: UInt32, _ value: UInt64, _ height: Int, _ salt: UInt8) -> Data {
             var t = BitcoinTx()
             t.inputs = [TxIn(prevTxid: Data(repeating: salt, count: 32), vout: 0)]
             t.outputs = [TxOut(value: value, script: d.scriptPubKey(change: false, index: index) ?? Data())]
             data.txs[t.txid] = WalletData.StoredTx(raw: t.serialized().hex, height: height)
             if height > 0 { data.times[height] = 1_795_300_000 + (height - 925_000) * 600 }
+            return t.txidWire
         }
         fund(0, 1_250_000, 925_100, 1); fund(1, 310_000, 925_640, 2); fund(2, 84_000, 926_004, 3); fund(3, 42_000, 0, 4)
-        data.receiveUsed = 4
+        // Address 5 was paid, spent from, then paid again: that last coin sits behind a public key the chain has seen.
+        let first = fund(4, 200_000, 925_200, 5)
+        var out = BitcoinTx()
+        out.inputs = [TxIn(prevTxid: first, vout: 0)]
+        out.outputs = [TxOut(value: 199_000, script: Data([0x00, 0x14]) + Data(repeating: 0x5a, count: 20))]
+        data.txs[out.txid] = WalletData.StoredTx(raw: out.serialized().hex, height: 925_300)
+        data.times[925_300] = 1_795_300_000 + 300 * 600
+        fund(4, 95_000, 925_900, 6)
+        data.receiveUsed = 5
         data.syncedAt = 1_795_910_000
         return [BitcoinWallet(name: "Favilla KEY", descriptor: d.textWithChecksum, data: data)]
     }

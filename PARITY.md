@@ -50,6 +50,7 @@ The two apps are twins (see "The twin app" in CLAUDE.md). This list is kept the 
 | BITCOIN: multisig coordinator (create, register on each KEY, collect signatures) | yes | no | |
 | BITCOIN: send with coin control and fee choice, PSBT by animated QR, signatures checked before broadcast | yes | no | |
 | BITCOIN: Electrum server (own, or public with a warning), certificate pinned on first use | yes | no | |
+| BITCOIN: exposed keys (coins on an address already spent from are marked, with a move to a fresh address; 5 Dec 2026) | yes | no | Comes to Android with its BITCOIN mode; the check is in the wallet core, which carries over |
 | BITCOIN: taproot, several recipients, fee bumping, labels, Tor | no | no | |
 | Sample mode with screenshots in CI | yes | yes | |
 | Settings: find my KEY, forget pairing, Bluetooth log | yes | yes | |

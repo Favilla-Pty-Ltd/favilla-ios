@@ -24,6 +24,8 @@ public struct Coin: Equatable {
 
 public enum SpendProblem: Error, Equatable {
     case badAddress, nothingToSend, dust, notEnough(short: UInt64), tooManyInputs, tooManyOutputs, feeTooHigh
+    /// An address-only wallet has no unused change address left on this phone.
+    case needAddresses
     public var text: String {
         switch self {
         case .badAddress: return "That isn't a Bitcoin address this wallet can pay."
@@ -33,6 +35,7 @@ public enum SpendProblem: Error, Equatable {
         case .tooManyInputs: return "This payment needs more than 8 coins, and the KEY signs 8 at most. Send a smaller amount first, or pick larger coins."
         case .tooManyOutputs: return "The KEY signs 8 outputs at most."
         case .feeTooHigh: return "The fee would be more than a tenth of the payment. Lower the fee rate, or tick the box to allow it."
+        case .needAddresses: return "This iPhone has no unused change address left for this wallet. Fetch the next batch of addresses from the KEY, then send again."
         }
     }
 }
@@ -52,7 +55,7 @@ public struct Spend {
     /// Virtual size of one input and one output of this wallet, and of a payment output, for the fee.
     static func inputVsize(_ d: Descriptor) -> Double {
         switch d.kind {
-        case .wpkh: return 68
+        case .wpkh, .addressOnly: return 68
         case .wshSortedMulti(let m):
             // 41 non-witness bytes; witness: count, empty, m signatures (73 each), the script (1 + 34n + 2 with its length prefix)
             let n = d.keys.count
@@ -72,7 +75,10 @@ public struct Spend {
             guard let spk = Script.scriptPubKey(address: p.address, d.network) else { throw SpendProblem.badAddress }
             outs.append(TxOut(value: p.amount, script: spk))
         }
-        guard let changeScript = d.scriptPubKey(change: true, index: changeIndex) else { throw SpendProblem.badAddress }
+        // With everything sent there is no change, so a wallet that has run out of change addresses can still do that.
+        guard let changeScript = d.scriptPubKey(change: true, index: changeIndex) ?? (sendAll ? Data(count: 22) : nil) else {
+            throw d.isAddressOnly ? SpendProblem.needAddresses : SpendProblem.badAddress
+        }
         let rate = max(1, feeRate)
         let base = 10.5 + outs.reduce(0.0) { $0 + outputVsize($1.script) }
         let inV = inputVsize(d), chV = outputVsize(changeScript)
@@ -125,11 +131,14 @@ public struct Spend {
             p.inputs[k].witnessUtxo = TxOut(value: c.value, script: spk)
             p.inputs[k].witnessScript = d.witnessScript(change: c.change, index: c.index)
             p.inputs[k].derivations = derivations(c.change, c.index)
+            // No public key to key a derivation with: the KEY is pointed at the address instead, and derives it itself.
+            if d.isAddressOnly { p.inputs[k].hint = PSBT.hintValue(fingerprint: d.fingerprint, change: c.change, index: c.index) }
             if includePreviousTx { p.inputs[k].previousTx = c.previousTx }
         }
         if change > 0 {
             p.outputs[outs.count - 1].witnessScript = d.witnessScript(change: true, index: changeIndex)
             p.outputs[outs.count - 1].derivations = derivations(true, changeIndex)
+            if d.isAddressOnly { p.outputs[outs.count - 1].hint = PSBT.hintValue(fingerprint: d.fingerprint, change: true, index: changeIndex) }
         }
         let totalIn = chosen.reduce(UInt64(0)) { $0 + $1.value }, totalOut = outs.reduce(UInt64(0)) { $0 + $1.value }
         let paid = totalIn - totalOut

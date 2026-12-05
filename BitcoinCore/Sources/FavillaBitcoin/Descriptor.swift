@@ -53,11 +53,17 @@ final class ChainKeys: @unchecked Sendable {
 }
 
 public struct Descriptor: Equatable {
-    public enum Kind: Equatable { case wpkh, wshSortedMulti(Int) }
+    /// addressOnly: no keys at all, only numbered addresses from the KEY (AddressOnly.swift).
+    public enum Kind: Equatable { case wpkh, wshSortedMulti(Int), addressOnly }
     public var kind: Kind
     public var keys: [DescriptorKey]
+    public var addresses: AddressSet?
 
     public init(kind: Kind, keys: [DescriptorKey]) { self.kind = kind; self.keys = keys }
+    public init(addresses: AddressSet) { kind = .addressOnly; keys = []; self.addresses = addresses }
+    public var isAddressOnly: Bool { kind == .addressOnly }
+    /// The KEY this wallet belongs to: its master key fingerprint (the first cosigner's, in a multisig).
+    public var fingerprint: Data { addresses?.fingerprint ?? keys.first?.fingerprint ?? Data(count: 4) }
     public var network: BitcoinNetwork { keys.first?.key.network ?? .mainnet }
     public var isMultisig: Bool { if case .wshSortedMulti = kind { return true }; return false }
     public var threshold: Int { if case .wshSortedMulti(let m) = kind { return m }; return 1 }
@@ -66,6 +72,8 @@ public struct Descriptor: Equatable {
     public var text: String {
         let ks = keys.map { $0.text + "/<0;1>/*" }
         switch kind {
+        // Not a descriptor anyone else reads: how this wallet keeps its addresses (the batch format, as hex).
+        case .addressOnly: return "fvab(\(addresses?.serialized.hex ?? ""))"
         case .wpkh: return "wpkh(\(ks[0]))"
         case .wshSortedMulti(let m): return "wsh(sortedmulti(\(m),\(ks.joined(separator: ","))))"
         }
@@ -81,7 +89,10 @@ public struct Descriptor: Equatable {
             t = body
         }
         t = t.replacingOccurrences(of: " ", with: "")
-        if t.hasPrefix("wpkh("), t.hasSuffix(")") {
+        if t.hasPrefix("fvab("), t.hasSuffix(")") {
+            guard let raw = Data(hex: String(t.dropFirst(5).dropLast(1))), let set = try? AddressSet(fvab: raw) else { return nil }
+            kind = .addressOnly; keys = []; addresses = set
+        } else if t.hasPrefix("wpkh("), t.hasSuffix(")") {
             guard let k = DescriptorKey(parse: String(t.dropFirst(5).dropLast(1))) else { return nil }
             kind = .wpkh; keys = [k]
         } else if t.hasPrefix("wsh(sortedmulti("), t.hasSuffix("))") {
@@ -98,6 +109,7 @@ public struct Descriptor: Equatable {
 
     /// The public keys at one address, in script order (sorted for multisig), each with the descriptor key it came from.
     public func derived(change: Bool, index: UInt32) -> [(pub: Data, from: DescriptorKey)]? {
+        if isAddressOnly { return nil }      // no public key is known until a coin is spent
         var out = [(Data, DescriptorKey)]()
         for k in keys {
             guard let c = ChainKeys.shared.chain(k.key, change)?.child(index) else { return nil }
@@ -118,6 +130,8 @@ public struct Descriptor: Equatable {
 
     public func scriptPubKey(change: Bool, index: UInt32) -> Data? {
         switch kind {
+        case .addressOnly:
+            return addresses?.program(change: change, index: index).map { Data([0x00, 0x14]) + $0 }
         case .wpkh:
             guard let k = derived(change: change, index: index)?.first else { return nil }
             return Data([0x00, 0x14]) + Hash.hash160(k.pub)

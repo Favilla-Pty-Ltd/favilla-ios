@@ -217,6 +217,9 @@ public extension PSBT {
                 for s in w.dropFirst().dropLast() { if let key = ms.keys.first(where: { verifies(input: k, pub: $0, sig: s) }) { sigs.append((pub: key, sig: s)) } }
             }
             for s in sigs where !inputs[k].partialSigs.contains(where: { $0.pub == s.pub }) {
+                // A single-key input: the key must be the one the address is made from. (An address-only
+                // wallet first learns the key here, so this is its only check of whose key it is.)
+                if let spk = spent(k)?.script, spk.count == 22, spk.first == 0x00, Hash.hash160(s.pub) != Data(spk.dropFirst(2)) { throw MergeProblem.badSignature(input: k) }
                 guard verifies(input: k, pub: s.pub, sig: s.sig) else { throw MergeProblem.badSignature(input: k) }
                 add.append((k, s.pub, s.sig))
             }

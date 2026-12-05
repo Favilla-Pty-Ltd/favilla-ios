@@ -228,6 +228,85 @@ func syncChecks(_ sp: Spend) async {
     check(Amount.parseBTC("0.0015") == 150_000 && Amount.parseBTC("1") == 100_000_000 && Amount.parseBTC("0,5") == 50_000_000 && Amount.parseBTC("0.000000001") == nil && Amount.parseBTC("abc") == nil && Amount.parseBTC(".5") == 50_000_000, "amounts read in")
 }
 
+// MARK: The address-only wallet (5 Dec 2026, firmware issue #113, docs/ADDRESS_ONLY_WALLET.md)
+
+/// Batch k as the KEY sends it, made here from the same test wallet's xpub.
+func batch(_ d: Descriptor, _ k: UInt32) -> Data {
+    var b = Data("FVAB".utf8) + Data([1, 0, 1, 0]) + d.keys[0].fingerprint + Data([2])
+    let segments: [(UInt8, UInt32, UInt32)] = [(0, k * 100, 100), (1, k * 20, 20)]
+    for (chain, first, count) in segments {
+        b.append(chain)
+        for s in 0..<4 { b.append(UInt8((first >> UInt32(8 * s)) & 0xFF)) }
+        b.append(UInt8(count & 0xFF)); b.append(UInt8(count >> 8))
+        for i in 0..<count { b.append(d.scriptPubKey(change: chain == 1, index: first + i)!.dropFirst(2)) }
+    }
+    return b
+}
+
+func addressWallet() -> Descriptor? { (try? AddressSet(fvab: batch(single, 0))).map { Descriptor(addresses: $0) } }
+
+func addressOnlyChecks(_ sp: Spend) async -> Spend? {
+    let b0 = batch(single, 0)
+    check(single.keys[0].fingerprint.hex == "73c5da0a" && b0.count == 2427 && Hash.sha256(b0).hex == "7a113e0de00f3428cda2032a017701fdc6d0bac807eae0addf494fb80c7a9eb5", "address-only: batch 0 is the KEY's test vector, byte for byte")
+    guard var set = try? AddressSet(fvab: b0), let aw = addressWallet() else { check(false, "address-only: the batch reads"); return nil }
+    check(set.receive.count == 100 && set.change.count == 20 && set.fingerprint.hex == "73c5da0a", "address-only: 100 receive and 20 change addresses")
+    check(aw.address(change: false, index: 0) == "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu" && aw.address(change: false, index: 100) == nil, "address-only: receive 1 is BIP-84's published address; nothing past the batch")
+    check((0..<100).allSatisfy { aw.scriptPubKey(change: false, index: UInt32($0)) == single.scriptPubKey(change: false, index: UInt32($0)) } && aw.derived(change: false, index: 0) == nil && aw.keys.isEmpty, "address-only: the same addresses as the xpub wallet, with no key in it")
+    check(set.serialized == b0 && Descriptor(parse: aw.textWithChecksum) == aw && aw.isAddressOnly && !aw.isMultisig, "address-only: kept and read back the same")
+    func refused(_ d: Data) -> AddressSet.Problem? { do { _ = try AddressSet(fvab: d); return nil } catch { return error as? AddressSet.Problem } }
+    var bad = b0; bad[0] = 0x58
+    var v2 = b0; v2[4] = 2
+    var net = b0; net[5] = 1
+    var scr = b0; scr[6] = 2
+    check(refused(bad) == .notABatch && refused(v2) == .version && refused(net) == .network && refused(scr) == .script, "address-only: a wrong magic, version, network or script is refused")
+    check(refused(b0.dropLast()) == .cutShort && refused(b0 + Data([0])) == .bytesLeftOver && refused(Data()) == .notABatch, "address-only: a batch cut short, or with bytes left over, is refused")
+    // A later batch adds numbers; the same number with another address refuses the whole batch
+    check(set.nextBatch == 1 && set.unused(change: false, from: 85) == 15 && set.unused(change: true, from: 18) == 2, "address-only: what is left, and which batch to fetch next")
+    if let b1 = try? AddressSet(fvab: batch(single, 1)) { try? set.merge(b1) }
+    check(set.receive.count == 200 && set.change.count == 40 && set.nextBatch == 2 && set.receive[150] != nil, "address-only: batch 1 adds the next hundred")
+    check((try? AddressSet(fvab: set.serialized)) == set && set.serialized.count == 13 + 2 * 7 + 240 * 20, "address-only: two batches are kept as two runs")
+    var twisted = b0; twisted[20 + 5 * 20] ^= 1
+    let before = set
+    var threw: AddressSet.Problem?
+    if let t = try? AddressSet(fvab: twisted) { do { try set.merge(t) } catch { threw = error as? AddressSet.Problem } }
+    check(threw == .conflict(change: false, index: 5) && set == before, "address-only: a batch that changes an address is refused whole")
+    var stranger = b0; stranger[8] ^= 1
+    var threw2: AddressSet.Problem?
+    if let t = try? AddressSet(fvab: stranger) { do { try set.merge(t) } catch { threw2 = error as? AddressSet.Problem } }
+    check(threw2 == .otherKey && set == before, "address-only: another KEY's batch is refused")
+
+    // The same payment as the xpub wallet's: the same transaction, pointed at by hints instead of public keys
+    guard let ap = try? Spend.make(wallet: aw, coins: coinsSingle, payments: [.init(address: payTo, amount: 200_000)], feeRate: 5, changeIndex: 3) else { check(false, "address-only: making the payment"); return nil }
+    check(ap.psbt.tx == sp.psbt.tx && ap.fee == sp.fee, "address-only: the payment is the same transaction as the xpub wallet's")
+    check(PSBT.hintKey.hex == "fc07464156494c4c4101" && ap.psbt.inputs.allSatisfy { $0.derivations.isEmpty && $0.witnessUtxo != nil && $0.previousTx != nil }, "address-only: no public key leaves the phone in the PSBT")
+    check(ap.psbt.inputs[0].hint?.hex == "73c5da0a" + "00000000" + "00000000" && ap.psbt.inputs[1].hint?.hex == "73c5da0a" + "00000000" + "02000000", "address-only: each input points the KEY at its address")
+    check(ap.psbt.outputs.last?.hint?.hex == "73c5da0a" + "01000000" + "03000000" && ap.psbt.outputs.first?.hint == nil && ap.psbt.outputs.last?.derivations.isEmpty == true, "address-only: the change output points at change address 4, the payment at nothing")
+    check(PSBT(ap.psbt.serialized) == ap.psbt && PSBT(ap.psbt.serialized)?.inputs[1].hint == ap.psbt.inputs[1].hint, "address-only: the PSBT reads back with its hints")
+    var twice = ap.psbt; twice.inputs[0].hint = PSBT.hintValue(fingerprint: Data([1, 2, 3, 4]), change: true, index: 9)
+    check(twice.inputs[0].hint?.hex == "01020304" + "01000000" + "09000000" && twice.serialized.count == ap.psbt.serialized.count, "address-only: setting a hint again replaces it, never adds a second")
+    func problem(_ f: () throws -> Spend) -> SpendProblem? { do { _ = try f(); return nil } catch { return error as? SpendProblem } }
+    check(problem { try Spend.make(wallet: aw, coins: coinsSingle, payments: [.init(address: payTo, amount: 200_000)], feeRate: 5, changeIndex: 20) } == .needAddresses, "address-only: no change address left is said plainly")
+    let all = try? Spend.make(wallet: aw, coins: coinsSingle, payments: [.init(address: payTo, amount: 0)], feeRate: 5, changeIndex: 20, sendAll: true)
+    check(all?.changeValue == 0 && all?.psbt.tx.outputs.count == 1 && all?.psbt.outputs[0].hint == nil, "address-only: everything can still be sent with no change address left")
+
+    // Read from the server like any wallet, stopping at the last address held
+    let server = FakeServer()
+    server.txs[fundId[0]] = (fund[0], 800_000); server.txs[fundId[1]] = (fund[1], 800_001)
+    var data = WalletData()
+    try? await WalletSync.sync(aw, &data, server, now: 1)
+    let view = WalletView(aw, data)
+    check(view.balance == 240_000 && view.coins.count == 2 && view.nextReceive == 3 && view.nextChange == 0, "address-only: balance and coins from the server")
+    check(server.calls.filter { $0 == "blockchain.scripthash.get_history" }.count == 23 + 20, "address-only: the scan asks about the addresses held and no others")
+    var few = AddressSet(fingerprint: set.fingerprint)
+    for i in 0..<10 { few.receive[UInt32(i)] = set.receive[UInt32(i)] }
+    let quiet = FakeServer(); quiet.txs[fundId[0]] = (fund[0], 800_000); quiet.txs[fundId[1]] = (fund[1], 800_001)
+    var fd = WalletData()
+    var ok = true
+    do { try await WalletSync.sync(Descriptor(addresses: few), &fd, quiet, now: 1) } catch { ok = false }
+    check(ok && quiet.calls.filter { $0 == "blockchain.scripthash.get_history" }.count == 10 && fd.receiveUsed == 3, "address-only: with ten addresses held, ten are asked about")
+    return ap
+}
+
 guard var (sp, mp) = makeSpends() else { exit(1) }
 if args[3] == "emit" {
     units()
@@ -236,12 +315,25 @@ if args[3] == "emit" {
     Task { await syncChecks(spCopy); done.signal() }
     done.wait()
     spendChecks(sp, mp)
+    let addrDone = DispatchSemaphore(value: 0)
+    Task { if let ap = await addressOnlyChecks(spCopy) { write("addr.psbt", ap.psbt.base64) }; addrDone.signal() }
+    addrDone.wait()
     write("single.psbt", sp.psbt.base64)
     write("multi.psbt", mp.psbt.base64)
 } else {
     // The signers have answered (Tools/sign.py).
     guard let signed = PSBT(base64: read("single.signed")), let m1 = PSBT(base64: read("multi.signed1")), let m2 = PSBT(base64: read("multi.signed2")) else { print("FAIL: the signed PSBTs do not parse"); exit(1) }
     check(!sp.psbt.isFullySigned && sp.psbt.finalized() == nil, "nothing to broadcast before signing")
+    // The address-only wallet's payment, signed at the hinted addresses (Tools/sign.py, as the KEY does)
+    if let aw = addressWallet(), var ap = (try? Spend.make(wallet: aw, coins: coinsSingle, payments: [.init(address: payTo, amount: 200_000)], feeRate: 5, changeIndex: 3))?.psbt, let asigned = PSBT(base64: read("addr.signed")) {
+        check((try? ap.merge(asigned)) == 2 && ap.isFullySigned, "address-only: the signatures verify and their keys are the addresses' own")
+        check(ap.finalized()?.serialized().hex == read("addr.tx") && ap.finalized()?.serialized().hex == read("single.tx"), "address-only: the finished transaction is embit's, and the xpub wallet's")
+        // A signature that verifies, but under a key that is not this address's, is refused
+        var swapped = asigned
+        if swapped.inputs.count == 2, let a = swapped.inputs[0].partialSigs.first, let b = swapped.inputs[1].partialSigs.first { swapped.inputs[0].partialSigs = [b]; swapped.inputs[1].partialSigs = [a] }
+        var fresh2 = (try? Spend.make(wallet: aw, coins: coinsSingle, payments: [.init(address: payTo, amount: 200_000)], feeRate: 5, changeIndex: 3))!.psbt
+        check((try? fresh2.merge(swapped)) == nil && fresh2.inputs.allSatisfy { $0.partialSigs.isEmpty }, "address-only: a signature under another address's key is refused and nothing is taken")
+    } else { check(false, "address-only: the signed PSBT does not parse") }
     check((try? sp.psbt.merge(signed)) == 2 && sp.psbt.isFullySigned, "the signer's two signatures verify and are taken")
     check(sp.psbt.finalized()?.serialized().hex == read("single.tx"), "the finished single-sig transaction is byte for byte embit's")
     check(sp.psbt.finalized().map { $0.vsize <= sp.vsize && sp.vsize - $0.vsize <= 4 } == true, "the size estimate was right to a few bytes")

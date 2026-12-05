@@ -47,7 +47,10 @@ public enum WalletSync {
         for change in [false, true] {
             var i = 0, quiet = 0, used = 0
             while quiet < gap && i < 5000 {
-                guard let spk = d.scriptPubKey(change: change, index: UInt32(i)) else { throw ElectrumFailure("An address couldn't be derived.") }
+                guard let spk = d.scriptPubKey(change: change, index: UInt32(i)) else {
+                    if d.isAddressOnly { break }      // the last address this phone holds: the KEY has the rest
+                    throw ElectrumFailure("An address couldn't be derived.")
+                }
                 progress(change ? "Checking change address \(i + 1)" : "Checking address \(i + 1)")
                 let hist = try await t.call("blockchain.scripthash.get_history", [Script.electrumHash(spk)]) as? [[String: Any]] ?? []
                 if hist.isEmpty { quiet += 1 } else { quiet = 0; used = i + 1 }

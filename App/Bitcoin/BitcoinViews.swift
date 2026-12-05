@@ -24,8 +24,12 @@ private func label(_ s: String) -> some View { Text(s.uppercased()).font(Brand.l
 private func note(_ s: String) -> some View { Text(s).font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true) }
 
 private func kindText(_ d: Descriptor) -> String {
-    d.isMultisig ? "\(d.threshold) of \(d.keys.count) multisig" : "Single-sig · KEY \(d.keys[0].fingerprint.hex)"
+    if d.isAddressOnly { return "Address-only · KEY \(d.fingerprint.hex)" }
+    return d.isMultisig ? "\(d.threshold) of \(d.keys.count) multisig" : "Full key (xpub) · KEY \(d.fingerprint.hex)"
 }
+
+/// The KEY lists its batches by the numbers they hold: "0 to 99", "100 to 199"...
+private func batchLabel(_ k: UInt32) -> String { "\(k * AddressSet.receivePerBatch) to \(k * AddressSet.receivePerBatch + AddressSet.receivePerBatch - 1)" }
 
 /// "0.01250000 BTC" with the leading digits strong and the rest quiet, as wallets write it.
 private struct BTCText: View {
@@ -46,7 +50,13 @@ struct BitcoinHome: View {
     @ObservedObject private var store = BitcoinStore.shared
     @State private var adding = Demo.mode == "btc-add" || Demo.mode == "btc-multisig"
     @State private var showServer = Demo.mode == "btc-server"
-    @State private var open: UUID? = (Demo.mode?.hasPrefix("btc-wallet") == true || Demo.mode?.hasPrefix("btc-send") == true || Demo.mode == "btc-receive" || Demo.mode?.hasPrefix("btc-address") == true) ? BitcoinStore.shared.wallets.first?.id : nil
+    /// The sample runs that open the first wallet's page.
+    private static var sampleOpensWallet: Bool {
+        let m: String = Demo.mode ?? ""
+        if m == "btc-only-wallet" || m == "btc-only-info" || m == "btc-receive" { return true }
+        return m.hasPrefix("btc-wallet") || m.hasPrefix("btc-send") || m.hasPrefix("btc-address")
+    }
+    @State private var open: UUID? = BitcoinHome.sampleOpensWallet ? BitcoinStore.shared.wallets.first?.id : nil
 
     var body: some View {
         NavigationStack {
@@ -62,7 +72,7 @@ struct BitcoinHome: View {
                     if store.wallets.isEmpty {
                         Panel {
                             Text("No wallet yet").font(Brand.font(17, .semibold)).foregroundStyle(Brand.ink)
-                            note("Add the wallet your KEY already holds: the KEY shows it as a QR code and the iPhone reads it. Only public keys cross; the KEY keeps the keys that spend.")
+                            note("Add the wallet your KEY already holds: the KEY shows it as a QR code and the iPhone reads it. Nothing that can spend crosses; the KEY keeps the keys.")
                         }
                     }
                     BrandButton(title: "ADD A WALLET") { adding = true }
@@ -177,7 +187,7 @@ struct ServerSheet: View {
 struct AddWallet: View {
     var onDone: (BitcoinWallet?) -> Void
     @ObservedObject private var store = BitcoinStore.shared
-    enum Step { case choose, scanSingle, multisig, scanCosigner, scanImport, paste }
+    enum Step { case choose, scanBatch, scanSingle, multisig, scanCosigner, scanImport, paste }
     @State private var step: Step = Demo.mode == "btc-multisig" ? .multisig : .choose
     @State private var name = ""
     @State private var cosigners: [DescriptorKey] = Demo.mode == "btc-multisig" ? (Descriptor(parse: BitcoinDemo.single)?.keys ?? []) : []
@@ -187,8 +197,10 @@ struct AddWallet: View {
 
     var body: some View {
         switch step {
+        case .scanBatch:
+            QRScanner(hint: "On the KEY: BITCOIN > Wallets > Single-sig > Send addresses, then 0 to 99. Hold the iPhone on the moving code until it is read.", onResult: gotBatch, onCancel: { step = .choose })
         case .scanSingle:
-            QRScanner(hint: "On the KEY: BITCOIN > WALLETS > Single-sig > Export. Scan the first page.", onResult: gotSingle, onCancel: { step = .choose })
+            QRScanner(hint: "On the KEY: BITCOIN > Wallets > Single-sig > Export watch-only. Scan the first page.", onResult: gotSingle, onCancel: { step = .choose })
         case .scanCosigner:
             QRScanner(hint: "On the KEY: BITCOIN > WALLETS > Export cosigner key. Scan the first page.", onResult: gotCosigner, onCancel: { step = .multisig })
         case .scanImport:
@@ -222,7 +234,8 @@ struct AddWallet: View {
     }
 
     @ViewBuilder private var choose: some View {
-        option("Your KEY's wallet", "Single-sig. The KEY shows its wallet as a QR code and the iPhone reads it.") { problem = nil; step = .scanSingle }
+        option("Your KEY's wallet: addresses only", "The KEY sends 100 of its addresses and no key. This iPhone can see those addresses and nothing else: no xpub, and no public key until a coin is spent. Fetch more from the KEY when they run low.") { problem = nil; step = .scanBatch }
+        option("Your KEY's wallet: full key (xpub)", "The KEY sends its account key. It shows this iPhone every address and public key the wallet will ever have. Simpler, and what Sparrow uses.") { problem = nil; step = .scanSingle }
         option("A new multisig wallet", "Several signers, any m of n to spend: KEYs, or other signing devices. Each one shows its cosigner key.") { problem = nil; step = .multisig }
         option("A wallet made elsewhere", "Scan a descriptor or a multisig file from Sparrow or another wallet app.") { problem = nil; step = .scanImport }
         option("Paste a descriptor", "wpkh([fingerprint/84h/0h/0h]xpub...) or wsh(sortedmulti(...)).") { problem = nil; step = .paste }
@@ -283,9 +296,16 @@ struct AddWallet: View {
         }
     }
 
+    private func gotBatch(_ s: Scanned) {
+        let read = BitcoinStore.batch(s)
+        guard let set = read.set else { problem = read.problem; step = .choose; return }
+        let added = store.addBatch(set)
+        if let w = added.wallet { onDone(w) } else { problem = added.problem; step = .choose }
+    }
+
     private func gotSingle(_ s: Scanned) {
         guard let k = offered(s).first(where: { !$0.multisig }) else {
-            problem = "That code has no single-sig wallet in it. On the KEY: BITCOIN > WALLETS > Single-sig > Export."; step = .choose; return
+            problem = "That code has no single-sig wallet in it. On the KEY: BITCOIN > Wallets > Single-sig > Export watch-only."; step = .choose; return
         }
         onDone(store.add(name: "Favilla KEY", Descriptor(kind: .wpkh, keys: [k.key])))
     }
@@ -320,11 +340,13 @@ struct WalletPage: View {
     enum Tab: String, CaseIterable { case history = "Transactions", receive = "Receive", send = "Send", coins = "Coins" }
     @State private var tab: Tab = (Demo.mode == "btc-receive" || Demo.mode?.hasPrefix("btc-address") == true) ? .receive : Demo.mode?.hasPrefix("btc-send") == true ? .send : Demo.mode == "btc-wallet-coins" ? .coins : .history
     @State private var chosen = Set<String>()         // coin control: empty means every coin
-    @State private var showInfo = Demo.mode == "btc-wallet-info"
+    @State private var showInfo = Demo.mode == "btc-wallet-info" || Demo.mode == "btc-only-info"
     @State private var receiveIndex: UInt32?
     @State private var tapped: String?                // a transaction row was tapped: its id
     @State private var showAddresses = Demo.mode == "btc-addresses" || Demo.mode == "btc-address-search"
     @State private var moving = Demo.mode == "btc-send-move"   // Send is set up to move the exposed coins to a fresh address
+    @State private var fetching = false               // scanning the next batch of addresses from the KEY
+    @State private var batchNote: String?
 
     private var wallet: BitcoinWallet? { store.wallets.first { $0.id == id } }
 
@@ -347,6 +369,11 @@ struct WalletPage: View {
             Button("Cancel", role: .cancel) {}
         } message: { txid in
             Text(txid + "\n\nmempool.space is a public site: it sees that this iPhone looked up this transaction.")
+        }
+        .sheet(isPresented: $fetching) {
+            QRScanner(hint: "On the KEY: BITCOIN > Wallets > Single-sig > Send addresses, then " + batchLabel(wallet?.parsed?.addresses?.nextBatch ?? 0) + ". Hold the iPhone on the moving code until it is read.",
+                      onResult: gotBatch, onCancel: { fetching = false })
+                .padding(20).background(Brand.bg.ignoresSafeArea())
         }
         .sheet(isPresented: $showAddresses) {
             if let w = wallet, let d = w.parsed, let v = store.view(w) {
@@ -393,6 +420,7 @@ struct WalletPage: View {
                         Button("Show the QR code") { showInfo = true }.font(Brand.font(15, .semibold)).foregroundStyle(Brand.brass)
                     }
                 }
+                if let set = d.addresses { addressesPanel(set, v) }
                 if !v.exposedCoins.isEmpty && !moving { exposedPanel(v) }
                 Picker("", selection: $tab) { ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented)
                     .onChange(of: tab) { _, now in if now != .send && moving { moving = false; chosen = [] } }
@@ -406,6 +434,40 @@ struct WalletPage: View {
             }
             .padding(20)
         }
+    }
+
+    private func gotBatch(_ s: Scanned) {
+        fetching = false
+        let read = BitcoinStore.batch(s)
+        guard let set = read.set else { batchNote = read.problem; return }
+        guard set.fingerprint == wallet?.parsed?.fingerprint else { batchNote = "That batch is from another KEY (\(set.fingerprint.hex)). Nothing was taken."; return }
+        let added = store.addBatch(set)
+        batchNote = added.problem ?? "Addresses added."
+        if added.wallet != nil { Task { await store.sync(id) } }
+    }
+
+    /// An address-only wallet: how many unused addresses this iPhone still holds, and how to fetch more.
+    @ViewBuilder private func addressesPanel(_ set: AddressSet, _ v: WalletView) -> some View {
+        let receiveLeft = set.unused(change: false, from: v.nextReceive)
+        let changeLeft = set.unused(change: true, from: v.nextChange)
+        let low = receiveLeft < AddressSet.lowReceive || changeLeft < AddressSet.lowChange
+        if low || batchNote != nil {
+            Panel {
+                if low {
+                    Text(receiveLeft == 0 || changeLeft == 0 ? "Out of addresses" : "Running low on addresses").font(Brand.font(16, .semibold)).foregroundStyle(Brand.ink)
+                    note(lowText(receiveLeft, changeLeft, set.nextBatch))
+                    Button("Scan the next batch") { batchNote = nil; fetching = true }.font(Brand.font(15, .semibold)).foregroundStyle(Brand.brass)
+                }
+                if let b = batchNote { note(b) }
+            }
+        }
+    }
+
+    private func lowText(_ receiveLeft: Int, _ changeLeft: Int, _ next: UInt32) -> String {
+        let r: String = receiveLeft == 1 ? "1 unused receive address" : "\(receiveLeft) unused receive addresses"
+        let c: String = changeLeft == 1 ? "1 change address" : "\(changeLeft) change addresses"
+        let which: String = batchLabel(next)
+        return "This iPhone holds \(r) and \(c) for this wallet. The KEY has the rest. On the KEY: BITCOIN > Wallets > Single-sig > Send addresses, then choose \(which)."
     }
 
     /// The coins that sit behind a public key the chain has already seen (5 Dec 2026).
@@ -509,6 +571,13 @@ struct WalletPage: View {
                     .font(Brand.small).foregroundStyle(Brand.danger).fixedSize(horizontal: false, vertical: true)
             }
             note("Before a large payment, prove the address is your KEY's: on the KEY choose BITCOIN > RECEIVE > Verify address and scan this code. The KEY says whether it is address \(index + 1) of this wallet.")
+        } else if let set = d.addresses {
+            Panel {
+                Text("Address \(index + 1) is not on this iPhone").font(Brand.font(16, .semibold)).foregroundStyle(Brand.ink)
+                note("This wallet holds the addresses the KEY has sent, not the key that makes them. On the KEY: BITCOIN > Wallets > Single-sig > Send addresses, then choose " + batchLabel(set.nextBatch) + ".")
+                Button("Scan the next batch") { batchNote = nil; fetching = true }.font(Brand.font(15, .semibold)).foregroundStyle(Brand.brass)
+                if index != v.nextReceive { Button("Back to the next unused address") { receiveIndex = nil }.font(Brand.font(15, .semibold)).foregroundStyle(Brand.brass) }
+            }
         }
     }
 
@@ -569,6 +638,12 @@ struct AddressBook: View {
     }
     private func held(_ index: UInt32) -> UInt64 { view.coins.filter { $0.change == change && $0.index == index }.reduce(0) { $0 + $1.value } }
 
+    /// How many rows to list: an address-only wallet has only the addresses the KEY has sent.
+    private var listed: Int {
+        guard let set = descriptor.addresses else { return shown }
+        return min(shown, set.unused(change: change, from: 0))
+    }
+
     /// The number typed, as an address number from 1; nil when it is not one.
     private var wanted: UInt32? {
         let t = query.trimmingCharacters(in: .whitespaces)
@@ -596,13 +671,14 @@ struct AddressBook: View {
                     }
                 } else {
                     VStack(spacing: 0) {
-                        ForEach(0..<shown, id: \.self) { n in
+                        ForEach(0..<listed, id: \.self) { n in
                             if n > 0 { Divider().overlay(Brand.line) }
                             row(UInt32(n), usedScripts, next)
                         }
                     }
                     .background(Brand.card).clipShape(RoundedRectangle(cornerRadius: 14))
-                    BrandButton(title: "SHOW 30 MORE", filled: false) { shown += 30 }
+                    if listed == shown { BrandButton(title: "SHOW 30 MORE", filled: false) { shown += 30 } }
+                    else if descriptor.isAddressOnly { note("That is every \(change ? "change" : "receive") address this iPhone holds. The KEY has the rest: Send addresses, on the KEY.") }
                 }
                 note(change
                      ? "Change addresses are where the rest of a spent coin comes back to. The wallet picks them itself; they are listed to check against the KEY or another wallet."
@@ -613,16 +689,27 @@ struct AddressBook: View {
         .background(Brand.bg.ignoresSafeArea())
     }
 
+    private func shownAddress(_ addr: String) -> String { addr.isEmpty ? "Not on this iPhone: the KEY has it" : addr }
+    private func rowStatus(_ i: UInt32, addr: String, sats: UInt64, isUsed: Bool, next: UInt32) -> String {
+        if addr.isEmpty {
+            let per: UInt32 = change ? AddressSet.changePerBatch : AddressSet.receivePerBatch
+            return "On the KEY, Send addresses: " + batchLabel(i / per)
+        }
+        if sats > 0 { return "\(Amount.btc(sats)) BTC here" }
+        if isUsed { return "Used before, empty now" }
+        return i == next ? "Next unused" : "Unused"
+    }
+
     @ViewBuilder private func row(_ i: UInt32, _ usedScripts: Set<Data>, _ next: UInt32) -> some View {
         let addr = descriptor.address(change: change, index: i) ?? ""
         let isUsed = descriptor.scriptPubKey(change: change, index: i).map { usedScripts.contains($0) } ?? false
         let sats = held(i)
-        Button { if !change { onPick(i) } else { UIPasteboard.general.string = addr } } label: {
+        Button { if addr.isEmpty { return }; if !change { onPick(i) } else { UIPasteboard.general.string = addr } } label: {
             HStack(alignment: .center, spacing: 12) {
                 Text(verbatim: String(i + 1)).font(Brand.font(15, .bold)).monospacedDigit().foregroundStyle(Brand.brass).frame(minWidth: 34, alignment: .leading)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(addr).font(Brand.font(13, .semibold)).foregroundStyle(Brand.ink).lineLimit(1).truncationMode(.middle)
-                    Text(sats > 0 ? "\(Amount.btc(sats)) BTC here" : isUsed ? "Used before, empty now" : i == next ? "Next unused" : "Unused")
+                    Text(shownAddress(addr)).font(Brand.font(13, .semibold)).foregroundStyle(addr.isEmpty ? Brand.grey : Brand.ink).lineLimit(1).truncationMode(.middle)
+                    Text(rowStatus(i, addr: addr, sats: sats, isUsed: isUsed, next: next))
                         .font(Brand.small).foregroundStyle(sats > 0 ? Brand.good : i == next ? Brand.brass : Brand.grey)
                     if view.isSpentFrom(change: change, index: i) {
                         Text(sats > 0 ? "Spent from before: its public key is exposed" : "Spent from: do not reuse").font(Brand.small).foregroundStyle(Brand.danger)
@@ -667,12 +754,22 @@ struct WalletInfo: View {
                         ForEach(Array(d.keys.enumerated()), id: \.offset) { _, k in
                             Text("\(k.fingerprint.hex) · m/\(BIP32Path.text(k.path))").font(Brand.font(15, .semibold)).foregroundStyle(Brand.ink)
                         }
+                        if d.isAddressOnly { Text("\(d.fingerprint.hex) · m/84h/0h/0h").font(Brand.font(15, .semibold)).foregroundStyle(Brand.ink) }
                     }
+                    if let set = d.addresses {
+                        Panel {
+                            label("Addresses on this iPhone")
+                            Text("\(set.receive.count) receive · \(set.change.count) change").font(Brand.font(16, .semibold)).foregroundStyle(Brand.ink)
+                            note("An address-only wallet. The KEY sent these addresses and no key: this iPhone holds no xpub, and learns an address's public key only when a coin is spent from it. It cannot work out any other address. Fetch more from the KEY when they run low.")
+                        }
+                    } else {
                     Panel {
                         label("Descriptor")
                         Text(wallet.descriptor).font(Brand.font(12)).foregroundStyle(Brand.grey).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                         Button("Copy") { UIPasteboard.general.string = wallet.descriptor }.font(Brand.font(15, .semibold)).foregroundStyle(Brand.brass)
                         note("Public keys only: it shows this wallet's balance to whoever has it, and cannot spend. It opens the same wallet in Sparrow.")
+                        if !d.isMultisig { note("This is the wallet's full key (xpub): it shows this iPhone, and anyone who gets a copy, every address and public key the wallet will ever have. An address-only wallet holds none of that.") }
+                    }
                     }
                 }
                 Button(sure ? "Tap again to remove it from this iPhone" : "Remove this wallet") { if sure { onDelete() } else { sure = true } }.font(Brand.font(15)).foregroundStyle(Brand.danger)

@@ -36,6 +36,7 @@ final class BitcoinStore: ObservableObject {
     static let currencies = ["AUD", "USD", "EUR", "GBP", "CAD", "CHF", "JPY"]
 
     private var views = [UUID: (WalletData, WalletView)]()
+    private var viewsOf = [UUID: String]()      // the descriptor each kept view was made from (an address-only wallet's grows)
     private static let serverKey = "btcServer", publicKey = "btcPublicOK"
 
     private static var file: URL? {
@@ -63,7 +64,8 @@ final class BitcoinStore: ObservableObject {
     }
 
     func view(_ w: BitcoinWallet) -> WalletView? {
-        if let c = views[w.id], c.0 == w.data { return c.1 }
+        if let c = views[w.id], c.0 == w.data, viewsOf[w.id] == w.descriptor { return c.1 }
+        viewsOf[w.id] = w.descriptor
         guard let d = w.parsed else { return nil }
         let v = WalletView(d, w.data)
         views[w.id] = (w.data, v)
@@ -77,6 +79,38 @@ final class BitcoinStore: ObservableObject {
         wallets.append(w); save()
         return w
     }
+    /// A batch of addresses scanned from the KEY (the address-only wallet, 5 Dec 2026). The first batch from a
+    /// KEY makes its wallet; a later one adds to it. A batch that gives a held number a different address is
+    /// refused whole. Returns the wallet, or why not as a sentence.
+    func addBatch(_ set: AddressSet) -> (wallet: BitcoinWallet?, problem: String?) {
+        if let i = wallets.firstIndex(where: { $0.parsed?.isAddressOnly == true && $0.parsed?.fingerprint == set.fingerprint }), var held = wallets[i].parsed?.addresses {
+            do { try held.merge(set) } catch AddressSet.Problem.conflict(let change, let index) {
+                return (nil, "This batch gives \(change ? "change address" : "address") \(index + 1) a different address from the one this iPhone already holds for this KEY. Nothing was taken. If the KEY was set up again with new words, remove the old wallet first.")
+            } catch { return (nil, "This batch could not be added.") }
+            wallets[i].descriptor = Descriptor(addresses: held).textWithChecksum
+            views[wallets[i].id] = nil
+            save()
+            return (wallets[i], nil)
+        }
+        let w = BitcoinWallet(name: "Favilla KEY", descriptor: Descriptor(addresses: set).textWithChecksum)
+        wallets.append(w); save()
+        return (w, nil)
+    }
+
+    /// What a scanned code holds, when it is a batch of addresses: UR type "bytes" around the FVAB payload.
+    static func batch(_ s: Scanned) -> (set: AddressSet?, problem: String?) {
+        guard case .ur(let type, let cbor) = s, type == "bytes", let raw = URCBOR.decode(cbor)?.data, raw.prefix(4) == Data("FVAB".utf8) else {
+            return (nil, "That code is not a batch of addresses. On the KEY: BITCOIN > Wallets > Single-sig > Send addresses.")
+        }
+        do { return (try AddressSet(fvab: raw), nil) } catch let e as AddressSet.Problem {
+            switch e {
+            case .version: return (nil, "This batch is in a newer format than this app reads. Update Favilla, then scan it again.")
+            case .network, .script: return (nil, "This batch is for a kind of wallet this app does not hold as addresses.")
+            default: return (nil, "The batch did not arrive whole. Scan it again from the start.")
+            }
+        } catch { return (nil, "The batch could not be read.") }
+    }
+
     func rename(_ id: UUID, _ name: String) { if let i = wallets.firstIndex(where: { $0.id == id }) { wallets[i].name = name; save() } }
     func setRegistered(_ id: UUID) { if let i = wallets.firstIndex(where: { $0.id == id }) { wallets[i].registered = true; save() } }
     func remove(_ id: UUID) { wallets.removeAll { $0.id == id }; views[id] = nil; save() }
@@ -204,6 +238,15 @@ enum BitcoinDemo {
         fund(4, 95_000, 925_900, 6)
         data.receiveUsed = 5
         data.syncedAt = 1_795_910_000
+        if Demo.mode == "btc-only-wallet" || Demo.mode == "btc-only-info" {
+            // The same wallet held as addresses only: batch 0 (100 receive, 20 change), with 88 receive addresses used.
+            var set = AddressSet(fingerprint: d.fingerprint)
+            for i in 0..<AddressSet.receivePerBatch { set.receive[i] = d.scriptPubKey(change: false, index: i).map { Data($0.dropFirst(2)) } }
+            for i in 0..<AddressSet.changePerBatch { set.change[i] = d.scriptPubKey(change: true, index: i).map { Data($0.dropFirst(2)) } }
+            fund(87, 60_000, 926_006, 9)
+            data.receiveUsed = 88
+            return [BitcoinWallet(name: "Favilla KEY", descriptor: Descriptor(addresses: set).textWithChecksum, data: data)]
+        }
         return [BitcoinWallet(name: "Favilla KEY", descriptor: d.textWithChecksum, data: data)]
     }
 }

@@ -283,18 +283,35 @@ func vaultSpendChecks() {
     let outputs = outs.map { TxOut(value: UInt64($0["value"] as? Int ?? 0), script: Data(hex: $0["spk_hex"] as? String ?? "") ?? Data()) }
     guard var sp = VaultSpend(lock: lock, prev: prev, vout: UInt32(f["vout"] as? Int ?? 0), amount: UInt64(f["amount"] as? Int ?? 0), outputs: outputs) else { check(false, "vault spend: it is made"); return }
     let want = (q["solution"] as? [[String: Int]] ?? []).map { VaultSpend.Pick(entry: $0["entry"] ?? -1, sign: $0["sign"] ?? 0) }
-    let found = sp.search(sequence: 1, limit: 40_000)
+    let found = sp.search(sequence: 1, limit: 120_000)
     check(found?.tries == q["search_tries"] as? Int, "vault spend: the search stops at the vector's try (\(found?.tries ?? -1))")
     check(sp.sequence == UInt32(q["sequence"] as? Int ?? 0) && sp.locktime == UInt32(q["locktime"] as? Int ?? 0), "vault spend: sequence and locktime")
     check(found?.picks == want && want.count == 9, "vault spend: the nine picks")
     check(sp.digests().map { $0.hex } == q["digests_hex"] as? [String] ?? [], "vault spend: all ten digests")
-    check(sp.request(want).hex == q["fvps_hex"] as? String, "vault spend: the request (FVPS)")
+    check(sp.request(want).hex == q["fvps_v1_hex"] as? String, "vault spend: the v1 request, what the KEY's signer gets")
+    check(Hash.sha256(sp.request(want)).hex == q["record_sha256_hex"] as? String, "vault spend: the KEY's never-twice record")
+    let deposit = Data(hex: f["tx_hex"] as? String ?? "") ?? Data()
+    let v2 = try? sp.request(want, deposit: deposit)
+    check(v2?.hex == q["fvps_hex"] as? String && sp.isTimely, "vault spend: the request with its deposit (FVPS v2)")
+    func depositRefused(_ s: VaultSpend, _ d: Data) -> VaultSpend.Problem? { do { _ = try s.request(want, deposit: d); return nil } catch { return error as? VaultSpend.Problem } }
+    var dep = [UInt8](deposit); dep[4 + 2 + 1 + 5] ^= 1                    // an input's outpoint: another transaction id
+    check(depositRefused(sp, Data(dep)) == .depositId, "vault spend: another transaction as the deposit is refused")
+    if let other = VaultSpend(lock: lock, prev: prev, vout: 0, amount: 5000, outputs: outputs) { check(depositRefused(other, deposit) == .depositOutput, "vault spend: an output that does not pay the vault is refused") }
+    if let other = VaultSpend(lock: lock, prev: prev, vout: 1, amount: 100_001, outputs: outputs) { check(depositRefused(other, deposit) == .depositAmount, "vault spend: another amount than the deposit's is refused") }
+    if let v2 {
+        let parts = UREncoder(type: "bytes", cbor: URCBOR.bytes(v2).encoded(), maxFragment: 150)
+        check(parts.seqLen == 3 && URCBOR.bytes(v2).encoded().count <= VaultSpend.keyMessageMax, "vault spend: the request is three parts for the KEY")
+    }
     guard let answer = Data(hex: q["fvpw_hex"] as? String ?? ""), let items = try? VaultSpend.items(answer: answer) else { check(false, "vault spend: the answer reads"); return }
     check((items + [lock.script]).map { $0.hex } == q["witness_hex"] as? [String] ?? [], "vault spend: the witness")
     check(sp.transaction(items: items).hex == q["tx_hex"] as? String, "vault spend: the transaction, byte for byte")
-    // The stored request reads back as the same spend; the size for the fee is the real one.
-    let back = VaultSpend(lock: lock, request: sp.request(want))
-    check(back?.request(want) == sp.request(want) && back?.digests() == sp.digests() && VaultSpend.picks(request: sp.request(want)) == want, "vault spend: a kept request reads back the same")
+    // The kept request reads back as the same spend; one the KEY would refuse as time-locked does not.
+    let kept = v2.flatMap { VaultSpend.read(lock: lock, request: $0) }
+    check(kept?.spend.request(want) == sp.request(want) && kept?.spend.digests() == sp.digests() && kept?.picks == want && kept?.deposit == deposit, "vault spend: a kept request reads back the same")
+    var late = [UInt8](sp.request(want)); late[89] &= 0x7f               // sequence bit 31 cleared
+    check(VaultSpend.read(lock: lock, request: Data(late)) == nil, "vault spend: a request without sequence bit 31 is not taken")
+    late = [UInt8](sp.request(want)); late[93] = 0x7f                    // a locktime far in the future
+    check(VaultSpend.read(lock: lock, request: Data(late)) == nil, "vault spend: a request with a far locktime is not taken")
     let weight = 4 * (sp.transaction(items: []).count - 2 - 2 - lock.script.count - 3) + 2 + (Data(hex: q["tx_hex"] as? String ?? "")?.count ?? 0) - (sp.transaction(items: []).count - 2 - 2 - lock.script.count - 3)
     let real = (weight + 3) / 4, guess = VaultSpend.vsize(lock: lock, outputs: outputs)
     check(guess >= real && guess - real <= 2, "vault spend: the size for the fee (\(guess) for \(real))")
@@ -302,7 +319,8 @@ func vaultSpendChecks() {
     var seq1 = sp; seq1.sequence = VaultSpend.noRelative | 1
     let kernel = seq1.kernel
     var exact = 0, sieve = 0, missed = 0
-    for k in UInt32(0)..<40_000 {
+    let around: UInt32 = sp.locktime - VaultSpend.locktimeStart > 30_000 ? sp.locktime - VaultSpend.locktimeStart - 30_000 : 0
+    for k in around..<(around + 40_000) {
         let lt = VaultSpend.locktimeStart + k
         let e = k % 16 == 0 || lt == sp.locktime ? seq1.passesExactly(lt) : false, s = kernel.passes(lt)
         if e { exact += 1; if !s { missed += 1 } }

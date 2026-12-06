@@ -21,7 +21,11 @@ public struct VaultSpend {
     }
     public enum Problem: Error, Equatable {
         case notAnAnswer, shape, index(Int), opening(Int), tag(Int), length(Int), signature(Int), cosignature, solution
+        /// The deposit transaction sent with the request: not this coin's, not paid to this vault, another amount, or too big for the KEY to read.
+        case depositId, depositOutput, depositAmount, tooBig
     }
+    /// The most the KEY reads in one animated code: the whole CBOR message, and the parts it is cut into.
+    public static let keyMessageMax = 4095, keyPartsMax = 32
 
     public static let locktimeStart: UInt32 = 500_000_000        // times from 1985: always in the past
     public static let locktimeCount: UInt32 = 1 << 29
@@ -239,7 +243,27 @@ public struct VaultSpend {
 
     // MARK: The request to the KEY, and its answer
 
-    /// "FVPS" v1: what the KEY scans.
+    /// Whether the sequence and locktime are the only kind the KEY signs (firmware 87503c3): no relative lock, and a
+    /// locktime long past, so the payment can be mined at once.
+    public var isTimely: Bool {
+        sequence & VaultSpend.noRelative != 0 && locktime >= VaultSpend.locktimeStart && locktime - VaultSpend.locktimeStart < VaultSpend.locktimeCount
+    }
+
+    /// "FVPS" v2 (firmware 87503c3): what the KEY scans. The v1 request with version 2, then the deposit transaction
+    /// (length u16 LE, raw), so the KEY proves the amount itself. Checked here first, as the KEY will: the deposit's
+    /// id is the input's, its output pays this vault, and its value is the amount.
+    public func request(_ sol: [Pick], deposit: Data) throws -> Data {
+        guard let tx = BitcoinTx(deposit), tx.txidWire == prev else { throw Problem.depositId }
+        guard Int(vout) < tx.outputs.count, tx.outputs[Int(vout)].script == lock.scriptPubKey else { throw Problem.depositOutput }
+        guard tx.outputs[Int(vout)].value == amount else { throw Problem.depositAmount }
+        var b = request(sol)
+        b[b.startIndex + 4] = 2
+        guard deposit.count <= 0xffff, b.count + 2 + deposit.count + 3 <= VaultSpend.keyMessageMax else { throw Problem.tooBig }
+        b.append(UInt8(deposit.count & 0xff)); b.append(UInt8(deposit.count >> 8))
+        return b + deposit
+    }
+
+    /// "FVPS" v1: what the KEY's signer is handed, and what its never-twice record is the SHA-256 of.
     public func request(_ sol: [Pick]) -> Data {
         var b = Data("FVPS".utf8) + Data([1, lock.level]) + VaultSpend.le32(lock.index) + lock.program
         b += prev + VaultSpend.le32(vout) + VaultSpend.le64(amount) + VaultSpend.le32(sequence) + VaultSpend.le32(locktime)
@@ -282,7 +306,7 @@ public struct VaultSpend {
     public func checked(answer: Data, solution sol: [Pick]) throws -> Data {
         let H = VaultLock.positions, K = VaultLock.pinned
         let items = try VaultSpend.items(answer: answer)
-        guard sol.count == H, solve() != nil, let got = VaultSpend.picks(sol.map { $0.entry }) else { throw Problem.solution }
+        guard sol.count == H, isTimely, solve() != nil, let got = VaultSpend.picks(sol.map { $0.entry }) else { throw Problem.solution }
         guard items.count == 1 + H * 5 + K else { throw Problem.shape }
         let z = digests()
         var k = 1

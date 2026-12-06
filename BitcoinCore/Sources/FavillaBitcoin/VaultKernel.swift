@@ -156,27 +156,32 @@ extension VaultSpend {
         return !candidates(d: VaultSpend.difference(z1: z[0], z0: z[1]), D: strictest).isEmpty
     }
 
-    /// A stored request ("FVPS") read back: the same spend and its picks. Nil unless it is this lock's, whole.
-    public init?(lock: VaultLock, request: Data) {
+    /// A kept request ("FVPS" v2, or the v1 part alone) read back: the same spend, its picks, and the deposit sent
+    /// with it. Nil unless it is this lock's, whole, and of the kind the KEY signs.
+    public static func read(lock: VaultLock, request: Data) -> (spend: VaultSpend, picks: [Pick], deposit: Data?)? {
         let b = [UInt8](request)
         func u32(_ k: Int) -> UInt32 { var v: UInt32 = 0; for n in 0..<4 { v |= UInt32(b[k + n]) << UInt32(8 * n) }; return v }
         func u64(_ k: Int) -> UInt64 { var v: UInt64 = 0; for n in 0..<8 { v |= UInt64(b[k + n]) << UInt64(8 * n) }; return v }
-        guard b.count > 95, Array(b[0..<4]) == Array("FVPS".utf8), b[4] == 1, b[5] == lock.level, u32(6) == lock.index, Data(b[10..<42]) == lock.program else { return nil }
+        guard b.count > 95, Array(b[0..<4]) == Array("FVPS".utf8), b[4] == 1 || b[4] == 2, b[5] == lock.level, u32(6) == lock.index, Data(b[10..<42]) == lock.program else { return nil }
         var k = 95
         var outs = [TxOut]()
         for _ in 0..<Int(b[94]) {
             guard k + 9 <= b.count, k + 9 + Int(b[k + 8]) <= b.count else { return nil }
             outs.append(TxOut(value: u64(k), script: Data(b[k + 9..<k + 9 + Int(b[k + 8])]))); k += 9 + Int(b[k + 8])
         }
-        guard b.count == k + 2 * VaultLock.positions else { return nil }
-        self.init(lock: lock, prev: Data(b[42..<74]), vout: u32(74), amount: u64(78), outputs: outs)
-        sequence = u32(86); locktime = u32(90)
-    }
-
-    /// The picks in a stored request.
-    public static func picks(request: Data) -> [Pick] {
-        let b = [UInt8](request.suffix(2 * VaultLock.positions))
-        return stride(from: 0, to: b.count - 1, by: 2).map { Pick(entry: Int(b[$0]), sign: b[$0 + 1] == 0 ? 1 : -1) }
+        guard b.count >= k + 2 * VaultLock.positions else { return nil }
+        var picks = [Pick]()
+        for i in 0..<VaultLock.positions { picks.append(Pick(entry: Int(b[k + 2 * i]), sign: b[k + 2 * i + 1] == 0 ? 1 : -1)) }
+        k += 2 * VaultLock.positions
+        var deposit: Data?
+        if b[4] == 2 {
+            guard k + 2 <= b.count, k + 2 + (Int(b[k]) | Int(b[k + 1]) << 8) == b.count else { return nil }
+            deposit = Data(b[(k + 2)...])
+        } else { guard k == b.count else { return nil } }
+        guard var s = VaultSpend(lock: lock, prev: Data(b[42..<74]), vout: u32(74), amount: u64(78), outputs: outs) else { return nil }
+        s.sequence = u32(86); s.locktime = u32(90)
+        guard s.isTimely else { return nil }
+        return (s, picks, deposit)
     }
 
     /// The spend's size in virtual bytes for these outputs (the co-signature taken at its longest), for the fee.

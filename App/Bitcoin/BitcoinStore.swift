@@ -308,6 +308,15 @@ enum BitcoinDemo {
         data.times[925_300] = 1_795_300_000 + 300 * 600
         fund(4, 95_000, 925_900, 6)
         data.receiveUsed = 5
+        if Demo.mode == "btc-send-bump" {
+            // A payment sent at about 1 sat/vB and still waiting, with change: what Bump fee is for.
+            let dep = fund(5, 400_000, 925_950, 11)
+            var pay = BitcoinTx()
+            pay.inputs = [TxIn(prevTxid: dep, vout: 0)]
+            pay.outputs = [TxOut(value: 250_000, script: Data([0x00, 0x14]) + Data(repeating: 0x5a, count: 20)), TxOut(value: 149_859, script: d.scriptPubKey(change: true, index: 0) ?? Data())]
+            data.txs[pay.txid] = WalletData.StoredTx(raw: pay.serialized().hex, height: 0)
+            data.receiveUsed = 6; data.changeUsed = 1
+        }
         data.syncedAt = 1_795_910_000
         if Demo.mode == "btc-only-wallet" || Demo.mode == "btc-only-info" {
             // The same wallet held as addresses only: batch 0 (100 receive, 20 change), with 88 receive addresses used.

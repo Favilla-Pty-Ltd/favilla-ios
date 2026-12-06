@@ -383,6 +383,7 @@ struct WalletPage: View {
     @State private var showInfo = Demo.mode == "btc-wallet-info" || Demo.mode == "btc-only-info"
     @State private var receiveIndex: UInt32?
     @State private var tapped: String?                // a transaction row was tapped: its id
+    @State private var bumping: Spend.Stuck?          // Send is set up to replace this waiting payment at a higher fee (firmware issue #117)
     @State private var showAddresses = Demo.mode == "btc-addresses" || Demo.mode == "btc-address-search"
     @State private var moving = Demo.mode == "btc-send-move"   // Send is set up to move the exposed coins to a fresh address
     @State private var fetching = false               // scanning the next batch of addresses from the KEY
@@ -406,6 +407,9 @@ struct WalletPage: View {
         }
         .sheet(isPresented: $showInfo) { if let w = wallet { WalletInfo(wallet: w, onDelete: { showInfo = false; store.remove(id); dismiss() }) } }
         .confirmationDialog("Transaction", isPresented: Binding(get: { tapped != nil }, set: { if !$0 { tapped = nil } }), titleVisibility: .visible, presenting: tapped) { txid in
+            if let w = wallet, let d = w.parsed, let s = Spend.stuck(wallet: d, data: w.data, txid: txid) {
+                Button("Bump fee") { chosen = []; moving = false; bumping = s; tab = .send }
+            }
             Button("Open in mempool.space") { if let u = URL(string: "https://mempool.space/tx/" + txid) { UIApplication.shared.open(u) } }
             Button("Copy the transaction id") { UIPasteboard.general.string = txid }
             Button("Cancel", role: .cancel) {}
@@ -424,6 +428,9 @@ struct WalletPage: View {
         }
         .task {
             // Sample run: the exposed coin chosen, Send set up to move it.
+            if Demo.mode == "btc-send-bump", let w = wallet, let d = w.parsed, let id = store.view(w)?.rows.first(where: { $0.height == 0 && $0.delta < 0 })?.txid {
+                bumping = Spend.stuck(wallet: d, data: w.data, txid: id)
+            }
             if Demo.mode == "btc-send-move", let w = wallet, let v = store.view(w) {
                 let ids: [String] = v.exposedCoins.map { $0.id }
                 chosen = Set<String>(ids)
@@ -469,15 +476,16 @@ struct WalletPage: View {
                 chips(d, v)
                 if let set = d.addresses { addressesPanel(set, v) }
                 if !v.exposedCoins.isEmpty && !moving && showExposed { exposedPanel(v) }
-                tabBar.onChange(of: tab) { _, now in if now != .send && moving { moving = false; chosen = [] } }
+                tabBar.onChange(of: tab) { _, now in if now != .send { bumping = nil; if moving { moving = false; chosen = [] } } }
                 switch tab {
                 case .history: history(v)
                 case .receive:
                     if d.isVault { vaultReceive(d, v) } else { receive(d, v) }
                 case .send:
                     if let lock = d.vault { VaultSend(wallet: w, lock: lock, view: v, onSent: { tab = .history; Task { await store.sync(id) } }) } else {
-                        SendFlow(wallet: w, descriptor: d, view: v, chosen: $chosen, moveTo: moving ? v.nextReceive : nil,
-                                 onSent: { tab = .history; chosen = []; moving = false; Task { await store.sync(id) } })
+                        SendFlow(wallet: w, descriptor: d, view: v, chosen: $chosen, moveTo: moving ? v.nextReceive : nil, bumping: bumping,
+                                 onSent: { tab = .history; chosen = []; moving = false; bumping = nil; Task { await store.sync(id) } })
+                            .id(bumping?.txid ?? "pay")
                     }
                 case .coins: coins(v)
                 }
@@ -653,7 +661,7 @@ struct WalletPage: View {
                 }
             }
             .background(Brand.card).clipShape(RoundedRectangle(cornerRadius: 14))
-            note("Tap a transaction to open it in mempool.space or copy its id.")
+            note("Tap a transaction to open it in mempool.space or copy its id. A payment of yours that is still waiting can have its fee bumped from there.")
         }
     }
 
@@ -967,6 +975,8 @@ struct SendFlow: View {
     @Binding var chosen: Set<String>
     /// Set when the chosen coins are being moved to the wallet's own receive address of this number (exposed keys, 5 Dec 2026).
     var moveTo: UInt32? = nil
+    /// Set when this replaces one of the wallet's waiting payments at a higher fee (bump fee, firmware issue #117).
+    var bumping: Spend.Stuck? = nil
     var onSent: () -> Void
     @ObservedObject private var store = BitcoinStore.shared
 
@@ -1020,6 +1030,71 @@ struct SendFlow: View {
     }
 
     @ViewBuilder private var form: some View {
+        if let b = bumping { bumpForm(b) } else { payForm }
+    }
+
+    // Bump fee: the same payment again at a higher rate (replace-by-fee)
+    private func rateText(_ fee: UInt64, _ vsize: Int) -> String { String(format: "%.1f", Double(fee) / Double(max(1, vsize))) + " sat/vB" }
+    private func feeText(_ fee: UInt64) -> String { Amount.sats(fee) + " sats" + (store.fiat(fee).map { " · " + $0 } ?? "") }
+    private func bumped(_ b: Spend.Stuck) -> Result<(spend: Spend, droppedChange: Bool, added: Int), SpendProblem> {
+        let spare: UInt32? = descriptor.scriptPubKey(change: true, index: view.nextChange) != nil ? view.nextChange : nil
+        do { return .success(try Spend.bump(wallet: descriptor, b, spare: view.coins, feeRate: rate, newChangeIndex: spare)) }
+        catch let e as SpendProblem { return .failure(e) }
+        catch { return .failure(.badAddress) }
+    }
+
+    @ViewBuilder private func bumpForm(_ b: Spend.Stuck) -> some View {
+        let names: [String] = ["Next block", "Within the hour", "Today", "No hurry"]
+        Panel {
+            label("Bump fee")
+            Text("Bumping replaces the transaction, so it gets a new id.").font(Brand.font(16, .semibold)).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true)
+            note("The payment and who it goes to stay the same. The extra fee comes out of your change.")
+            Divider().overlay(Brand.line)
+            row("Fee now", feeText(b.fee))
+            row("", rateText(b.fee, b.vsize))
+        }
+        Panel {
+            label("New fee rate")
+            ForEach(0..<4, id: \.self) { i in
+                Button { speed = i } label: {
+                    HStack {
+                        Image(systemName: speed == i ? "largecircle.fill.circle" : "circle").foregroundStyle(speed == i ? Brand.brass : Brand.grey)
+                        Text(names[i]).font(Brand.body).foregroundStyle(Brand.ink)
+                        Spacer()
+                        Text("\(Int(store.rates[min(i, store.rates.count - 1)])) sat/vB").font(Brand.small).foregroundStyle(Brand.grey)
+                    }.frame(minHeight: 36).contentShape(Rectangle())
+                }.buttonStyle(.plain)
+            }
+            Button { speed = 4 } label: {
+                HStack {
+                    Image(systemName: speed == 4 ? "largecircle.fill.circle" : "circle").foregroundStyle(speed == 4 ? Brand.brass : Brand.grey)
+                    Text("My own rate").font(Brand.body).foregroundStyle(Brand.ink)
+                    Spacer()
+                }.frame(minHeight: 36).contentShape(Rectangle())
+            }.buttonStyle(.plain)
+            if speed == 4 {
+                HStack { TextField("sat/vB", text: $customRate).keyboardType(.decimalPad).font(Brand.body).foregroundStyle(Brand.ink); Text("sat/vB").font(Brand.small).foregroundStyle(Brand.grey) }
+            }
+            note("The rates are from the last read of the server. Read again first if that was a while ago.")
+        }
+        switch bumped(b) {
+        case .success(let r):
+            Panel {
+                label("New fee")
+                row("Fee after", feeText(r.spend.fee), strong: true)
+                row("", rateText(r.spend.fee, r.spend.vsize))
+                row("Extra", feeText(r.spend.fee - b.fee))
+                if r.droppedChange { note("Your change would be too small to be worth an output (under 546 sats), so all of it goes to the fee.") }
+                if r.added > 0 { note("Your change cannot cover this fee, so \(r.added == 1 ? "another coin" : "\(r.added) more coins") of this wallet will be added. What is left comes back as change.") }
+            }
+            BrandButton(title: "REVIEW") { build() }
+        case .failure(let e):
+            Text(e.text).font(Brand.small).foregroundStyle(Brand.danger).fixedSize(horizontal: false, vertical: true)
+            BrandButton(title: "REVIEW") { build() }.disabled(true)
+        }
+    }
+
+    @ViewBuilder private var payForm: some View {
         if let n = moveTo {
             Panel {
                 Text(moveTitle).font(Brand.font(16, .semibold)).foregroundStyle(Brand.ink)
@@ -1135,6 +1210,17 @@ struct SendFlow: View {
 
     private func build() {
         problem = nil
+        if let b = bumping {
+            switch bumped(b) {
+            case .success(var r):
+                r.spend.fitForQR()
+                // The first payment's address, for the check page (the payments are the old ones, unchanged).
+                address = b.tx.outputs.enumerated().first(where: { $0.offset != b.changeAt }).flatMap { Script.address($0.element.script, descriptor.network) } ?? ""
+                spend = r.spend; step = .review
+            case .failure(let e): problem = e.text
+            }
+            return
+        }
         let sats = sendAll ? 0 : (typedSats ?? 0)
         if !sendAll && sats == 0 {
             problem = unit == .fiat && store.price == nil ? "There is no price to work the amount out from yet. Type it in BTC or sats." : "Enter the amount."
@@ -1168,6 +1254,14 @@ struct SendFlow: View {
     @ViewBuilder private var review: some View {
         if let s = spend {
             let paid = s.psbt.tx.outputs.reduce(UInt64(0)) { $0 + $1.value } - s.changeValue
+            if let b = bumping {
+                Panel {
+                    label("Replacing a waiting payment")
+                    row("Fee before", feeText(b.fee))
+                    row("Fee after", feeText(s.fee), strong: true)
+                    note("Bumping replaces the transaction, so it gets a new id. The KEY signs it like any payment: check the address and amount on its screen as usual.")
+                }
+            }
             Panel {
                 label("Check the payment")
                 // In fours, so it can be compared with the KEY's screen a group at a time.
@@ -1252,7 +1346,7 @@ struct SendFlow: View {
     @ViewBuilder private var sent: some View {
         Panel {
             label("Sent")
-            Text("The payment is on its way.").font(Brand.font(17, .semibold)).foregroundStyle(Brand.ink)
+            Text(bumping == nil ? "The payment is on its way." : "The replacement is on its way. It has a new id; the old one drops out at the next read of the server.").font(Brand.font(17, .semibold)).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true)
             Text(txid).font(Brand.font(12)).foregroundStyle(Brand.grey).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             Button("Copy the transaction id") { UIPasteboard.general.string = txid }.font(Brand.font(15, .semibold)).foregroundStyle(Brand.brass)
         }

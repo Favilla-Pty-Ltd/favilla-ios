@@ -201,6 +201,10 @@ public struct VaultSpend {
         return VaultSpend.assign(cand)
     }
 
+    /// The length asked of the strictest position, and the table's top 64 bits in order (for the kernel).
+    var strictest: Int { layout[first] }
+    var sortedTops: [UInt64] { table.map { $0.v.l[3] } }
+
     /// The strictest position: the one the search tests first.
     public var first: Int { layout.indices.min(by: { layout[$0] < layout[$1] }) ?? 0 }
 

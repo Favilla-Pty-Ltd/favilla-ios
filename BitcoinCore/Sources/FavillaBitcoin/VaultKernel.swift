@@ -1,0 +1,174 @@
+import Foundation
+
+/// What the graphics kernel of the vault search works from, and the same sums written out for the processor
+/// (6 Dec 2026, firmware issue #115 item 5).
+///
+/// The kernel is only a sieve. For each locktime it finishes the two BIP-143 digests of the strictest position
+/// from their SHA-256 midstates and asks, on the top 64 bits alone and with room to spare, whether any entry
+/// could pass there. It lets through everything that passes and a few that do not (about one try in 2^23 at
+/// level 80); the processor then runs the exact test (`VaultSpend.solve`) on what comes through. So a mistake
+/// in the kernel can lose a solution, never invent one.
+public struct VaultKernel: Equatable {
+    /// One of the two digests: the SHA-256 state after the whole blocks of the preimage, the last one or two
+    /// blocks as big-endian words with the locktime's four bytes left zero, and where those bytes go.
+    public struct Half: Equatable {
+        public var mid: [UInt32]       // 8
+        public var block: [UInt32]     // 32
+        public var blocks: UInt32      // 1 or 2
+        public var offset: UInt32      // the locktime's byte offset in the block(s)
+    }
+    public var z1: Half               // the position's own digest
+    public var z0: Half               // the next one
+    public var shift: UInt32          // a try passes when d + v lands within 2^shift of zero, either side
+    public var tableHi: [UInt32]      // the top 64 bits of each entry-and-sign's v, sorted
+    public var tableLo: [UInt32]
+
+    static let k: [UInt32] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2]
+    static let iv: [UInt32] = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]
+
+    /// One SHA-256 block (16 big-endian words) into the state.
+    static func compress(_ state: inout [UInt32], _ block: ArraySlice<UInt32>) {
+        var w = [UInt32](repeating: 0, count: 64)
+        for (i, x) in block.enumerated() { w[i] = x }
+        func rotr(_ x: UInt32, _ n: UInt32) -> UInt32 { (x >> n) | (x << (32 - n)) }
+        for i in 16..<64 {
+            let s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >> 3)
+            let s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >> 10)
+            w[i] = w[i - 16] &+ s0 &+ w[i - 7] &+ s1
+        }
+        var a = state[0], b = state[1], c = state[2], d = state[3], e = state[4], f = state[5], g = state[6], h = state[7]
+        for i in 0..<64 {
+            let s1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)
+            let ch = (e & f) ^ (~e & g)
+            let t1 = h &+ s1 &+ ch &+ k[i] &+ w[i]
+            let s0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)
+            let maj = (a & b) ^ (a & c) ^ (b & c)
+            let t2 = s0 &+ maj
+            h = g; g = f; f = e; e = d &+ t1; d = c; c = b; b = a; a = t1 &+ t2
+        }
+        let add = [a, b, c, d, e, f, g, h]
+        for i in 0..<8 { state[i] = state[i] &+ add[i] }
+    }
+
+    static func words(_ bytes: [UInt8]) -> [UInt32] {
+        stride(from: 0, to: bytes.count, by: 4).map { UInt32(bytes[$0]) << 24 | UInt32(bytes[$0 + 1]) << 16 | UInt32(bytes[$0 + 2]) << 8 | UInt32(bytes[$0 + 3]) }
+    }
+
+    /// The midstate and last block(s) of SHA-256 over `head` + locktime (4) + sighash type (01 00 00 00).
+    static func half(head: Data) -> Half {
+        let b = [UInt8](head)
+        let whole = b.count / 64
+        var state = iv
+        let w = words(Array(b[0..<whole * 64]))
+        for i in 0..<whole { compress(&state, w[i * 16..<i * 16 + 16]) }
+        var rest = Array(b[(whole * 64)...])
+        let offset = rest.count
+        rest += [0, 0, 0, 0, 1, 0, 0, 0, 0x80]
+        let blocks = rest.count + 8 <= 64 ? 1 : 2
+        rest += [UInt8](repeating: 0, count: blocks * 64 - 8 - rest.count)
+        let bits = UInt64(b.count + 8) * 8
+        rest += (0..<8).map { UInt8((bits >> UInt64(56 - 8 * $0)) & 0xff) }
+        var block = words(rest)
+        block += [UInt32](repeating: 0, count: 32 - block.count)
+        return Half(mid: state, block: block, blocks: UInt32(blocks), offset: UInt32(offset))
+    }
+
+    /// SHA256(SHA256(preimage)) for one locktime: the digest as eight big-endian words, most significant first.
+    static func digest(_ h: Half, _ lt: UInt32) -> [UInt32] {
+        var block = h.block
+        for k in 0..<4 {
+            let pos = Int(h.offset) + k
+            block[pos >> 2] |= ((lt >> UInt32(8 * k)) & 0xff) << UInt32(24 - 8 * (pos & 3))
+        }
+        var state = h.mid
+        compress(&state, block[0..<16])
+        if h.blocks == 2 { compress(&state, block[16..<32]) }
+        var second = iv
+        compress(&second, (state + [0x8000_0000, 0, 0, 0, 0, 0, 0, 256])[0..<16])
+        return second
+    }
+
+    /// The kernel's test for one locktime, in the same 32-bit steps the shader takes.
+    public func passes(_ lt: UInt32) -> Bool {
+        let a = VaultKernel.digest(z1, lt), b = VaultKernel.digest(z0, lt)
+        // b - a over 256 bits, wrapping; only the top 65 bits are kept
+        var borrow: UInt32 = 0
+        var df = [UInt32](repeating: 0, count: 8)
+        for i in stride(from: 7, through: 0, by: -1) {
+            let x = b[i], y = a[i]
+            let d1 = x &- y
+            let d2 = d1 &- borrow
+            borrow = (x < y || d1 < borrow) ? 1 : 0
+            df[i] = d2
+        }
+        // twice that: the top 64 bits of d (give or take a few, which the room in `shift` covers)
+        let dHi = (df[0] << 1) | (df[1] >> 31), dLo = (df[1] << 1) | (df[2] >> 31)
+        // x = -d - 2^shift; a table value v passes when v - x < 2^(shift + 1), all modulo 2^64
+        let s = UInt64(dHi) << 32 | UInt64(dLo)
+        let x = (0 &- s) &- (UInt64(1) << UInt64(shift))
+        let n = tableHi.count
+        var lo = 0, hi = n
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            let v = UInt64(tableHi[mid]) << 32 | UInt64(tableLo[mid])
+            if v < x { lo = mid + 1 } else { hi = mid }
+        }
+        let at = lo == n ? 0 : lo
+        let v = UInt64(tableHi[at]) << 32 | UInt64(tableLo[at])
+        return (v &- x) < (UInt64(1) << UInt64(shift + 1))
+    }
+}
+
+extension VaultSpend {
+    /// The kernel's input for the current sequence number.
+    public var kernel: VaultKernel {
+        let f = first
+        let top: [UInt64] = sortedTops
+        return VaultKernel(z1: VaultKernel.half(head: preimageHead(at: lock.codes[f])), z0: VaultKernel.half(head: preimageHead(at: lock.codes[f + 1])),
+                           shift: UInt32(8 * (strictest - 28) - 192),
+                           tableHi: top.map { UInt32($0 >> 32) }, tableLo: top.map { UInt32($0 & 0xffff_ffff) })
+    }
+
+    /// The exact quick test for one locktime at the current sequence (what the kernel's sieve is checked against).
+    public func passesExactly(_ lt: UInt32) -> Bool {
+        var s = self; s.locktime = lt
+        let f = first, z = [s.lock.codes[f], s.lock.codes[f + 1]].map { Hash.sha256d(s.preimageHead(at: $0) + s.tail) }
+        return !candidates(d: VaultSpend.difference(z1: z[0], z0: z[1]), D: strictest).isEmpty
+    }
+
+    /// A stored request ("FVPS") read back: the same spend and its picks. Nil unless it is this lock's, whole.
+    public init?(lock: VaultLock, request: Data) {
+        let b = [UInt8](request)
+        func u32(_ k: Int) -> UInt32 { UInt32(b[k]) | UInt32(b[k + 1]) << 8 | UInt32(b[k + 2]) << 16 | UInt32(b[k + 3]) << 24 }
+        func u64(_ k: Int) -> UInt64 { (0..<8).reduce(UInt64(0)) { $0 | UInt64(b[k + $1]) << UInt64(8 * $1) } }
+        guard b.count > 95, Array(b[0..<4]) == Array("FVPS".utf8), b[4] == 1, b[5] == lock.level, u32(6) == lock.index, Data(b[10..<42]) == lock.program else { return nil }
+        var k = 95
+        var outs = [TxOut]()
+        for _ in 0..<Int(b[94]) {
+            guard k + 9 <= b.count, k + 9 + Int(b[k + 8]) <= b.count else { return nil }
+            outs.append(TxOut(value: u64(k), script: Data(b[k + 9..<k + 9 + Int(b[k + 8])]))); k += 9 + Int(b[k + 8])
+        }
+        guard b.count == k + 2 * VaultLock.positions else { return nil }
+        self.init(lock: lock, prev: Data(b[42..<74]), vout: u32(74), amount: u64(78), outputs: outs)
+        sequence = u32(86); locktime = u32(90)
+    }
+
+    /// The picks in a stored request.
+    public static func picks(request: Data) -> [Pick] {
+        let b = [UInt8](request.suffix(2 * VaultLock.positions))
+        return stride(from: 0, to: b.count - 1, by: 2).map { Pick(entry: Int(b[$0]), sign: b[$0 + 1] == 0 ? 1 : -1) }
+    }
+
+    /// The spend's size in virtual bytes for these outputs (the co-signature taken at its longest), for the fee.
+    public static func vsize(lock: VaultLock, outputs: [TxOut]) -> Int {
+        let layout = VaultLock.layouts[lock.level] ?? []
+        let base = 4 + 1 + 41 + 1 + outputs.reduce(0) { $0 + 9 + $1.script.count } + 4
+        var witness = 2 + 1 + (1 + 73) + (3 + lock.script.count)
+        for (i, D) in layout.enumerated() { witness += (1 + D) + 34 + 61 + 34 + 2 + (i < VaultLock.pinned ? 33 : 0) }
+        return (base * 4 + witness + 3) / 4
+    }
+}

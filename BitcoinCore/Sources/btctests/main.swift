@@ -292,6 +292,26 @@ func vaultSpendChecks() {
     guard let answer = Data(hex: q["fvpw_hex"] as? String ?? ""), let items = try? VaultSpend.items(answer: answer) else { check(false, "vault spend: the answer reads"); return }
     check((items + [lock.script]).map { $0.hex } == q["witness_hex"] as? [String] ?? [], "vault spend: the witness")
     check(sp.transaction(items: items).hex == q["tx_hex"] as? String, "vault spend: the transaction, byte for byte")
+    // The stored request reads back as the same spend; the size for the fee is the real one.
+    let back = VaultSpend(lock: lock, request: sp.request(want))
+    check(back?.request(want) == sp.request(want) && back?.digests() == sp.digests() && VaultSpend.picks(request: sp.request(want)) == want, "vault spend: a kept request reads back the same")
+    let weight = 4 * (sp.transaction(items: []).count - 2 - 2 - lock.script.count - 3) + 2 + (Data(hex: q["tx_hex"] as? String ?? "")?.count ?? 0) - (sp.transaction(items: []).count - 2 - 2 - lock.script.count - 3)
+    let real = (weight + 3) / 4, guess = VaultSpend.vsize(lock: lock, outputs: outputs)
+    check(guess >= real && guess - real <= 2, "vault spend: the size for the fee (\(guess) for \(real))")
+    // The kernel's sieve, on the processor: it lets through every locktime the exact test passes, and few others.
+    var seq1 = sp; seq1.sequence = VaultSpend.noRelative | 1
+    let kernel = seq1.kernel
+    var exact = 0, sieve = 0, missed = 0
+    for k in UInt32(0)..<40_000 {
+        let lt = VaultSpend.locktimeStart + k
+        let e = k % 16 == 0 || lt == sp.locktime ? seq1.passesExactly(lt) : false, s = kernel.passes(lt)
+        if e { exact += 1; if !s { missed += 1 } }
+        if s { sieve += 1 }
+    }
+    check(kernel.passes(sp.locktime) && seq1.passesExactly(sp.locktime), "vault kernel: the vector's locktime comes through")
+    check(missed == 0 && exact > 0, "vault kernel: nothing the exact test passes is lost (\(exact) checked)")
+    check(sieve > 0 && sieve < 2_000, "vault kernel: the sieve is tight (\(sieve) of 40000)")
+    print("vault kernel: z1 blocks \(kernel.z1.blocks) offset \(kernel.z1.offset), z0 blocks \(kernel.z0.blocks) offset \(kernel.z0.offset), shift \(kernel.shift), sieve \(sieve), exact (1 in 16) \(exact)")
     var problem: VaultSpend.Problem?
     func run(_ a: Data, _ s: [VaultSpend.Pick]) -> Data? { problem = nil; do { return try sp.checked(answer: a, solution: s) } catch { problem = error as? VaultSpend.Problem; return nil } }
     check(run(answer, want)?.hex == q["tx_hex"] as? String, "vault spend: every check passes on the KEY's answer (\(String(describing: problem)))")

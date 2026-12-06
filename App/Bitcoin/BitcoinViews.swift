@@ -76,7 +76,7 @@ struct BitcoinHome: View {
     /// The sample runs that open the first wallet's page.
     private static var sampleOpensWallet: Bool {
         let m: String = Demo.mode ?? ""
-        if m == "btc-only-wallet" || m == "btc-only-info" || m == "btc-receive" || m == "btc-vault" { return true }
+        if m == "btc-only-wallet" || m == "btc-only-info" || m == "btc-receive" || m.hasPrefix("btc-vault") { return true }
         return m.hasPrefix("btc-wallet") || m.hasPrefix("btc-send") || m.hasPrefix("btc-address")
     }
     @State private var open: UUID? = BitcoinHome.sampleOpensWallet ? BitcoinStore.shared.wallets.first?.id : nil
@@ -123,7 +123,7 @@ struct BitcoinHome: View {
             .sheet(isPresented: $showServer) { ServerSheet() }
         }
         .tint(Brand.brass)
-        .task { if Demo.mode == "btc-live" { await store.liveCheck() } }
+        .task { if Demo.mode == "btc-live" { await store.liveCheck() }; if Demo.mode == "btc-vault-search" { await store.vaultSearchCheck() } }
     }
 
     private func walletCard(_ w: BitcoinWallet) -> some View {
@@ -378,7 +378,7 @@ struct WalletPage: View {
     @ObservedObject private var store = BitcoinStore.shared
     @Environment(\.dismiss) private var dismiss
     enum Tab: String, CaseIterable { case history = "History", receive = "Receive", send = "Send", coins = "Coins" }
-    @State private var tab: Tab = (Demo.mode == "btc-receive" || Demo.mode == "btc-vault" || Demo.mode?.hasPrefix("btc-address") == true) ? .receive : Demo.mode?.hasPrefix("btc-send") == true ? .send : Demo.mode == "btc-wallet-coins" ? .coins : .history
+    @State private var tab: Tab = (Demo.mode == "btc-receive" || Demo.mode == "btc-vault" || Demo.mode?.hasPrefix("btc-address") == true) ? .receive : (Demo.mode?.hasPrefix("btc-send") == true || Demo.mode == "btc-vault-send" || Demo.mode == "btc-vault-sign") ? .send : Demo.mode == "btc-wallet-coins" ? .coins : .history
     @State private var chosen = Set<String>()         // coin control: empty means every coin
     @State private var showInfo = Demo.mode == "btc-wallet-info" || Demo.mode == "btc-only-info"
     @State private var receiveIndex: UInt32?
@@ -475,7 +475,7 @@ struct WalletPage: View {
                 case .receive:
                     if d.isVault { vaultReceive(d, v) } else { receive(d, v) }
                 case .send:
-                    if d.isVault { vaultSend } else {
+                    if let lock = d.vault { VaultSend(wallet: w, lock: lock, view: v, onSent: { tab = .history; Task { await store.sync(id) } }) } else {
                         SendFlow(wallet: w, descriptor: d, view: v, chosen: $chosen, moveTo: moving ? v.nextReceive : nil,
                                  onSent: { tab = .history; chosen = []; moving = false; Task { await store.sync(id) } })
                     }
@@ -745,13 +745,6 @@ struct WalletPage: View {
                 Text("This vault has had its deposit").font(Brand.font(16, .semibold)).foregroundStyle(Brand.ink)
                 note("A vault takes one deposit and opens once, so its address is not shown again. For another deposit, make the next vault on the KEY: BITCOIN > Wallets > Single-sig > Quantum vault > Show a vault, the next number, and add it here.")
             }
-        }
-    }
-
-    @ViewBuilder private var vaultSend: some View {
-        Panel {
-            Text("Spending a vault is not in this build").font(Brand.font(16, .semibold)).foregroundStyle(Brand.ink)
-            note("Opening a vault needs a long search on this iPhone before the KEY will sign. That part is being built. Until then a vault can be added, checked against the KEY, paid into and watched.")
         }
     }
 

@@ -433,7 +433,7 @@ struct WalletPage: View {
             Button("Copy the transaction id") { UIPasteboard.general.string = txid }
             Button("Cancel", role: .cancel) {}
         } message: { txid in
-            Text(txid + "\n\nmempool.space is a public site: it sees that this iPhone looked up this transaction.")
+            Text(txid + changeNote(txid) + "\n\nmempool.space is a public site: it sees that this iPhone looked up this transaction.")
         }
         .sheet(isPresented: $fetching) {
             QRScanner(hint: "On the KEY: BITCOIN > Wallets > Single-sig > Send addresses, then " + batchLabel(wallet?.parsed?.addresses?.nextBatch ?? 0) + ". Hold the iPhone on the moving code until it is read.",
@@ -578,6 +578,12 @@ struct WalletPage: View {
         }
     }
 
+    /// For a payment whose change is not on any address this iPhone holds (firmware issue #119): say so, plainly.
+    private func changeNote(_ txid: String) -> String {
+        guard let w = wallet, store.view(w)?.rows.first(where: { $0.txid == txid })?.changeNotHeld == true else { return "" }
+        return "\n\nThis payment's change went to an address this iPhone doesn't hold, so it is shown as leaving the wallet whole. It has not been lost: fetch the next batch of addresses from the KEY and it will be counted."
+    }
+
     private func gotBatch(_ s: Scanned) {
         fetching = false
         let read = BitcoinStore.batch(s)
@@ -672,6 +678,7 @@ struct WalletPage: View {
                         VStack(alignment: .trailing, spacing: 2) {
                             Text((r.delta >= 0 ? "+" : "-") + Amount.btc(UInt64(abs(r.delta)))).font(Brand.font(15, .semibold)).monospacedDigit().foregroundStyle(r.delta >= 0 ? Brand.good : Brand.ink)
                             if let f = r.fee { Text("fee \(Amount.sats(f))").font(Brand.small).foregroundStyle(Brand.grey) }
+                            if r.changeNotHeld { Text("change not held").font(Brand.small).foregroundStyle(Brand.danger) }
                         }
                     }
                     .padding(.horizontal, 14).padding(.vertical, 12)
@@ -720,7 +727,7 @@ struct WalletPage: View {
                 Text("This wallet has spent from this address, so its public key is on the blockchain. Anything paid here sits behind a key that is already known. Use the next unused address.")
                     .font(Brand.small).foregroundStyle(Brand.danger).fixedSize(horizontal: false, vertical: true)
             }
-            if index >= v.nextReceive + UInt32(WalletSync.gap) {
+            if !d.isAddressOnly && index >= v.nextReceive + UInt32(WalletSync.gap) {
                 Text(verbatim: "This address is more than \(WalletSync.gap) past the last one used. The wallet only looks \(WalletSync.gap) ahead, as other wallets do, so a payment here will not show in the balance until the addresses before it are used. The bitcoin would still be yours and the KEY could still spend it.")
                     .font(Brand.small).foregroundStyle(Brand.danger).fixedSize(horizontal: false, vertical: true)
             }
@@ -870,7 +877,7 @@ struct AddressBook: View {
                 }
                 if let i = wanted {
                     VStack(spacing: 0) { row(i, usedScripts, next) }.background(Brand.card).clipShape(RoundedRectangle(cornerRadius: 14))
-                    if i >= next + UInt32(WalletSync.gap) {
+                    if !descriptor.isAddressOnly && i >= next + UInt32(WalletSync.gap) {
                         Text(verbatim: "Address \(i + 1) is more than \(WalletSync.gap) past the last one used. The wallet only looks \(WalletSync.gap) ahead, so a payment to it will not show in the balance until the addresses before it are used.")
                             .font(Brand.small).foregroundStyle(Brand.danger).fixedSize(horizontal: false, vertical: true)
                     }

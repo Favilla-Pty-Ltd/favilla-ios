@@ -180,8 +180,7 @@ public struct Spend {
               tx.inputs.contains(where: { $0.sequence < 0xFFFF_FFFE }) else { return nil }
         var mine = [Data: (Bool, UInt32)]()
         for change in [false, true] {
-            let n = (change ? data.changeUsed : data.receiveUsed) + WalletSync.gap
-            for i in 0..<n { if let s = d.scriptPubKey(change: change, index: UInt32(i)) { mine[s] = (change, UInt32(i)) } }
+            for i in WalletSync.indices(d, data, change: change) { if let s = d.scriptPubKey(change: change, index: i) { mine[s] = (change, i) } }
         }
         var coins = [Coin](), total: UInt64 = 0
         for i in tx.inputs {

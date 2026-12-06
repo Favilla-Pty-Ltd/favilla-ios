@@ -51,23 +51,64 @@ public enum WalletSync {
         if let h = try await t.call("blockchain.headers.subscribe", []) as? [String: Any], let height = h["height"] as? Int { data.tip = height }
         var histories = [String: [String: Int]]()
         for change in [false, true] {
-            var i = 0, quiet = 0, used = 0
-            while quiet < gap && i < 5000 {
-                guard let spk = d.scriptPubKey(change: change, index: UInt32(i)) else {
-                    if d.isAddressOnly || d.isVault { break }      // the last address this phone holds: the KEY has the rest (a vault has one)
-                    throw ElectrumFailure("An address couldn't be derived.")
+            var used = 0
+            if let set = d.addresses {
+                // An address-only wallet (firmware issue #119): every address the phone holds is checked, with no
+                // stop after a run of unused ones. The set is small, and any wallet with the key (or this app's own
+                // fee bump) may have put change on any of them.
+                let held = (change ? set.change : set.receive).keys.sorted()
+                var at = 0
+                while at < held.count {
+                    let part = Array(held[at..<min(at + 24, held.count)])
+                    progress("Checking \(change ? "change address" : "address") \(at + part.count) of \(held.count)")
+                    let hashes = part.compactMap { d.scriptPubKey(change: change, index: $0).map { Script.electrumHash($0) } }
+                    guard hashes.count == part.count else { throw ElectrumFailure("An address couldn't be read.") }
+                    let answers = try await many(t, "blockchain.scripthash.get_history", hashes)
+                    for (k, answer) in answers.enumerated() {
+                        let one = history(answer)
+                        if !one.isEmpty { used = max(used, Int(part[k]) + 1); histories[hashes[k]] = one }
+                    }
+                    at += part.count
                 }
-                progress(change ? "Checking change address \(i + 1)" : "Checking address \(i + 1)")
-                let hash = Script.electrumHash(spk)
-                let one = history(try await t.call("blockchain.scripthash.get_history", [hash]))
-                if one.isEmpty { quiet += 1 } else { quiet = 0; used = i + 1; histories[hash] = one }
-                i += 1
+            } else {
+                var i = 0, quiet = 0
+                while quiet < gap && i < 5000 {
+                    guard let spk = d.scriptPubKey(change: change, index: UInt32(i)) else {
+                        if d.isVault { break }      // a vault has one address
+                        throw ElectrumFailure("An address couldn't be derived.")
+                    }
+                    progress(change ? "Checking change address \(i + 1)" : "Checking address \(i + 1)")
+                    let hash = Script.electrumHash(spk)
+                    let one = history(try await t.call("blockchain.scripthash.get_history", [hash]))
+                    if one.isEmpty { quiet += 1 } else { quiet = 0; used = i + 1; histories[hash] = one }
+                    i += 1
+                }
             }
             if change { data.changeUsed = max(used, 0) } else { data.receiveUsed = max(used, 0) }
         }
         data.histories = histories
         try await reconcile(&data, t, progress: progress)
         data.syncedAt = now
+    }
+
+    /// The same call for several parameters at once on the one connection, answers in the order asked.
+    static func many(_ t: ElectrumTransport, _ method: String, _ params: [String]) async throws -> [Any] {
+        struct Loose: @unchecked Sendable { let v: Any }
+        struct Line: @unchecked Sendable { let t: ElectrumTransport }
+        let line = Line(t: t)
+        return try await withThrowingTaskGroup(of: (Int, Loose).self) { group in
+            for (n, p) in params.enumerated() { group.addTask { (n, Loose(v: try await line.t.call(method, [p]))) } }
+            var out = [Any](repeating: NSNull(), count: params.count)
+            for try await (n, r) in group { out[n] = r.v }
+            return out
+        }
+    }
+
+    /// The addresses the wallet counts as its own on a chain, by number. An address-only wallet: every one the
+    /// phone holds (firmware issue #119). Any other: the used ones and the gap past them.
+    public static func indices(_ d: Descriptor, _ data: WalletData, change: Bool) -> [UInt32] {
+        if let set = d.addresses { return (change ? set.change : set.receive).keys.sorted() }
+        return (0..<UInt32((change ? data.changeUsed : data.receiveUsed) + gap)).map { $0 }
     }
 
     /// A server's history answer as txid -> height (0 while not in a block).
@@ -105,9 +146,9 @@ public enum WalletSync {
     public static func watched(_ d: Descriptor, _ data: WalletData) -> [(hash: String, change: Bool, index: Int)] {
         var out = [(hash: String, change: Bool, index: Int)]()
         for change in [false, true] {
-            for i in 0..<((change ? data.changeUsed : data.receiveUsed) + gap) {
-                guard let spk = d.scriptPubKey(change: change, index: UInt32(i)) else { break }
-                out.append((Script.electrumHash(spk), change, i))
+            for i in indices(d, data, change: change) {
+                guard let spk = d.scriptPubKey(change: change, index: i) else { break }
+                out.append((Script.electrumHash(spk), change, Int(i)))
             }
         }
         return out
@@ -117,7 +158,14 @@ public enum WalletSync {
     /// one that differs from the status after the last read means something happened in between.
     public static func subscribe(_ d: Descriptor, _ data: WalletData, _ t: ElectrumTransport) async throws -> [String: String] {
         var status = [String: String]()
-        for w in watched(d, data) { status[w.hash] = try await t.call("blockchain.scripthash.subscribe", [w.hash]) as? String ?? "" }
+        let hashes = watched(d, data).map { $0.hash }
+        var at = 0
+        while at < hashes.count {
+            let part = Array(hashes[at..<min(at + 24, hashes.count)])
+            let answers = try await many(t, "blockchain.scripthash.subscribe", part)
+            for (k, answer) in answers.enumerated() { status[part[k]] = answer as? String ?? "" }
+            at += part.count
+        }
         return status
     }
 
@@ -134,7 +182,8 @@ public enum WalletSync {
             if at.change { if at.index + 1 > data.changeUsed { data.changeUsed = at.index + 1; grew = true } }
             else if at.index + 1 > data.receiveUsed { data.receiveUsed = at.index + 1; grew = true }
         }
-        return grew
+        // An address-only wallet already watches every address it holds: there is nothing wider to watch.
+        return grew && d.addresses == nil
     }
 
     /// A new block: the tip moves, so every confirmation count does.
@@ -183,6 +232,9 @@ public struct WalletView {
         public var height: Int             // 0 while unconfirmed
         public var time: Int?
         public var confirmations: Int
+        /// An address-only wallet's own payment with two or more outputs and none of them to an address the phone
+        /// holds: its change most likely went to an address in a batch not fetched yet (firmware issue #119).
+        public var changeNotHeld = false
     }
 
     public var rows: [Row] = []            // newest first
@@ -204,8 +256,7 @@ public struct WalletView {
         nextReceive = UInt32(data.receiveUsed); nextChange = UInt32(data.changeUsed)
         var mine = [Data: (Bool, UInt32)]()
         for change in [false, true] {
-            let n = (change ? data.changeUsed : data.receiveUsed) + WalletSync.gap
-            for i in 0..<n { if let s = d.scriptPubKey(change: change, index: UInt32(i)) { mine[s] = (change, UInt32(i)) } }
+            for i in WalletSync.indices(d, data, change: change) { if let s = d.scriptPubKey(change: change, index: i) { mine[s] = (change, i) } }
         }
         var txs = [String: (BitcoinTx, Int, Data)]()
         for (id, st) in data.txs { if let raw = Data(hex: st.raw), let t = BitcoinTx(raw) { txs[id] = (t, st.height, raw) } }
@@ -239,8 +290,10 @@ public struct WalletView {
             }
             let outTotal = e.0.outputs.reduce(UInt64(0)) { $0 + $1.value }
             let fee: UInt64? = allOurs && !e.0.inputs.isEmpty && inputTotal >= outTotal ? inputTotal - outTotal : nil
-            rows.append(Row(txid: id, delta: Int64(received) - Int64(sentFromUs), fee: fee, height: e.1, time: data.times[e.1],
-                            confirmations: e.1 > 0 && data.tip >= e.1 ? data.tip - e.1 + 1 : 0))
+            var row = Row(txid: id, delta: Int64(received) - Int64(sentFromUs), fee: fee, height: e.1, time: data.times[e.1],
+                          confirmations: e.1 > 0 && data.tip >= e.1 ? data.tip - e.1 + 1 : 0)
+            row.changeNotHeld = d.isAddressOnly && allOurs && sentFromUs > 0 && received == 0 && e.0.outputs.count >= 2
+            rows.append(row)
         }
         rows.sort { a, b in
             if (a.height == 0) != (b.height == 0) { return a.height == 0 }

@@ -248,9 +248,10 @@ final class FakeElectrum: ElectrumTransport, @unchecked Sendable {
     var histories = [String: [(String, Int)]]()       // script hash -> (txid, height)
     var raws = [String: String]()                     // txid -> raw hex
     var log = [String]()
+    private let lock = NSLock()
     func call(_ method: String, _ params: [Any]) async throws -> Any {
         let p0 = params.first.map { "\($0)" } ?? ""
-        log.append(method + " " + p0)
+        note(method + " " + p0)
         switch method {
         case "blockchain.headers.subscribe": return ["height": 800_005]
         case "blockchain.scripthash.get_history": return (histories[p0] ?? []).map { ["tx_hash": $0.0, "height": $0.1] as [String: Any] }
@@ -262,6 +263,7 @@ final class FakeElectrum: ElectrumTransport, @unchecked Sendable {
         default: return NSNull()
         }
     }
+    private func note(_ s: String) { lock.lock(); log.append(s); lock.unlock() }
     func count(_ prefix: String) -> Int { log.filter { $0.hasPrefix(prefix) }.count }
 }
 
@@ -333,6 +335,57 @@ func liveChecks() async {
         let st2 = try await WalletSync.subscribe(single, data2, again)
         check(data2.txs == data.txs && st2.count == 46 && again.count("blockchain.scripthash.subscribe") == 46, "live: after a reconnect everything is read once and subscribed to again")
     } catch { check(false, "live: \(error)") }
+}
+
+/// An address-only wallet checks every address it holds (firmware issue #119): no stop after 20 unused in a row.
+func heldChecks() async {
+    guard var set = try? AddressSet(fvab: batch(single, 0)), let more = try? AddressSet(fvab: batch(single, 1)), (try? set.merge(more)) != nil else { check(false, "held: two batches read"); return }
+    let aw = Descriptor(addresses: set)
+    check(set.receive.count == 200 && set.change.count == 40, "held: 200 receive and 40 change addresses are held")
+    func hash(_ change: Bool, _ index: UInt32) -> String { Script.electrumHash(aw.scriptPubKey(change: change, index: index) ?? Data()) }
+    func pay(_ outs: [(Bool, UInt32, UInt64)], from: (Data, UInt32)? = nil, salt: UInt8) -> BitcoinTx {
+        var t = BitcoinTx(); t.inputs = [TxIn(prevTxid: from?.0 ?? Data(repeating: salt, count: 32), vout: from?.1 ?? 0)]
+        t.outputs = outs.map { TxOut(value: $0.2, script: aw.scriptPubKey(change: $0.0, index: $0.1) ?? (Data([0x00, 0x14]) + Data(repeating: salt, count: 20))) }
+        return t
+    }
+    let server = FakeElectrum()
+    // A deposit to receive address 1; a payment from it whose change is on change address 24 (index 23), as a fee
+    // bump or another wallet may leave it; and a deposit to receive address 151, far past the first used.
+    let deposit = pay([(false, 0, 200_000)], salt: 0x61)
+    let spend = pay([(false, 999, 138_000), (true, 23, 61_034)], from: (deposit.txidWire, 0), salt: 0x62)        // receive 999 is not held: an outside address
+    let far = pay([(false, 150, 7_000)], salt: 0x63)
+    for t in [deposit, spend, far] { server.raws[t.txid] = t.serialized().hex }
+    server.histories[hash(false, 0)] = [(deposit.txid, 800_000), (spend.txid, 800_002)]
+    server.histories[hash(true, 23)] = [(spend.txid, 800_002)]
+    server.histories[hash(false, 150)] = [(far.txid, 800_003)]
+    var data = WalletData()
+    var said = [String]()
+    do {
+        try await WalletSync.sync(aw, &data, server, progress: { said.append($0) })
+        let v = WalletView(aw, data)
+        check(server.count("blockchain.scripthash.get_history") == 240, "held: every held address is asked about (240), not the first 20 of each chain")
+        check(v.balance == 61_034 + 7_000 && v.coins.contains(where: { $0.change && $0.index == 23 && $0.value == 61_034 }), "held: change on change address 24 of 40 is in the balance")
+        check(v.coins.contains(where: { !$0.change && $0.index == 150 && $0.value == 7_000 }), "held: a payment to receive address 151 is in the balance")
+        check(data.changeUsed == 24 && data.receiveUsed == 151, "held: the last used address on each chain")
+        check(v.rows.first(where: { $0.txid == spend.txid })?.delta == -138_966 && v.rows.first(where: { $0.txid == spend.txid })?.changeNotHeld == false, "held: the payment shows what left the wallet, not its whole input")
+        check(said.contains("Checking address 200 of 200") && said.contains("Checking change address 40 of 40"), "held: the progress line counts through all of them")
+        let status = try await WalletSync.subscribe(aw, data, server)
+        check(status.count == 240 && WalletSync.watched(aw, data).count == 240 && status[hash(true, 39)] == "" && status[hash(true, 23)] != "", "held: live updates watch every held address")
+        // A later payment to a held change address past everything used is seen as it happens.
+        let late = pay([(true, 37, 3_000)], salt: 0x64)
+        server.raws[late.txid] = late.serialized().hex; server.histories[hash(true, 37)] = [(late.txid, 0)]
+        let grew = try await WalletSync.refresh(aw, &data, scripthash: hash(true, 37), server)
+        check(WalletView(aw, data).balance == 71_034 && data.changeUsed == 38 && !grew, "held: a payment to change address 38 arrives live, with nothing wider to watch")
+
+        // With only the first batch held, the same payment's change (index 23) is on an address the phone does not
+        // hold: it is flagged, and the next batch brings it in.
+        guard let one = addressWallet() else { check(false, "held: the one-batch wallet"); return }
+        var d1 = WalletData()
+        try await WalletSync.sync(one, &d1, server)
+        let row = WalletView(one, d1).rows.first(where: { $0.txid == spend.txid })
+        check(row?.changeNotHeld == true && row?.delta == -200_000, "held: change on an address not held is flagged on the payment")
+        check(Spend.stuck(wallet: aw, data: data, txid: late.txid) == nil && WalletSync.indices(single, WalletData(), change: true).count == 20, "held: a wallet with a key still uses the gap of 20")
+    } catch { check(false, "held: \(error)") }
 }
 
 /// Bump fee (firmware issue #117): a replacement built from a known waiting payment.
@@ -565,7 +618,7 @@ if args[3] == "emit" {
     spendChecks(sp, mp)
     let addrDone = DispatchSemaphore(value: 0)
     let liveDone = DispatchSemaphore(value: 0)
-    Task { await liveChecks(); liveDone.signal() }
+    Task { await liveChecks(); await heldChecks(); liveDone.signal() }
     liveDone.wait()
     Task { if let ap = await addressOnlyChecks(spCopy) { write("addr.psbt", ap.psbt.base64) }; addrDone.signal() }
     addrDone.wait()

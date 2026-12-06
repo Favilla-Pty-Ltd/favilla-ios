@@ -32,6 +32,9 @@ jobs:
         run: |
           swiftc -O Shared/CBOR.swift Shared/Ctap.swift Shared/AppChannel.swift Shared/KeyLink.swift Shared/KeySession.swift Shared/Bunker.swift Shared/VaultImport.swift Shared/NewPassword.swift Shared/ListCache.swift Shared/SealedFolder.swift Shared/SharedLogins.swift Shared/CipherDay.swift App/VaultCourier.swift App/KeyApi.swift App/NostrLink.swift App/LinkLog.swift Tests/main.swift -o ctaptests
           ./ctaptests
+      # A shader error must fail here, not on a phone (6 Dec: a Metal type name used as a variable reached TestFlight).
+      - name: Compile the vault search's Metal kernel
+        run: bash scripts/metal_check.sh
       - name: Generate the project
         run: brew install xcodegen && xcodegen generate
       - name: Build (simulator, unsigned)

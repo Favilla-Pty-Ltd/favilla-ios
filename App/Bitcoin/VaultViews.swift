@@ -175,7 +175,7 @@ struct VaultSend: View {
                 case .failure(let e):
                     switch e as? VaultSearch.Failure {
                     case .cancelled?: problem = nil
-                    case .noChip?: problem = "This iPhone's graphics chip could not be used, and the search is far too long without it."
+                    case .noChip?: problem = "This iPhone's graphics chip could not be used, and the search is far too long without it. What the system said: " + VaultSieve.lastProblem
                     case .selfTest(let why)?: problem = "The search was not started: its check on this iPhone failed (" + why + "). Nothing was sent to the KEY."
                     case .chipStopped?: problem = "The graphics chip stopped part way. Try again with Favilla kept on the screen."
                     default: problem = "No spend was found. Try again with a slightly different fee."

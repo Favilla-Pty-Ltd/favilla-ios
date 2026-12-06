@@ -17,11 +17,26 @@ final class VaultSieve {
     private let pipeline: MTLComputePipelineState
     static let maxHits = 1 << 16
 
+    /// Why the last attempt to set the chip up failed, in the system's own words (kept for the page and the log).
+    static var lastProblem = ""
+
     init?() {
-        guard let d = MTLCreateSystemDefaultDevice(), let q = d.makeCommandQueue(),
-              let lib = try? d.makeLibrary(source: VaultSieve.source, options: nil),
-              let f = lib.makeFunction(name: "sieve"), let p = try? d.makeComputePipelineState(function: f) else { return nil }
-        device = d; queue = q; pipeline = p
+        guard let d = MTLCreateSystemDefaultDevice(), let q = d.makeCommandQueue() else {
+            VaultSieve.lastProblem = "no graphics device"; Bunker.log("vault search: no graphics device"); return nil
+        }
+        do {
+            let lib = try d.makeLibrary(source: VaultSieve.source, options: nil)
+            guard let f = lib.makeFunction(name: "sieve") else {
+                VaultSieve.lastProblem = "the kernel has no function named sieve"; Bunker.log("vault search: " + VaultSieve.lastProblem); return nil
+            }
+            pipeline = try d.makeComputePipelineState(function: f)
+        } catch {
+            // Never dropped silently: a kernel that does not compile is a fault in the app, and the owner needs the words to report it.
+            VaultSieve.lastProblem = String("\(error)".prefix(600))
+            Bunker.log("vault search: the kernel did not compile on \(d.name): " + VaultSieve.lastProblem)
+            return nil
+        }
+        device = d; queue = q
     }
 
     var name: String { device.name }
@@ -106,8 +121,8 @@ final class VaultSieve {
         if (gid >= count) return;
         uint lt = p[84] + gid;
         State z[2];
-        for (uint half = 0; half < 2; half++) {
-            uint o = half * 42;
+        for (uint side = 0; side < 2; side++) {
+            uint o = side * 42;
             State st;
             for (uint i = 0; i < 8; i++) st.s[i] = p[o + i];
             uint blk[32];
@@ -129,7 +144,7 @@ final class VaultSieve {
             State iv;
             iv.s[0] = 0x6a09e667u; iv.s[1] = 0xbb67ae85u; iv.s[2] = 0x3c6ef372u; iv.s[3] = 0xa54ff53au;
             iv.s[4] = 0x510e527fu; iv.s[5] = 0x9b05688cu; iv.s[6] = 0x1f83d9abu; iv.s[7] = 0x5be0cd19u;
-            z[half] = compress(iv, c);
+            z[side] = compress(iv, c);
         }
         // z[1] - z[0] over 256 bits; the top 65 bits are kept
         uint borrow = 0u, df0 = 0u, df1 = 0u, df2 = 0u;

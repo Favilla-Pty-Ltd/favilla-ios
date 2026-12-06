@@ -46,12 +46,15 @@ struct AnimatedQR: View {
     let make: (Int) -> UREncoder
     /// The reader's limit on frames (the KEY takes 32); the frame size is raised to stay inside it.
     var maxFrames = 32
+    /// Only the plain parts, in turn, over and over (no mixed parts): what the KEY's vault reader was tested with.
+    var plainOnly = false
     @AppStorage("btcQRSeconds") private var seconds = 0.3        // per frame
     @AppStorage("btcQRBytes") private var bytes = 150.0          // per frame: fewer makes bigger squares
     @State private var encoder: UREncoder?
     @State private var part = ""
     @State private var shown = 0
     @State private var full = false
+    @State private var made = 150          // the frame size the encoder in use was made with
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -104,13 +107,14 @@ struct AnimatedQR: View {
         var size = Int(bytes)
         var e = make(size)
         while e.seqLen > maxFrames && size < 400 { size += 10; e = make(size) }
-        part = e.nextPart(); shown = 1; encoder = e
+        part = e.nextPart(); shown = 1; encoder = e; made = size
     }
 
     private func run() async {
         while !Task.isCancelled {
             try? await Task.sleep(nanoseconds: UInt64(max(0.1, seconds) * 1_000_000_000))
             guard var e = encoder, !e.isSinglePart, Demo.mode == nil else { continue }
+            if plainOnly && Int(e.seqNum) >= e.seqLen { e = make(made) }
             part = e.nextPart(); shown += 1; encoder = e
         }
     }

@@ -1,7 +1,7 @@
 // VaultViews.swift - spending a quantum-safe vault (6 Dec 2026, firmware issues #115 and #116 stage 3). A TEST.
 //
 // One coin in, one or two outputs out. The iPhone searches for a version of the payment the vault's secrets
-// line up with (VaultSearch), shows the KEY the request as a QR code ("FVPS"), scans the KEY's openings
+// line up with (VaultSearch), shows the KEY the request with the deposit transaction as a moving code ("FVPS" v2), scans the KEY's openings
 // ("FVPW"), proves every one of them against the lock and the exact payment (VaultSpend.checked), and only
 // then offers to send it. The request is kept as soon as it is found: a vault opens once, so the same request
 // is shown again and no other is searched for while it stands.
@@ -56,15 +56,31 @@ struct VaultSend: View {
 
     var body: some View {
         if let id = sentId { sent(id) }
-        else if let raw = wallet.vaultTx, let req = wallet.vaultRequest, let sp = VaultSpend(lock: lock, request: req) { ready(sp, raw) }
-        else if let req = wallet.vaultRequest, let sp = VaultSpend(lock: lock, request: req) { show(sp, req) }
+        else if let raw = wallet.vaultTx, let req = wallet.vaultRequest, let kept = VaultSpend.read(lock: lock, request: req) { ready(kept.spend, raw) }
+        else if let req = wallet.vaultRequest, let kept = VaultSpend.read(lock: lock, request: req) { show(kept.spend, whole(req, kept)) }
         else if searching { progress }
-        else if view.coins.count == 1, let coin = view.coins.first { form(coin) }
-        else if view.coins.isEmpty {
-            Card { strong(view.rows.isEmpty ? "Nothing to spend yet" : "This vault has been opened"); small(view.rows.isEmpty ? "Pay into the vault first (Receive). It takes one deposit." : "Its coin has been spent. A vault opens once: do not pay into it again.") }
+        else if let coin = view.coins.max(by: { $0.value < $1.value }) {
+            if view.coins.count > 1 {
+                Card {
+                    HStack(spacing: 8) { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Brand.danger); strong("This vault holds \(view.coins.count) coins") }
+                    small("The KEY can only ever open a vault once, and that spends one coin. Whichever coin is spent, the others can never be spent through the KEY. This spends the largest, \(btc(coin.value)). Think before going on.")
+                }
+            }
+            form(coin)
         } else {
-            Card { strong("More than one coin is here"); small("The KEY opens a vault once, for one coin, so this build does not spend a vault holding several. Nothing has been lost; ask before doing anything with it.") }
+            Card { strong(view.rows.isEmpty ? "Nothing to spend yet" : "This vault has been opened"); small(view.rows.isEmpty ? "Pay into the vault first (Receive). It takes one deposit." : "Its coin has been spent. A vault opens once: do not pay into it again.") }
         }
+    }
+
+    /// The deposit transaction as this iPhone holds it (read from the server and checked against its id).
+    private func deposit(_ txid: String) -> Data? { wallet.data.txs[txid.lowercased()].flatMap { Data(hex: $0.raw) } }
+
+    /// The request to show: with its deposit (FVPS v2). One kept by an older build without it is completed here;
+    /// the KEY's record is of the first part, which does not change.
+    private func whole(_ req: Data, _ kept: (spend: VaultSpend, picks: [VaultSpend.Pick], deposit: Data?)) -> Data? {
+        if kept.deposit != nil { return req }
+        guard let dep = deposit(Data(kept.spend.prev.reversed()).hex) else { return nil }
+        return try? kept.spend.request(kept.picks, deposit: dep)
     }
 
     // MARK: The form
@@ -133,6 +149,11 @@ struct VaultSend: View {
     private func begin(_ coin: Coin) {
         guard let made = outputs(coin), let prev = Data(hex: coin.txid).map({ Data($0.reversed()) }),
               let sp = VaultSpend(lock: lock, prev: prev, vout: coin.vout, amount: coin.value, outputs: made.outs) else { problem = "That payment can't be made. Check the address and the amount."; return }
+        // The KEY proves the amount from the deposit transaction, sent with the request. Check it now, before the long search.
+        guard let dep = deposit(coin.txid) else { problem = "This iPhone does not hold the deposit transaction yet. Read from the server again (the round arrow), then try again."; return }
+        do { _ = try sp.request(Array(repeating: VaultSpend.Pick(entry: 0, sign: 1), count: VaultLock.positions), deposit: dep) }
+        catch VaultSpend.Problem.tooBig { problem = "The deposit transaction is too big for the KEY to read (\(dep.count) bytes; about 3,800 is the most). This vault cannot be spent through the KEY as it stands. Nothing was searched."; return }
+        catch { problem = "The deposit this iPhone holds does not match this coin (\(error)). Read from the server again, then try again. Nothing was searched."; return }
         problem = nil; searching = true; tries = 0; perSecond = 0; stop.set(false)
         UIApplication.shared.isIdleTimerDisabled = true
         let flag = stop, id = wallet.id, number = lock.index
@@ -149,7 +170,8 @@ struct VaultSend: View {
                 case .success(let f):
                     found = "Found after \(f.tries) tries in \(Int(f.seconds)) s (\(f.chip))."
                     Bunker.log("vault \(number): spend found after \(f.tries) tries in \(Int(f.seconds)) s on \(f.chip)")
-                    store.setVault(id, request: f.spend.request(f.picks), tx: nil)
+                    if let req = try? f.spend.request(f.picks, deposit: dep) { store.setVault(id, request: req, tx: nil) }
+                    else { problem = "The request could not be made from the deposit. Nothing was sent to the KEY." }
                 case .failure(let e):
                     switch e as? VaultSearch.Failure {
                     case .cancelled?: problem = nil
@@ -192,30 +214,34 @@ struct VaultSend: View {
         }
     }
 
-    /// The request as one QR code: UR `bytes`, a single part (it is about 175 bytes).
-    static func code(_ req: Data) -> String {
-        var enc = UREncoder(type: "bytes", cbor: URCBOR.bytes(req).encoded(), maxFragment: 400)
-        return enc.nextPart().uppercased()
-    }
-
-    @ViewBuilder private func show(_ sp: VaultSpend, _ req: Data) -> some View {
-        QRCard(text: VaultSend.code(req), inset: 10)
+    @ViewBuilder private func show(_ sp: VaultSpend, _ req: Data?) -> some View {
+        if let req {
+            AnimatedQR(make: { n in UREncoder(type: "bytes", cbor: URCBOR.bytes(req).encoded(), maxFragment: n) }, maxFrames: VaultSpend.keyPartsMax, plainOnly: true)
+        } else {
+            Card { strong("The deposit transaction is missing"); small("The KEY needs it with the request. Read from the server again (the round arrow under the balance), then come back to Send.") }
+        }
         if let f = found { small(f) }
         summary(sp)
         Card {
             caps("On the KEY")
-            small("BITCOIN > Wallets > Single-sig > Quantum vault > Sign a vault spend. Scan this code. Check the KEY shows FROM VAULT \(lock.index) and the same address, amounts and fee as here, press ENTER and enter the spend PIN. The KEY then shows its answer as a moving code.")
+            small("BITCOIN > Wallets > Single-sig > Quantum vault > Sign a vault spend. Hold the KEY on this moving code until it is read. Check the KEY shows FROM VAULT \(lock.index), HOLDS \(sp.amount) sats (proven), and the same address, amounts and fee as here. Press ENTER and enter the spend PIN. The KEY then shows its answer as a moving code.")
+        }
+        Card {
+            caps("Have the next step ready")
+            small("The KEY's answer is what opens the vault. From the moment it is on the KEY's screen, scan it and let this iPhone send the payment at once: it does so by itself as soon as the answer passes its checks. Be online before pressing ENTER on the KEY.")
         }
         if let p = problem { Text(p).font(Brand.small).foregroundStyle(Brand.danger).fixedSize(horizontal: false, vertical: true) }
-        BrandButton(title: "SCAN THE KEY'S ANSWER") { problem = nil; scanning = true }
-            .fullScreenCover(isPresented: $scanning) {
-                QRScanner(hint: "Hold the iPhone on the KEY's moving code until it is read.", onResult: { s in scanning = false; answer(s, sp, req) }, onCancel: { scanning = false })
-            }
-        small("A vault opens once. If the KEY has already answered this request, show it this same code again: it gives the same answer. This iPhone will not look for a different payment for this vault while this one stands.")
+        if let req {
+            BrandButton(title: "SCAN THE KEY'S ANSWER") { problem = nil; scanning = true }
+                .fullScreenCover(isPresented: $scanning) {
+                    QRScanner(hint: "Hold the iPhone on the KEY's moving code until it is read.", onResult: { s in scanning = false; answer(s, sp, req) }, onCancel: { scanning = false })
+                }
+        }
+        small("A vault opens once, for this exact request. If the KEY has already answered it, show the KEY this same code again: it gives the same answer. This iPhone will not look for a different payment for this vault while this one stands.")
         Button(sureDiscard ? "Tap again: only if the KEY has NOT opened this vault" : "Discard this request") {
             if sureDiscard { store.setVault(wallet.id, request: nil, tx: nil); sureDiscard = false; found = nil } else { sureDiscard = true }
         }.font(Brand.font(15)).foregroundStyle(Brand.danger)
-        if sureDiscard { small("If the KEY has opened the vault for this request, it refuses any other, and only this request can spend the coin. Discard it only if the KEY never answered.") }
+        if sureDiscard { small("If the KEY has opened the vault for this request, it refuses every other one, even the same payment at another amount, and only this request can spend the coin. Discard it only if the KEY never answered.") }
     }
 
     private func answer(_ s: Scanned, _ sp: VaultSpend, _ req: Data) {
@@ -223,30 +249,39 @@ struct VaultSend: View {
             problem = "That code is not the KEY's answer. On the KEY: Quantum vault > Sign a vault spend, scan the request, ENTER, the spend PIN."; return
         }
         do {
-            let tx = try sp.checked(answer: raw, solution: VaultSpend.picks(request: req))
+            guard let kept = VaultSpend.read(lock: lock, request: req) else { problem = "The kept request could not be read."; return }
+            let tx = try sp.checked(answer: raw, solution: kept.picks)
             store.setVault(wallet.id, request: req, tx: tx)
             Bunker.log("vault \(lock.index): the KEY's answer passed every check")
+            send(tx)        // at once: the openings are what a forger needs, and they are out now
         } catch {
             problem = "The KEY's answer did not pass this iPhone's checks, so nothing was sent (\(error)). Scan it again from the start. If it fails twice, stop and report it."
             Bunker.log("vault \(lock.index): the KEY's answer FAILED: \(error)")
         }
     }
 
+    /// Send the checked payment. Called by itself the moment the answer passes, and again from the button if that failed.
+    private func send(_ raw: Data) {
+        guard !sending else { return }
+        sending = true; problem = nil
+        Task {
+            do { let id = try await store.broadcast(raw: raw); Bunker.log("vault \(lock.index): sent \(id)"); sentId = id }
+            catch {
+                problem = "NOT SENT: " + ((error as? ElectrumFailure)?.text ?? "\(error)") + " The vault's openings are out of the KEY now, so send this as soon as you can. The signed payment is kept here: get online and tap SEND IT NOW."
+                Bunker.log("vault \(lock.index): broadcast FAILED: \((error as? ElectrumFailure)?.text ?? "\(error)")")
+            }
+            sending = false
+        }
+    }
+
     @ViewBuilder private func ready(_ sp: VaultSpend, _ raw: Data) -> some View {
         Card {
-            strong("The KEY's answer is good")
-            small("Every opening was checked against the vault's lock and this exact payment. It can be sent now.")
+            strong(sending ? "Sending the payment" : "The payment has not been sent yet")
+            small("The KEY's answer passed every check against the vault's lock and this exact payment. The vault is open from the moment the KEY showed its answer, so this must reach the network without delay.")
         }
         summary(sp)
-        if let p = problem { Text(p).font(Brand.small).foregroundStyle(Brand.danger).fixedSize(horizontal: false, vertical: true) }
-        BrandButton(title: sending ? "SENDING" : "SEND IT") {
-            sending = true; problem = nil
-            Task {
-                do { let id = try await store.broadcast(raw: raw); Bunker.log("vault \(lock.index): sent \(id)"); sentId = id }
-                catch { problem = ((error as? ElectrumFailure)?.text ?? "\(error)") + " The signed payment is kept: try again." }
-                sending = false
-            }
-        }.disabled(sending)
+        if let p = problem { Text(p).font(Brand.font(15, .semibold)).foregroundStyle(Brand.danger).fixedSize(horizontal: false, vertical: true) }
+        BrandButton(title: sending ? "SENDING" : "SEND IT NOW") { send(raw) }.disabled(sending)
     }
 
     @ViewBuilder private func sent(_ id: String) -> some View {

@@ -175,9 +175,11 @@ enum VaultSearch {
     struct Found { var spend: VaultSpend; var picks: [VaultSpend.Pick]; var tries: UInt64; var seconds: Double; var chip: String }
     enum Failure: Error { case noChip, selfTest(String), chipStopped, cancelled, nothing }
 
+    static let testLocktime: UInt32 = 500097075      // the vector's answer, at sequence 1
+
     /// The public test vault's spend (the KEY's vector): what the kernel is checked against before a real search.
     static func testSpend() -> VaultSpend? {
-        guard let lock = Descriptor(parse: BitcoinDemo.vault)?.vault, let prev = Data(hex: "6be0b6613c71a74a1738d0ecbb9834a9b516b91c51b685a5beb08e91a69b1eb7"),
+        guard let lock = Descriptor(parse: BitcoinDemo.vault)?.vault, let prev = Data(hex: "27cd929c7aecc9ee713f5f0f2d756fedd68c2f8833335efb597ac69f65096cd5"),
               let a = Data(hex: "00149350872d712a127c494d7dc35e46b0bc9e62e288"), let b = Data(hex: "001412ea12eace7d655f471ce55e34f89b1b77a3d9d0") else { return nil }
         return VaultSpend(lock: lock, prev: prev, vout: 1, amount: 100_000, outputs: [TxOut(value: 60_000, script: a), TxOut(value: 38_940, script: b)])
     }
@@ -185,11 +187,11 @@ enum VaultSearch {
     /// The chip's sieve against the processor's on 8,192 locktimes of the test vault around its known answer.
     static func selfTest(_ sieve: VaultSieve) -> String? {
         guard let s = testSpend() else { return "the test vault did not load" }
-        let k = s.kernel, base: UInt32 = 500_030_096 - 4_000, count = 8_192
+        let k = s.kernel, base: UInt32 = VaultSearch.testLocktime - 4_000, count = 8_192
         guard let fast = sieve.run(k, base: base, count: count) else { return "the graphics chip did not finish" }
         let slow = VaultSieve.slow(k, base: base, count: count)
         if fast != slow { return "the graphics chip and the processor disagree (\(fast.count) against \(slow.count))" }
-        if !fast.contains(500_030_096) { return "the known answer did not come through" }
+        if !fast.contains(VaultSearch.testLocktime) { return "the known answer did not come through" }
         return nil
     }
 

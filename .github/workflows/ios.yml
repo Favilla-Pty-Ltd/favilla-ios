@@ -83,7 +83,8 @@ jobs:
           xcrun simctl ui "$UDID" appearance light || true
           for m in btc-wallet btc-send-review home-vault vault vault-tidy vault-sheet vault-voice-key vault-folder-locked vault-folder settings-vault x-signin x-newpw-choose btc-vault-search btc-live; do
             xcrun simctl launch --terminate-running-process "$UDID" "$BID" -FavillaDemo "$m"
-            sleep 10
+            # The vault search check runs the whole search on the processor (about 97,000 tries).
+            if [ "$m" = btc-vault-search ]; then sleep 60; else sleep 10; fi
             xcrun simctl io "$UDID" screenshot "shots/light-$m.png"
           done
           # The app's own log lines from the sample runs (profile fetches among them).

@@ -274,6 +274,42 @@ func vaultChecks() {
 }
 vaultChecks()
 
+/// The vault's spend (firmware issue #115): the KEY's vector reproduced byte for byte, search included.
+func vaultSpendChecks() {
+    let q = json(args[1] + "/pqsb.json")
+    guard let lock = (Data(hex: q["fvpl_hex"] as? String ?? "")).flatMap({ try? VaultLock(fvpl: $0, levels: [64]) }),
+          let f = q["funding"] as? [String: Any], let prev = Data(hex: f["txid_internal_hex"] as? String ?? ""),
+          let outs = q["outputs"] as? [[String: Any]] else { check(false, "vault spend: the vector is there"); return }
+    let outputs = outs.map { TxOut(value: UInt64($0["value"] as? Int ?? 0), script: Data(hex: $0["spk_hex"] as? String ?? "") ?? Data()) }
+    guard var sp = VaultSpend(lock: lock, prev: prev, vout: UInt32(f["vout"] as? Int ?? 0), amount: UInt64(f["amount"] as? Int ?? 0), outputs: outputs) else { check(false, "vault spend: it is made"); return }
+    let want = (q["solution"] as? [[String: Int]] ?? []).map { VaultSpend.Pick(entry: $0["entry"] ?? -1, sign: $0["sign"] ?? 0) }
+    let found = sp.search(sequence: 1, limit: 40_000)
+    check(found?.tries == q["search_tries"] as? Int, "vault spend: the search stops at the vector's try (\(found?.tries ?? -1))")
+    check(sp.sequence == UInt32(q["sequence"] as? Int ?? 0) && sp.locktime == UInt32(q["locktime"] as? Int ?? 0), "vault spend: sequence and locktime")
+    check(found?.picks == want && want.count == 9, "vault spend: the nine picks")
+    check(sp.digests().map { $0.hex } == q["digests_hex"] as? [String] ?? [], "vault spend: all ten digests")
+    check(sp.request(want).hex == q["fvps_hex"] as? String, "vault spend: the request (FVPS)")
+    guard let answer = Data(hex: q["fvpw_hex"] as? String ?? ""), let items = try? VaultSpend.items(answer: answer) else { check(false, "vault spend: the answer reads"); return }
+    check((items + [lock.script]).map { $0.hex } == q["witness_hex"] as? [String] ?? [], "vault spend: the witness")
+    check(sp.transaction(items: items).hex == q["tx_hex"] as? String, "vault spend: the transaction, byte for byte")
+    var problem: VaultSpend.Problem?
+    func run(_ a: Data, _ s: [VaultSpend.Pick]) -> Data? { problem = nil; do { return try sp.checked(answer: a, solution: s) } catch { problem = error as? VaultSpend.Problem; return nil } }
+    check(run(answer, want)?.hex == q["tx_hex"] as? String, "vault spend: every check passes on the KEY's answer (\(String(describing: problem)))")
+    // Each kind of wrong answer is caught. Offsets: "FVPW" 1 count, then the co-signature (len 71), then position 8's T.
+    var b = [UInt8](answer); b[6 + 1 + 40] ^= 1
+    check(run(Data(b), want) == nil && problem == .cosignature, "vault spend: a changed co-signature is refused")
+    b = [UInt8](answer); b[6 + 72 + 1 + 30] ^= 1
+    check(run(Data(b), want) == nil && problem == .signature(8), "vault spend: a changed T is refused")
+    b = [UInt8](answer); b[6 + 72 + 60 + 34 + 1 + 20] ^= 1
+    check(run(Data(b), want) == nil && problem == .opening(8), "vault spend: a changed opening is refused")
+    check(run(answer.dropLast(), want) == nil && problem == .shape, "vault spend: a short answer is refused")
+    var other = want; other.swapAt(0, 1)
+    check(run(answer, other) == nil, "vault spend: the answer does not pass for other picks")
+    var moved = sp; moved.locktime += 1
+    check((try? moved.checked(answer: answer, solution: want)) == nil, "vault spend: the answer does not pass for another transaction")
+}
+vaultSpendChecks()
+
 func addressWallet() -> Descriptor? { (try? AddressSet(fvab: batch(single, 0))).map { Descriptor(addresses: $0) } }
 
 func addressOnlyChecks(_ sp: Spend) async -> Spend? {

@@ -278,7 +278,7 @@ func bumpChecks() {
     let nearAll = (try? Spend.make(wallet: single, coins: [coinsSingle[0]], payments: [.init(address: payTo, amount: 149_000)], feeRate: 1, changeIndex: 3)).map { $0.psbt.tx }
     if let nearAll {
         var d2 = data; d2.txs[waiting.txid] = nil; d2.txs[nearAll.txid] = WalletData.StoredTx(raw: nearAll.serialized().hex, height: 0)
-        if let s2 = Spend.stuck(wallet: single, data: d2, txid: nearAll.txid), let b2 = try? Spend.bump(wallet: single, s2, spare: [], feeRate: 3, newChangeIndex: 4) {
+        if let s2 = Spend.stuck(wallet: single, data: d2, txid: nearAll.txid), let b2 = try? Spend.bump(wallet: single, s2, spare: [], feeRate: 4, newChangeIndex: 4) {
             check(s2.changeAt != nil && b2.droppedChange && b2.spend.psbt.tx.outputs.count == 1 && b2.spend.psbt.tx.outputs[0] == nearAll.outputs[0] && b2.spend.fee == 1000, "bump: change under dust goes to the fee, the payment unchanged")
             // 4. When even that is not enough, another confirmed coin is added and change made.
             if let b3 = try? Spend.bump(wallet: single, s2, spare: coinsSingle, feeRate: 20, newChangeIndex: 4) {

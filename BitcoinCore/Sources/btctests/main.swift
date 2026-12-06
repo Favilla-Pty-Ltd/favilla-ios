@@ -243,6 +243,57 @@ func batch(_ d: Descriptor, _ k: UInt32) -> Data {
     return b
 }
 
+/// Bump fee (firmware issue #117): a replacement built from a known waiting payment.
+func bumpChecks() {
+    func problem(_ f: () throws -> Any) -> SpendProblem? { do { _ = try f(); return nil } catch { return error as? SpendProblem } }
+    // The wallet as the server would give it: two confirmed deposits, and a payment of 200,000 sent at 1 sat/vB, waiting.
+    guard let first = try? Spend.make(wallet: single, coins: coinsSingle, payments: [.init(address: payTo, amount: 200_000)], feeRate: 1, changeIndex: 3) else { check(false, "bump: the first payment is made"); return }
+    var data = WalletData()
+    data.txs[fundId[0]] = WalletData.StoredTx(raw: fund[0].hex, height: 800_000); data.txs[fundId[1]] = WalletData.StoredTx(raw: fund[1].hex, height: 800_001)
+    data.receiveUsed = 3; data.changeUsed = 4
+    let waiting = first.psbt.tx
+    data.txs[waiting.txid] = WalletData.StoredTx(raw: waiting.serialized().hex, height: 0)
+    guard let s = Spend.stuck(wallet: single, data: data, txid: waiting.txid) else { check(false, "bump: the waiting payment is read"); return }
+    check(s.fee == first.fee && s.inputs.count == 2 && s.changeAt == 1 && s.changeIndex == 3, "bump: its fee, inputs and change are found")
+    check(Spend.stuck(wallet: single, data: data, txid: fundId[0]) == nil, "bump: a payment in a block cannot be bumped")
+    check(Spend.stuck(wallet: multi, data: data, txid: waiting.txid) == nil, "bump: a payment whose inputs are not this wallet's cannot be bumped")
+    var final = data; var sealed = waiting; for k in 0..<sealed.inputs.count { sealed.inputs[k].sequence = 0xFFFF_FFFF }
+    final.txs[waiting.txid] = nil; final.txs[sealed.txid] = WalletData.StoredTx(raw: sealed.serialized().hex, height: 0)
+    check(Spend.stuck(wallet: single, data: final, txid: sealed.txid) == nil, "bump: a payment that did not signal replacement cannot be bumped")
+
+    // 1. The usual case: the extra fee comes out of the change.
+    guard let b = try? Spend.bump(wallet: single, s, spare: [], feeRate: 12, newChangeIndex: 4) else { check(false, "bump: the replacement is made"); return }
+    let old = waiting, new = b.spend.psbt.tx
+    check(new.inputs.map { $0.prevTxidHex + ":\($0.vout)" } == old.inputs.map { $0.prevTxidHex + ":\($0.vout)" }, "bump: the same inputs")
+    check(new.outputs.count == 2 && new.outputs[0] == old.outputs[0], "bump: the payment is unchanged")
+    check(new.outputs[1].script == old.outputs[1].script && old.outputs[1].value - new.outputs[1].value == b.spend.fee - s.fee, "bump: the change is less by exactly the extra fee")
+    check(b.spend.fee >= s.fee + UInt64(b.spend.vsize), "bump: BIP-125 rule 4, the new fee pays for its own size on top of the old fee")
+    check(b.spend.fee > s.fee && Double(b.spend.fee) / Double(b.spend.vsize) > s.rate, "bump: BIP-125 rule 3 and a higher rate")
+    check(new.inputs.allSatisfy { $0.sequence == 0xFFFF_FFFD } && !b.droppedChange && b.added == 0, "bump: still replaceable, nothing added or dropped")
+    check(b.spend.psbt.inputs.allSatisfy { $0.witnessUtxo != nil && !$0.derivations.isEmpty } && !b.spend.psbt.outputs[1].derivations.isEmpty, "bump: the KEY is told each input and the change")
+    check(new.txid != old.txid, "bump: the replacement has a new id")
+    // 2. A rate no higher than the old one is refused, with the least that would do.
+    check(problem { try Spend.bump(wallet: single, s, spare: [], feeRate: 1, newChangeIndex: 4) } == .bumpTooLow(atLeast: Int(s.rate.rounded(.down)) + 1), "bump: the old rate again is refused")
+    // 3. Change that would fall under dust goes to the fee.
+    let nearAll = (try? Spend.make(wallet: single, coins: [coinsSingle[0]], payments: [.init(address: payTo, amount: 149_000)], feeRate: 1, changeIndex: 3)).map { $0.psbt.tx }
+    if let nearAll {
+        var d2 = data; d2.txs[waiting.txid] = nil; d2.txs[nearAll.txid] = WalletData.StoredTx(raw: nearAll.serialized().hex, height: 0)
+        if let s2 = Spend.stuck(wallet: single, data: d2, txid: nearAll.txid), let b2 = try? Spend.bump(wallet: single, s2, spare: [], feeRate: 3, newChangeIndex: 4) {
+            check(s2.changeAt != nil && b2.droppedChange && b2.spend.psbt.tx.outputs.count == 1 && b2.spend.psbt.tx.outputs[0] == nearAll.outputs[0] && b2.spend.fee == 1000, "bump: change under dust goes to the fee, the payment unchanged")
+            // 4. When even that is not enough, another confirmed coin is added and change made.
+            if let b3 = try? Spend.bump(wallet: single, s2, spare: coinsSingle, feeRate: 20, newChangeIndex: 4) {
+                let t3 = b3.spend.psbt.tx
+                check(b3.added == 1 && t3.inputs.count == 2 && t3.inputs[0].prevTxidHex == nearAll.inputs[0].prevTxidHex && t3.outputs.contains(nearAll.outputs[0]), "bump: a coin is added when the change cannot cover it")
+                check(b3.spend.changeValue == 150_000 + 90_000 - 149_000 - b3.spend.fee && b3.spend.fee >= s2.fee + UInt64(b3.spend.vsize) && b3.spend.changeValue >= Spend.dust, "bump: the sums with the added coin")
+            } else { check(false, "bump: the replacement with an added coin is made") }
+            check(problem { try Spend.bump(wallet: single, s2, spare: [], feeRate: 20, newChangeIndex: 4) }.map { if case .notEnough = $0 { return true }; return false } == true, "bump: with no coin to add it says what is short")
+            var unconfirmed = coinsSingle[1]; unconfirmed.height = 0
+            check(problem { try Spend.bump(wallet: single, s2, spare: [unconfirmed], feeRate: 20, newChangeIndex: 4) } != nil, "bump: a coin not yet in a block is never added (BIP-125 rule 2)")
+        } else { check(false, "bump: the near-everything payment is read and bumped") }
+    }
+}
+bumpChecks()
+
 /// The quantum-safe vault's public lock (firmware issue #116 stage 1): the KEY's own vector, Vectors/pqsb.json.
 func vaultChecks() {
     let q = json(args[1] + "/pqsb.json")

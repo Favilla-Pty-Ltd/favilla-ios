@@ -21,7 +21,10 @@ public struct ElectrumFailure: Error, Equatable {
 
 /// What is kept between launches: the wallet's transactions as the server gave them. Public data, kept on this phone only.
 public struct WalletData: Codable, Equatable {
-    public struct StoredTx: Codable, Equatable { public var raw: String; public var height: Int }
+    public struct StoredTx: Codable, Equatable {
+        public var raw: String; public var height: Int
+        public init(raw: String, height: Int) { self.raw = raw; self.height = height }
+    }
     public var txs: [String: StoredTx] = [:]      // by txid
     public var times: [Int: Int] = [:]            // block height -> Unix time
     public var tip = 0

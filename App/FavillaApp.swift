@@ -17,6 +17,7 @@ struct FavillaApp: App {
         // Pairing, FIND MY KEY and the hand-over checks write their steps to the
         // Bluetooth log too (Settings > Diagnostics), next to the Nostr link's.
         KeyLink.logSink = { LinkLog.shared.add("key: " + $0) }
+        BitcoinBackground.register()     // the BITCOIN background check (firmware issue #118)
     }
 
     var body: some Scene {
@@ -24,7 +25,10 @@ struct FavillaApp: App {
             RootView(link: link)
         }
         // The Bluetooth bunker listens to the relays itself while the app is open (BunkerService).
-        .onChange(of: phase, initial: true) { _, p in BunkerService.shared.appActive(p == .active) }
+        .onChange(of: phase, initial: true) { _, p in
+            BunkerService.shared.appActive(p == .active)
+            if p == .background { BitcoinBackground.schedule() }
+        }
     }
 }
 

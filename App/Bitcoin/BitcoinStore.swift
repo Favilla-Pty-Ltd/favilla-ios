@@ -31,6 +31,10 @@ final class BitcoinStore: ObservableObject {
     @Published var server: ElectrumServer
     @Published var usingPublic: Bool
     @Published var connectedTo = ""
+    /// Live updates (firmware issue #118): a line to the server is open and every watched address is subscribed to.
+    @Published var live = false
+    /// What last changed by itself in each wallet, for its page ("A payment arrived at 14:02").
+    @Published var liveNote = [UUID: String]()
     /// The owner's currency for showing and entering amounts ("AUD", "USD"...), or "" for none: then no price is ever fetched.
     @Published var currency: String = UserDefaults.standard.string(forKey: "btcCurrency") ?? ""
     /// One bitcoin in that currency, and when it was read.
@@ -61,7 +65,7 @@ final class BitcoinStore: ObservableObject {
         if let f = BitcoinStore.file, let raw = try? Data(contentsOf: f), let w = try? JSONDecoder().decode([BitcoinWallet].self, from: raw) { wallets = w }
     }
 
-    private func save() {
+    func save() {
         guard Demo.mode == nil, let f = BitcoinStore.file, let raw = try? JSONEncoder().encode(wallets) else { return }
         // On this iPhone only: not in backups that leave it, not readable while it is locked after a restart.
         try? raw.write(to: f, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
@@ -179,7 +183,7 @@ final class BitcoinStore: ObservableObject {
     }
 
     /// Connect: the owner's server, or the public ones in turn until one answers.
-    private func connect() async throws -> ElectrumConnection {
+    func connect() async throws -> ElectrumConnection {
         var last = "No server answered."
         for s in usingPublic ? ElectrumServer.publicServers : [server] {
             let c = ElectrumConnection(s)

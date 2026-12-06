@@ -46,7 +46,8 @@ targets:
         NSCameraUsageDescription: Favilla uses the camera to scan your Favilla KEY's pairing code, QR codes in Nostr and Bitcoin, and for video calls.
         NSMicrophoneUsageDescription: Favilla uses the microphone for voice and video calls in Nostr, and to hear a login's name for voice sign-in.
         NSSpeechRecognitionUsageDescription: Favilla turns your voice into text on this iPhone to find a login on your Favilla KEY. Nothing is sent to a server.
-        UIBackgroundModes: [audio, bluetooth-central, voip]   # a call keeps sounding; the KEY wakes the app for bunker requests (path B); calls ring (CallRing)
+        BGTaskSchedulerPermittedIdentifiers: [io.favillakey.app.btcrefresh]   # the BITCOIN background check (firmware issue #118)
+        UIBackgroundModes: [audio, bluetooth-central, voip, fetch]   # a call keeps sounding; the KEY wakes the app for bunker requests (path B); calls ring (CallRing)
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true    # the KEY's API is plain HTTP on the local network
         # iOS 26 credential exchange (issue #16): Apple Passwords > Export Data to

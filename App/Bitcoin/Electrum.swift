@@ -46,6 +46,8 @@ final class ElectrumConnection: ElectrumTransport, @unchecked Sendable {
     private var waiting = [Int: CheckedContinuation<Any, Error>]()
     private var opening: CheckedContinuation<Void, Error>?
     private var closedWhy: String?
+    /// What the server sends unasked once something is subscribed to (an address changed, a new block).
+    private var notes: AsyncStream<(method: String, params: [Any])>.Continuation?
     /// True when the server's certificate is its own (not one the iPhone trusts) and was accepted by remembering it.
     private(set) var pinned = false
 
@@ -96,11 +98,17 @@ final class ElectrumConnection: ElectrumTransport, @unchecked Sendable {
         opening?.resume(throwing: ElectrumFailure(why)); opening = nil
         for (_, k) in waiting { k.resume(throwing: ElectrumFailure(why)) }
         waiting.removeAll()
+        notes?.finish(); notes = nil
         conn?.stateUpdateHandler = nil
         conn?.cancel(); conn = nil
     }
 
     func close() { q.async { self.fail("closed") } }
+
+    /// The server's notifications, until the connection ends (then the stream ends too). One listener at a time.
+    func notifications() -> AsyncStream<(method: String, params: [Any])> {
+        AsyncStream { k in q.async { if self.closedWhy != nil { k.finish() } else { self.notes?.finish(); self.notes = k } } }
+    }
 
     private func read() {
         conn?.receive(minimumIncompleteLength: 1, maximumLength: 1 << 16) { [weak self] data, _, done, err in
@@ -117,7 +125,9 @@ final class ElectrumConnection: ElectrumTransport, @unchecked Sendable {
         while let nl = buffer.firstIndex(of: 0x0A) {
             let line = buffer[buffer.startIndex..<nl]
             buffer = Data(buffer[buffer.index(after: nl)...])
-            guard let o = try? JSONSerialization.jsonObject(with: Data(line), options: [.fragmentsAllowed]) as? [String: Any], let id = o["id"] as? Int, let k = waiting.removeValue(forKey: id) else { continue }
+            guard let o = try? JSONSerialization.jsonObject(with: Data(line), options: [.fragmentsAllowed]) as? [String: Any] else { continue }
+            if o["id"] == nil || o["id"] is NSNull, let method = o["method"] as? String { notes?.yield((method, o["params"] as? [Any] ?? [])); continue }
+            guard let id = o["id"] as? Int, let k = waiting.removeValue(forKey: id) else { continue }
             if let e = o["error"], !(e is NSNull) {
                 let msg = (e as? [String: Any])?["message"] as? String ?? (e as? String) ?? "\(e)"
                 k.resume(throwing: ElectrumFailure(msg))

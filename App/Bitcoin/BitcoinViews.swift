@@ -80,6 +80,8 @@ struct BitcoinHome: View {
         return m.hasPrefix("btc-wallet") || m.hasPrefix("btc-send") || m.hasPrefix("btc-address")
     }
     @State private var open: UUID? = BitcoinHome.sampleOpensWallet ? BitcoinStore.shared.wallets.first?.id : nil
+    @Environment(\.scenePhase) private var phase
+    @State private var background = BitcoinBackground.isOn
 
     var body: some View {
         NavigationStack {
@@ -107,6 +109,18 @@ struct BitcoinHome: View {
                              : "Balances and history come from your own Electrum server.")
                         Button(store.usingPublic ? "Use my own server" : "Change the server") { showServer = true }.font(Brand.font(15, .semibold)).foregroundStyle(Brand.brass)
                     }
+                    Panel {
+                        label("Updates")
+                        HStack(spacing: 8) {
+                            Circle().fill(store.live ? Brand.good : Brand.faint).frame(width: 8, height: 8)
+                            Text(store.live ? "Live while Favilla is open" : (store.wallets.isEmpty ? "Starts with your first wallet" : "Connecting")).font(Brand.font(16, .semibold)).foregroundStyle(Brand.ink)
+                        }
+                        note("While BITCOIN is on the screen the server tells this iPhone the moment a payment arrives or confirms, as Sparrow does. Nothing to press.")
+                        Toggle(isOn: Binding(get: { background }, set: { on in BitcoinBackground.turn(on: on) { background = $0 } })) {
+                            Text("Check in the background too").font(Brand.body).foregroundStyle(Brand.ink)
+                        }.tint(Brand.brassFill)
+                        note("Best effort: iOS decides when a closed app may check, often hours apart, so a notification can be late. This iPhone asks your Electrum server itself; no other server watches your addresses. The notification names the wallet, never an amount.")
+                    }
                     CurrencyPanel()
                 }
                 .padding(20)
@@ -124,6 +138,11 @@ struct BitcoinHome: View {
         }
         .tint(Brand.brass)
         .task { if Demo.mode == "btc-live" { await store.liveCheck() }; if Demo.mode == "btc-vault-search" { await store.vaultSearchCheck() } }
+        // Live updates run while BITCOIN is on the screen and the app is in front (firmware issue #118).
+        .onAppear { BitcoinLive.shared.start() }
+        .onDisappear { BitcoinLive.shared.stop() }
+        .onChange(of: phase) { _, p in if p == .active { BitcoinLive.shared.start() } else if p == .background { BitcoinLive.shared.stop() } }
+        .onChange(of: store.wallets.map { $0.descriptor }) { _, _ in BitcoinLive.shared.restart() }
     }
 
     private func walletCard(_ w: BitcoinWallet) -> some View {
@@ -465,6 +484,7 @@ struct WalletPage: View {
                     Spacer()
                 }
                 if let p = store.problem { Text(p).font(Brand.small).foregroundStyle(Brand.danger).fixedSize(horizontal: false, vertical: true) }
+                if let n = store.liveNote[id] { Text(n).font(Brand.font(13, .semibold)).foregroundStyle(Brand.brass) }
                 if d.isMultisig && !w.registered {
                     Panel {
                         Text("Register this wallet on each KEY").font(Brand.font(16, .semibold)).foregroundStyle(Brand.ink)
@@ -631,7 +651,7 @@ struct WalletPage: View {
     private func syncedText(_ w: BitcoinWallet) -> String {
         guard w.data.syncedAt > 0 else { return "Read from the server" }
         let f = DateFormatter(); f.dateFormat = "d MMM, HH:mm"
-        return "Read " + f.string(from: Date(timeIntervalSince1970: TimeInterval(w.data.syncedAt))) + (w.data.tip > 0 ? " · block \(w.data.tip)" : "")
+        return (store.live ? "Live · read " : "Read ") + f.string(from: Date(timeIntervalSince1970: TimeInterval(w.data.syncedAt))) + (w.data.tip > 0 ? " · block \(w.data.tip)" : "")
     }
 
     @ViewBuilder private func history(_ v: WalletView) -> some View {
@@ -721,6 +741,16 @@ struct WalletPage: View {
     private func vaultDeposits(_ v: WalletView) -> Int { v.rows.filter { $0.delta > 0 }.count }
 
     @ViewBuilder private func vaultPanel(_ v: WalletView) -> some View {
+        // The KEY has answered and the payment is not on the chain: the openings are out (firmware issues #115, #118).
+        if wallet?.vaultTx != nil && !v.coins.isEmpty {
+            Panel {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Brand.danger)
+                    Text("This vault is open and its payment is not sent").font(Brand.font(16, .semibold)).foregroundStyle(Brand.ink)
+                }
+                note("The KEY has given its answer for this vault, and the payment is not on the network yet. Go to Send and tap SEND IT NOW.")
+            }
+        }
         Panel {
             label("Test")
             note("Quantum vaults are a test and have not been reviewed yet. Keep amounts small.")

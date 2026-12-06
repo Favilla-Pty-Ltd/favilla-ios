@@ -140,8 +140,10 @@ final class FakeServer: ElectrumTransport, @unchecked Sendable {
     var txs = [String: (Data, Int)]()
     var calls = [String]()
     var sent = [String]()
+    private let lock = NSLock()
+    private func note(_ m: String) { lock.lock(); calls.append(m); lock.unlock() }      // an address-only read asks 24 at a time
     func call(_ method: String, _ params: [Any]) async throws -> Any {
-        calls.append(method)
+        note(method)
         switch method {
         case "server.version": return ["Fake 1.0", "1.4"]
         case "blockchain.headers.subscribe": return ["height": 800_010, "hex": ""]
@@ -590,14 +592,14 @@ func addressOnlyChecks(_ sp: Spend) async -> Spend? {
     let all = try? Spend.make(wallet: aw, coins: coinsSingle, payments: [.init(address: payTo, amount: 0)], feeRate: 5, changeIndex: 20, sendAll: true)
     check(all?.changeValue == 0 && all?.psbt.tx.outputs.count == 1 && all?.psbt.outputs[0].hint == nil, "address-only: everything can still be sent with no change address left")
 
-    // Read from the server like any wallet, stopping at the last address held
+    // Read from the server: every address held, and none past them
     let server = FakeServer()
     server.txs[fundId[0]] = (fund[0], 800_000); server.txs[fundId[1]] = (fund[1], 800_001)
     var data = WalletData()
     try? await WalletSync.sync(aw, &data, server, now: 1)
     let view = WalletView(aw, data)
     check(view.balance == 240_000 && view.coins.count == 2 && view.nextReceive == 3 && view.nextChange == 0, "address-only: balance and coins from the server")
-    check(server.calls.filter { $0 == "blockchain.scripthash.get_history" }.count == 23 + 20, "address-only: the scan asks about the addresses held and no others")
+    check(server.calls.filter { $0 == "blockchain.scripthash.get_history" }.count == 100 + 20, "address-only: the scan asks about every address held (firmware issue #119) and no others")
     var few = AddressSet(fingerprint: set.fingerprint)
     for i in 0..<10 { few.receive[UInt32(i)] = set.receive[UInt32(i)] }
     let quiet = FakeServer(); quiet.txs[fundId[0]] = (fund[0], 800_000); quiet.txs[fundId[1]] = (fund[1], 800_001)

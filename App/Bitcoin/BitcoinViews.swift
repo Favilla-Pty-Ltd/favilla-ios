@@ -24,13 +24,15 @@ private func label(_ s: String) -> some View { Text(s.uppercased()).font(Brand.l
 private func note(_ s: String) -> some View { Text(s).font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true) }
 
 private func kindText(_ d: Descriptor) -> String {
+    if let lock = d.vault { return "Quantum vault \(lock.index) · TEST" }
     if d.isAddressOnly { return "Single sig (private) · KEY \(d.fingerprint.hex)" }
     return d.isMultisig ? "\(d.threshold) of \(d.keys.count) multisig" : "Single sig (xpub) · KEY \(d.fingerprint.hex)"
 }
 
 /// The wallet kinds' symbols (5 Dec 2026): a key, a key in a shield, keys on a ring.
 /// Made by scripts/make_btc_icons.py; the key, shield and history clock are Lucide's (App/lucide-LICENSE.txt).
-private func kindIcon(_ d: Descriptor) -> String { d.isAddressOnly ? "BtcKeyShield" : d.isMultisig ? "BtcKeyRing" : "BtcKey" }
+/// A vault has no key to draw: a lock in a shield (an SF Symbol, so IconTile is told `system`).
+private func kindIcon(_ d: Descriptor) -> String { d.isVault ? "lock.shield" : d.isAddressOnly ? "BtcKeyShield" : d.isMultisig ? "BtcKeyRing" : "BtcKey" }
 
 /// A symbol in its tile: one of the app's own (by asset name) or an SF Symbol.
 private struct IconTile: View {
@@ -74,7 +76,7 @@ struct BitcoinHome: View {
     /// The sample runs that open the first wallet's page.
     private static var sampleOpensWallet: Bool {
         let m: String = Demo.mode ?? ""
-        if m == "btc-only-wallet" || m == "btc-only-info" || m == "btc-receive" { return true }
+        if m == "btc-only-wallet" || m == "btc-only-info" || m == "btc-receive" || m == "btc-vault" { return true }
         return m.hasPrefix("btc-wallet") || m.hasPrefix("btc-send") || m.hasPrefix("btc-address")
     }
     @State private var open: UUID? = BitcoinHome.sampleOpensWallet ? BitcoinStore.shared.wallets.first?.id : nil
@@ -128,7 +130,7 @@ struct BitcoinHome: View {
         let v = store.view(w)
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
-                if let d = w.parsed { IconTile(name: kindIcon(d), size: 44) }
+                if let d = w.parsed { IconTile(name: kindIcon(d), system: d.isVault, size: 44) }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(w.name).font(Brand.font(18, .bold)).foregroundStyle(Brand.ink).lineLimit(1)
                     Text(w.parsed.map(kindText) ?? "Unreadable wallet").font(Brand.small).foregroundStyle(Brand.grey).lineLimit(1).minimumScaleFactor(0.8)
@@ -211,7 +213,7 @@ struct ServerSheet: View {
 struct AddWallet: View {
     var onDone: (BitcoinWallet?) -> Void
     @ObservedObject private var store = BitcoinStore.shared
-    enum Step { case choose, scanBatch, scanSingle, multisig, scanCosigner, scanImport, paste }
+    enum Step { case choose, scanBatch, scanSingle, scanVault, multisig, scanCosigner, scanImport, paste }
     @State private var step: Step = Demo.mode == "btc-multisig" ? .multisig : .choose
     @State private var name = ""
     @State private var cosigners: [DescriptorKey] = Demo.mode == "btc-multisig" ? (Descriptor(parse: BitcoinDemo.single)?.keys ?? []) : []
@@ -227,6 +229,9 @@ struct AddWallet: View {
         case .scanSingle:
             QRScanner(hint: "On the KEY: BITCOIN > Wallets > Single-sig > Export watch-only. Scan the first page.",
                       more: "The KEY sends its account key (xpub). It shows this iPhone every address and public key the wallet will ever have. Simpler, and what Sparrow uses.", onResult: gotSingle, onCancel: { step = .choose })
+        case .scanVault:
+            QRScanner(hint: "On the KEY: BITCOIN > Wallets > Single-sig > Quantum vault > Show a vault. Choose the vault and enter the spend PIN, then hold the iPhone on the moving code until it is read.",
+                      more: "A test, not reviewed yet: keep amounts small. A vault is an address locked by hashes of secret numbers, not by a key a quantum computer could break. It takes one deposit and opens once. This iPhone rebuilds the address from what the KEY shows and takes it only if the two match.", onResult: gotVault, onCancel: { step = .choose })
         case .scanCosigner:
             QRScanner(hint: "On the KEY: BITCOIN > WALLETS > Export cosigner key. Scan the first page.", onResult: gotCosigner, onCancel: { step = .multisig })
         case .scanImport:
@@ -265,6 +270,7 @@ struct AddWallet: View {
         option("BtcKeyShield", "Single sig (private)", "Your KEY sends addresses, never a key. Quantum hygiene: no public key leaves the KEY until a coin is spent.", tag: "RECOMMENDED") { problem = nil; step = .scanBatch }
         option("BtcKey", "Single sig (xpub)", "Your KEY sends its full account key. Shows every address. What Sparrow uses.") { problem = nil; step = .scanSingle }
         option("BtcKeyRing", "Multisig", "Several signers, any m of n to spend.") { problem = nil; step = .multisig }
+        option("lock.shield", system: true, "Quantum vault", "An address locked by hashes, not by a key. One deposit, opened once. Not reviewed yet: small amounts only.", tag: "TEST") { problem = nil; step = .scanVault }
         option("square.and.arrow.down", system: true, "Made elsewhere", "Scan a wallet from Sparrow or another app.") { problem = nil; step = .scanImport }
         option("doc.on.clipboard", system: true, "Paste a descriptor", "wpkh(...) or wsh(sortedmulti(...)).") { problem = nil; step = .paste }
     }
@@ -331,6 +337,12 @@ struct AddWallet: View {
         if let w = added.wallet { onDone(w) } else { problem = added.problem; step = .choose }
     }
 
+    private func gotVault(_ s: Scanned) {
+        let read = BitcoinStore.vault(s)
+        guard let lock = read.lock else { problem = read.problem; step = .choose; return }
+        onDone(store.addVault(lock))
+    }
+
     private func gotSingle(_ s: Scanned) {
         guard let k = offered(s).first(where: { !$0.multisig }) else {
             problem = "That code has no single-sig wallet in it. On the KEY: BITCOIN > Wallets > Single-sig > Export watch-only."; step = .choose; return
@@ -366,7 +378,7 @@ struct WalletPage: View {
     @ObservedObject private var store = BitcoinStore.shared
     @Environment(\.dismiss) private var dismiss
     enum Tab: String, CaseIterable { case history = "History", receive = "Receive", send = "Send", coins = "Coins" }
-    @State private var tab: Tab = (Demo.mode == "btc-receive" || Demo.mode?.hasPrefix("btc-address") == true) ? .receive : Demo.mode?.hasPrefix("btc-send") == true ? .send : Demo.mode == "btc-wallet-coins" ? .coins : .history
+    @State private var tab: Tab = (Demo.mode == "btc-receive" || Demo.mode == "btc-vault" || Demo.mode?.hasPrefix("btc-address") == true) ? .receive : Demo.mode?.hasPrefix("btc-send") == true ? .send : Demo.mode == "btc-wallet-coins" ? .coins : .history
     @State private var chosen = Set<String>()         // coin control: empty means every coin
     @State private var showInfo = Demo.mode == "btc-wallet-info" || Demo.mode == "btc-only-info"
     @State private var receiveIndex: UInt32?
@@ -424,7 +436,7 @@ struct WalletPage: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 HStack(spacing: 10) {
-                    IconTile(name: kindIcon(d), size: 36, ground: Brand.card)
+                    IconTile(name: kindIcon(d), system: d.isVault, size: 36, ground: Brand.card)
                     Text(kindText(d)).font(Brand.small).foregroundStyle(Brand.grey).lineLimit(1).minimumScaleFactor(0.8)
                 }
                 VStack(alignment: .leading, spacing: 4) {
@@ -453,15 +465,20 @@ struct WalletPage: View {
                         Button("Show the QR code") { showInfo = true }.font(Brand.font(15, .semibold)).foregroundStyle(Brand.brass)
                     }
                 }
+                if d.isVault { vaultPanel(v) }
                 chips(d, v)
                 if let set = d.addresses { addressesPanel(set, v) }
                 if !v.exposedCoins.isEmpty && !moving && showExposed { exposedPanel(v) }
                 tabBar.onChange(of: tab) { _, now in if now != .send && moving { moving = false; chosen = [] } }
                 switch tab {
                 case .history: history(v)
-                case .receive: receive(d, v)
-                case .send: SendFlow(wallet: w, descriptor: d, view: v, chosen: $chosen, moveTo: moving ? v.nextReceive : nil,
-                                     onSent: { tab = .history; chosen = []; moving = false; Task { await store.sync(id) } })
+                case .receive:
+                    if d.isVault { vaultReceive(d, v) } else { receive(d, v) }
+                case .send:
+                    if d.isVault { vaultSend } else {
+                        SendFlow(wallet: w, descriptor: d, view: v, chosen: $chosen, moveTo: moving ? v.nextReceive : nil,
+                                 onSent: { tab = .history; chosen = []; moving = false; Task { await store.sync(id) } })
+                    }
                 case .coins: coins(v)
                 }
             }
@@ -471,7 +488,7 @@ struct WalletPage: View {
 
     /// The small flags under the balance (5 Dec 2026): addresses left, coins behind an exposed key. A tap opens the words and buttons.
     @ViewBuilder private func chips(_ d: Descriptor, _ v: WalletView) -> some View {
-        let exposed: Int = moving ? 0 : v.exposedCoins.count
+        let exposed: Int = moving || d.isVault ? 0 : v.exposedCoins.count      // a vault says its own (vaultPanel)
         if d.addresses != nil || exposed > 0 {
             HStack(spacing: 8) {
                 if let set = d.addresses {
@@ -690,6 +707,54 @@ struct WalletPage: View {
         }
     }
 
+    // MARK: A quantum-safe vault (6 Dec 2026, firmware issues #115 and #116): one address, one deposit, opened once
+
+    /// Payments that have arrived at the vault. More than one is a problem: the KEY opens a vault once, for one coin.
+    private func vaultDeposits(_ v: WalletView) -> Int { v.rows.filter { $0.delta > 0 }.count }
+
+    @ViewBuilder private func vaultPanel(_ v: WalletView) -> some View {
+        Panel {
+            label("Test")
+            note("Quantum vaults are a test and have not been reviewed yet. Keep amounts small.")
+        }
+        if vaultDeposits(v) > 1 {
+            Panel {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Brand.danger)
+                    Text("More than one payment has arrived").font(Brand.font(16, .semibold)).foregroundStyle(Brand.ink)
+                }
+                note("A vault takes one deposit. The KEY opens a vault once, and that spends one coin, so any other coin here cannot be spent through the KEY. Do not send to this address again.")
+            }
+        }
+    }
+
+    @ViewBuilder private func vaultReceive(_ d: Descriptor, _ v: WalletView) -> some View {
+        let number: String = String(d.vault?.index ?? 0)
+        if v.rows.isEmpty, let addr = d.address(change: false, index: 0) {
+            QRCard(text: "bitcoin:" + addr.uppercased())
+            Panel {
+                label("Vault " + number + " · one deposit only")
+                Text("One deposit only. Send the whole amount in one payment.").font(Brand.font(16, .semibold)).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true)
+                Text(addr).font(Brand.font(16, .semibold)).foregroundStyle(Brand.ink).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                Button("Copy") { UIPasteboard.general.string = addr }.font(Brand.font(15, .semibold)).foregroundStyle(Brand.brass)
+            }
+            note("Check it against the KEY before paying: the KEY's card for Vault " + number + " ends with the same 6 characters, " + String(addr.suffix(6)) + ".")
+            note("After the deposit this address is not shown again. For another deposit, make the next vault on the KEY: Quantum vault > Show a vault, the next number.")
+        } else {
+            Panel {
+                Text("This vault has had its deposit").font(Brand.font(16, .semibold)).foregroundStyle(Brand.ink)
+                note("A vault takes one deposit and opens once, so its address is not shown again. For another deposit, make the next vault on the KEY: BITCOIN > Wallets > Single-sig > Quantum vault > Show a vault, the next number, and add it here.")
+            }
+        }
+    }
+
+    @ViewBuilder private var vaultSend: some View {
+        Panel {
+            Text("Spending a vault is not in this build").font(Brand.font(16, .semibold)).foregroundStyle(Brand.ink)
+            note("Opening a vault needs a long search on this iPhone before the KEY will sign. That part is being built. Until then a vault can be added, checked against the KEY, paid into and watched.")
+        }
+    }
+
     @ViewBuilder private func coins(_ v: WalletView) -> some View {
         if v.coins.isEmpty { note("No coins to spend.") }
         else {
@@ -858,6 +923,13 @@ struct WalletInfo: View {
                             if !wallet.registered { Button("My KEYs have registered it") { store.setRegistered(wallet.id) }.font(Brand.font(15, .semibold)).foregroundStyle(Brand.brass) }
                         }
                     }
+                    if let lock = d.vault {
+                        Panel {
+                            label("Quantum vault " + String(lock.index) + " · test")
+                            Text(d.address(change: false, index: 0) ?? "").font(Brand.font(15, .semibold)).foregroundStyle(Brand.ink).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                            note("Level " + String(lock.level) + ". The address is locked by hashes of " + String(VaultLock.entries) + " secret numbers the KEY makes from its words, not by a key. This iPhone holds the public lock only: it rebuilt the address from it and checked the two match. It cannot spend. One deposit, opened once. Not reviewed yet.")
+                        }
+                    } else {
                     Panel {
                         label(d.isMultisig ? "Signers" : "Signer")
                         ForEach(Array(d.keys.enumerated()), id: \.offset) { _, k in
@@ -865,7 +937,9 @@ struct WalletInfo: View {
                         }
                         if d.isAddressOnly { Text("\(d.fingerprint.hex) · m/84h/0h/0h").font(Brand.font(15, .semibold)).foregroundStyle(Brand.ink) }
                     }
-                    if let set = d.addresses {
+                    }
+                    if d.isVault {
+                    } else if let set = d.addresses {
                         Panel {
                             label("Addresses on this iPhone")
                             Text("\(set.receive.count) receive · \(set.change.count) change").font(Brand.font(16, .semibold)).foregroundStyle(Brand.ink)

@@ -56,6 +56,7 @@ public struct Spend {
     static func inputVsize(_ d: Descriptor) -> Double {
         switch d.kind {
         case .wpkh, .addressOnly: return 68
+        case .vault: return 1020          // the openings and the script; a vault is spent by its own flow, not this one
         case .wshSortedMulti(let m):
             // 41 non-witness bytes; witness: count, empty, m signatures (73 each), the script (1 + 34n + 2 with its length prefix)
             let n = d.keys.count
@@ -69,7 +70,7 @@ public struct Spend {
     /// with `sendAll` every one of them is spent and the amount is what is left after the fee.
     public static func make(wallet d: Descriptor, coins: [Coin], payments: [Payment], feeRate: Double, changeIndex: UInt32,
                             sendAll: Bool = false, allowHighFee: Bool = false, includePreviousTx: Bool = true) throws -> Spend {
-        guard !payments.isEmpty else { throw SpendProblem.nothingToSend }
+        guard !payments.isEmpty, !d.isVault else { throw SpendProblem.nothingToSend }      // a vault is not spent with a PSBT
         var outs = [TxOut]()
         for p in payments {
             guard let spk = Script.scriptPubKey(address: p.address, d.network) else { throw SpendProblem.badAddress }

@@ -48,7 +48,7 @@ public enum WalletSync {
             var i = 0, quiet = 0, used = 0
             while quiet < gap && i < 5000 {
                 guard let spk = d.scriptPubKey(change: change, index: UInt32(i)) else {
-                    if d.isAddressOnly { break }      // the last address this phone holds: the KEY has the rest
+                    if d.isAddressOnly || d.isVault { break }      // the last address this phone holds: the KEY has the rest (a vault has one)
                     throw ElectrumFailure("An address couldn't be derived.")
                 }
                 progress(change ? "Checking change address \(i + 1)" : "Checking address \(i + 1)")

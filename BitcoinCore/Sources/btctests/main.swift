@@ -243,6 +243,37 @@ func batch(_ d: Descriptor, _ k: UInt32) -> Data {
     return b
 }
 
+/// The quantum-safe vault's public lock (firmware issue #116 stage 1): the KEY's own vector, Vectors/pqsb.json.
+func vaultChecks() {
+    let q = json(args[1] + "/pqsb.json")
+    guard let raw = Data(hex: q["fvpl_hex"] as? String ?? ""), raw.count == VaultLock.length else { check(false, "vault: the vector is there"); return }
+    func refused(_ d: Data, _ levels: Set<UInt8> = [64, 80]) -> VaultLock.Problem? { do { _ = try VaultLock(fvpl: d, levels: levels); return nil } catch { return error as? VaultLock.Problem } }
+    guard let lock = try? VaultLock(fvpl: raw, levels: [64]) else { check(false, "vault: the lock reads"); return }
+    check(lock.level == 64 && lock.index == UInt32(q["lock_number"] as? Int ?? -1), "vault: level and number")
+    check(lock.script.hex == q["script_hex"] as? String && lock.script.count == 1985, "vault: the script is rebuilt byte for byte")
+    check(lock.program.hex == q["program_hex"] as? String, "vault: the program")
+    check(lock.codes == q["script_code_offsets"] as? [Int] ?? [], "vault: where each script code starts")
+    let d = Descriptor(vault: lock)
+    check(d.address(change: false, index: 0) == q["address"] as? String, "vault: the address")
+    check(d.scriptPubKey(change: false, index: 1) == nil && d.scriptPubKey(change: true, index: 0) == nil, "vault: one address only")
+    check(Descriptor(parse: d.textWithChecksum) == d && d.isVault && !d.isAddressOnly && !d.isMultisig, "vault: kept and read back the same")
+    check(refused(raw, [80]) == .level, "vault: the test level is refused where only level 80 is taken")
+    check(refused(raw.dropLast()) == .length && refused(raw + Data([0])) == .length, "vault: a short or long lock is refused")
+    var b = [UInt8](raw); b[4] = 2
+    check(refused(Data(b)) == .version, "vault: another version is refused")
+    b = [UInt8](raw); b[75] = 78
+    check(refused(Data(b)) == .count, "vault: another count is refused")
+    b = [UInt8](raw); b[100] ^= 1
+    check(refused(Data(b)) == .mismatch, "vault: a changed commitment is refused")
+    b = [UInt8](raw); b[50] ^= 1
+    check(refused(Data(b)) == .mismatch, "vault: a changed key is refused")
+    b = [UInt8](raw); b[20] ^= 1
+    check(refused(Data(b)) == .mismatch, "vault: a changed program is refused")
+    b = [UInt8](raw); b[0] = 0x41
+    check(refused(Data(b)) == .notALock, "vault: other bytes are not a lock")
+}
+vaultChecks()
+
 func addressWallet() -> Descriptor? { (try? AddressSet(fvab: batch(single, 0))).map { Descriptor(addresses: $0) } }
 
 func addressOnlyChecks(_ sp: Spend) async -> Spend? {

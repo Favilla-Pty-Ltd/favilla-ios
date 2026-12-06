@@ -31,6 +31,9 @@ public struct WalletData: Codable, Equatable {
     public var receiveUsed = 0                    // one past the highest receive index seen on chain
     public var changeUsed = 0
     public var syncedAt = 0
+    /// Each watched script's history as the server last gave it (Electrum script hash -> txid -> height), so a
+    /// change to one address is read alone (live updates, firmware issue #118). Nil until the first full read since.
+    public var histories: [String: [String: Int]]?
     public init() {}
 }
 
@@ -46,7 +49,7 @@ public enum WalletSync {
     public static func sync(_ d: Descriptor, _ data: inout WalletData, _ t: ElectrumTransport, now: Int = Int(Date().timeIntervalSince1970),
                             progress: (String) -> Void = { _ in }) async throws {
         if let h = try await t.call("blockchain.headers.subscribe", []) as? [String: Any], let height = h["height"] as? Int { data.tip = height }
-        var seen = [String: Int]()
+        var histories = [String: [String: Int]]()
         for change in [false, true] {
             var i = 0, quiet = 0, used = 0
             while quiet < gap && i < 5000 {
@@ -55,13 +58,30 @@ public enum WalletSync {
                     throw ElectrumFailure("An address couldn't be derived.")
                 }
                 progress(change ? "Checking change address \(i + 1)" : "Checking address \(i + 1)")
-                let hist = try await t.call("blockchain.scripthash.get_history", [Script.electrumHash(spk)]) as? [[String: Any]] ?? []
-                if hist.isEmpty { quiet += 1 } else { quiet = 0; used = i + 1 }
-                for e in hist { if let id = e["tx_hash"] as? String { seen[id.lowercased()] = max(0, e["height"] as? Int ?? 0) } }
+                let hash = Script.electrumHash(spk)
+                let one = history(try await t.call("blockchain.scripthash.get_history", [hash]))
+                if one.isEmpty { quiet += 1 } else { quiet = 0; used = i + 1; histories[hash] = one }
                 i += 1
             }
             if change { data.changeUsed = max(used, 0) } else { data.receiveUsed = max(used, 0) }
         }
+        data.histories = histories
+        try await reconcile(&data, t, progress: progress)
+        data.syncedAt = now
+    }
+
+    /// A server's history answer as txid -> height (0 while not in a block).
+    static func history(_ answer: Any) -> [String: Int] {
+        var one = [String: Int]()
+        for e in answer as? [[String: Any]] ?? [] { if let id = e["tx_hash"] as? String { one[id.lowercased()] = max(0, e["height"] as? Int ?? 0) } }
+        return one
+    }
+
+    /// Bring the kept transactions in line with the histories: read the new ones (each checked against its id),
+    /// take the heights, drop what no history lists any more (replaced, or gone from the mempool), and the block times.
+    static func reconcile(_ data: inout WalletData, _ t: ElectrumTransport, progress: (String) -> Void = { _ in }) async throws {
+        var seen = [String: Int]()
+        for (_, one) in data.histories ?? [:] { for (id, height) in one { seen[id] = max(seen[id] ?? 0, height) } }
         for (id, height) in seen {
             if var have = data.txs[id] { if have.height != height { have.height = height; data.txs[id] = have }; continue }
             progress("Reading transaction \(id.prefix(8))")
@@ -70,14 +90,66 @@ public enum WalletSync {
             }
             data.txs[id] = WalletData.StoredTx(raw: hex, height: height)
         }
-        // A transaction the server no longer lists (replaced, or dropped from its mempool) goes.
         for id in data.txs.keys where seen[id] == nil { data.txs[id] = nil }
         for height in Set(data.txs.values.map { $0.height }) where height > 0 && data.times[height] == nil {
             if let hex = try await t.call("blockchain.block.header", [height]) as? String, let h = Data(hex: hex), h.count == 80 {
                 data.times[height] = Int(h[68]) | Int(h[69]) << 8 | Int(h[70]) << 16 | Int(h[71]) << 24
             }
         }
-        data.syncedAt = now
+    }
+
+    // MARK: Live updates (firmware issue #118): the server says when a watched address changes
+
+    /// Every script the wallet watches, as Electrum script hashes with where each sits: used addresses and the
+    /// gap past them on both chains (what the phone holds, for an address-only wallet; a vault's one script).
+    public static func watched(_ d: Descriptor, _ data: WalletData) -> [(hash: String, change: Bool, index: Int)] {
+        var out = [(hash: String, change: Bool, index: Int)]()
+        for change in [false, true] {
+            for i in 0..<((change ? data.changeUsed : data.receiveUsed) + gap) {
+                guard let spk = d.scriptPubKey(change: change, index: UInt32(i)) else { break }
+                out.append((Script.electrumHash(spk), change, i))
+            }
+        }
+        return out
+    }
+
+    /// Ask the server to say when any watched script changes. Returns each script's status now ("" for none):
+    /// one that differs from the status after the last read means something happened in between.
+    public static func subscribe(_ d: Descriptor, _ data: WalletData, _ t: ElectrumTransport) async throws -> [String: String] {
+        var status = [String: String]()
+        for w in watched(d, data) { status[w.hash] = try await t.call("blockchain.scripthash.subscribe", [w.hash]) as? String ?? "" }
+        return status
+    }
+
+    /// One watched script changed: read its history alone and bring the wallet in line. Returns true when the
+    /// wallet now has addresses to watch that it did not before (a fresh address was used), or has never had a
+    /// full read: the caller then reads the whole wallet and subscribes again.
+    public static func refresh(_ d: Descriptor, _ data: inout WalletData, scripthash: String, _ t: ElectrumTransport) async throws -> Bool {
+        guard data.histories != nil, let at = watched(d, data).first(where: { $0.hash == scripthash }) else { return true }
+        let one = history(try await t.call("blockchain.scripthash.get_history", [scripthash]))
+        data.histories?[scripthash] = one.isEmpty ? nil : one
+        try await reconcile(&data, t)
+        var grew = false
+        if !one.isEmpty {
+            if at.change { if at.index + 1 > data.changeUsed { data.changeUsed = at.index + 1; grew = true } }
+            else if at.index + 1 > data.receiveUsed { data.receiveUsed = at.index + 1; grew = true }
+        }
+        return grew
+    }
+
+    /// A new block: the tip moves, so every confirmation count does.
+    public static func newTip(_ data: inout WalletData, height: Int) { if height > data.tip { data.tip = height } }
+
+    /// What changed between two states of a wallet, for the page and the notification: payments that arrived,
+    /// transactions that got their first confirmation, and waiting ones that are gone (replaced or dropped).
+    public static func news(_ d: Descriptor, before: WalletData, after: WalletData) -> (arrived: [String], confirmed: [String], gone: [String]) {
+        let a = WalletView(d, before), b = WalletView(d, after)
+        let was = Dictionary(uniqueKeysWithValues: a.rows.map { ($0.txid, $0) })
+        let now = Dictionary(uniqueKeysWithValues: b.rows.map { ($0.txid, $0) })
+        let arrived = b.rows.filter { was[$0.txid] == nil && $0.delta > 0 }.map { $0.txid }
+        let confirmed = b.rows.filter { $0.height > 0 && was[$0.txid]?.height == 0 }.map { $0.txid }
+        let gone = a.rows.filter { $0.height == 0 && now[$0.txid] == nil }.map { $0.txid }
+        return (arrived, confirmed, gone)
     }
 
     /// Fee rates in sat/vB for "next block", "within the hour", "today", "no hurry", from the server's estimates. Never under 1.

@@ -243,6 +243,98 @@ func batch(_ d: Descriptor, _ k: UInt32) -> Data {
     return b
 }
 
+/// A pretend Electrum server for the live-update checks (firmware issue #118): it answers from what it is told and notes every call.
+final class FakeElectrum: ElectrumTransport, @unchecked Sendable {
+    var histories = [String: [(String, Int)]]()       // script hash -> (txid, height)
+    var raws = [String: String]()                     // txid -> raw hex
+    var log = [String]()
+    func call(_ method: String, _ params: [Any]) async throws -> Any {
+        let p0 = params.first.map { "\($0)" } ?? ""
+        log.append(method + " " + p0)
+        switch method {
+        case "blockchain.headers.subscribe": return ["height": 800_005]
+        case "blockchain.scripthash.get_history": return (histories[p0] ?? []).map { ["tx_hash": $0.0, "height": $0.1] as [String: Any] }
+        case "blockchain.scripthash.subscribe":
+            let h = histories[p0] ?? []
+            return h.isEmpty ? NSNull() as Any : Hash.sha256(Data(h.map { "\($0.0):\($0.1):" }.joined().utf8)).hex
+        case "blockchain.transaction.get": if let r = raws[p0] { return r }; throw ElectrumFailure("no such transaction")
+        case "blockchain.block.header": var h = Data(count: 80); h[68] = 0x10; h[71] = 0x65; return h.hex
+        default: return NSNull()
+        }
+    }
+    func count(_ prefix: String) -> Int { log.filter { $0.hasPrefix(prefix) }.count }
+}
+
+func liveChecks() async {
+    func hash(_ index: UInt32) -> String { Script.electrumHash(single.scriptPubKey(change: false, index: index) ?? Data()) }
+    func pay(_ index: UInt32, _ value: UInt64, salt: UInt8) -> BitcoinTx {
+        var t = BitcoinTx(); t.inputs = [TxIn(prevTxid: Data(repeating: salt, count: 32), vout: 0)]
+        t.outputs = [TxOut(value: value, script: single.scriptPubKey(change: false, index: index) ?? Data())]
+        return t
+    }
+    let server = FakeElectrum()
+    server.raws[fundId[0]] = fund[0].hex; server.raws[fundId[1]] = fund[1].hex
+    server.histories[hash(0)] = [(fundId[0], 800_000)]; server.histories[hash(2)] = [(fundId[1], 800_001)]
+    var data = WalletData()
+    do {
+        try await WalletSync.sync(single, &data, server)
+        check(WalletView(single, data).balance == 240_000 && data.receiveUsed == 3 && data.histories?.count == 2, "live: the first read")
+        let status = try await WalletSync.subscribe(single, data, server)
+        check(status.count == 23 + 20 && server.count("blockchain.scripthash.subscribe") == 43 && status[hash(0)] != "" && status[hash(1)] == "", "live: every watched address is subscribed to, used ones and the gap, both chains")
+
+        // A payment arrives at address 2 (index 1): only that address is read again.
+        let incoming = pay(1, 50_000, salt: 0x31)
+        server.raws[incoming.txid] = incoming.serialized().hex; server.histories[hash(1)] = [(incoming.txid, 0)]
+        server.log = []
+        var before = data
+        var grew = try await WalletSync.refresh(single, &data, scripthash: hash(1), server)
+        check(server.log == ["blockchain.scripthash.get_history " + hash(1), "blockchain.transaction.get " + incoming.txid], "live: one address changed, one history and one transaction read")
+        var v = WalletView(single, data)
+        check(v.balance == 290_000 && v.unconfirmed == 50_000 && !grew, "live: the balance moves at once")
+        var n = WalletSync.news(single, before: before, after: data)
+        check(n.arrived == [incoming.txid] && n.confirmed.isEmpty && n.gone.isEmpty, "live: it is told as a payment that arrived")
+
+        // It gets into a block; a later block moves every count.
+        server.histories[hash(1)] = [(incoming.txid, 800_010)]
+        before = data
+        _ = try await WalletSync.refresh(single, &data, scripthash: hash(1), server)
+        WalletSync.newTip(&data, height: 800_010)
+        n = WalletSync.news(single, before: before, after: data)
+        check(n.confirmed == [incoming.txid] && n.arrived.isEmpty && WalletView(single, data).rows.first(where: { $0.txid == incoming.txid })?.confirmations == 1 && data.times[800_010] != nil, "live: its first confirmation is told, with the block's time")
+        WalletSync.newTip(&data, height: 800_012)
+        check(WalletView(single, data).rows.first(where: { $0.txid == incoming.txid })?.confirmations == 3, "live: a new tip moves the confirmations")
+        WalletSync.newTip(&data, height: 800_001)
+        check(data.tip == 800_012, "live: an older tip is not taken")
+
+        // A waiting payment is replaced: the old one goes, the new one comes.
+        let first = pay(0, 7_000, salt: 0x41), second = pay(0, 6_500, salt: 0x42)
+        server.raws[first.txid] = first.serialized().hex; server.raws[second.txid] = second.serialized().hex
+        server.histories[hash(0)] = [(fundId[0], 800_000), (first.txid, 0)]
+        _ = try await WalletSync.refresh(single, &data, scripthash: hash(0), server)
+        before = data
+        server.histories[hash(0)] = [(fundId[0], 800_000), (second.txid, 0)]
+        _ = try await WalletSync.refresh(single, &data, scripthash: hash(0), server)
+        n = WalletSync.news(single, before: before, after: data)
+        check(n.gone == [first.txid] && n.arrived == [second.txid] && data.txs[first.txid] == nil && WalletView(single, data).balance == 296_500, "live: a replaced payment goes and its replacement comes")
+
+        // A fresh address is used: the caller is told to widen what it watches.
+        let far = pay(5, 1_000, salt: 0x51)
+        server.raws[far.txid] = far.serialized().hex; server.histories[hash(5)] = [(far.txid, 0)]
+        grew = try await WalletSync.refresh(single, &data, scripthash: hash(5), server)
+        check(grew && data.receiveUsed == 6 && WalletSync.watched(single, data).count == 26 + 20, "live: a fresh address used widens the watch")
+        check(try await WalletSync.refresh(single, &data, scripthash: "00", server), "live: a script that is not watched asks for a full read")
+        var bare = data; bare.histories = nil
+        check(try await WalletSync.refresh(single, &bare, scripthash: hash(1), server) && bare.txs == data.txs, "live: without a full read first, nothing is dropped")
+
+        // After a dropped connection: read once, subscribe to everything again.
+        let again = FakeElectrum(); again.raws = server.raws; again.histories = server.histories
+        var data2 = data
+        try await WalletSync.sync(single, &data2, again)
+        let st2 = try await WalletSync.subscribe(single, data2, again)
+        check(data2.txs == data.txs && st2.count == 46 && again.count("blockchain.scripthash.subscribe") == 46, "live: after a reconnect everything is read once and subscribed to again")
+    } catch { check(false, "live: \(error)") }
+}
+
 /// Bump fee (firmware issue #117): a replacement built from a known waiting payment.
 func bumpChecks() {
     func problem(_ f: () throws -> Any) -> SpendProblem? { do { _ = try f(); return nil } catch { return error as? SpendProblem } }
@@ -472,6 +564,9 @@ if args[3] == "emit" {
     done.wait()
     spendChecks(sp, mp)
     let addrDone = DispatchSemaphore(value: 0)
+    let liveDone = DispatchSemaphore(value: 0)
+    Task { await liveChecks(); liveDone.signal() }
+    liveDone.wait()
     Task { if let ap = await addressOnlyChecks(spCopy) { write("addr.psbt", ap.psbt.base64) }; addrDone.signal() }
     addrDone.wait()
     write("single.psbt", sp.psbt.base64)

@@ -59,6 +59,40 @@ def stick_key(matrix, L, f):
     """A plain key hanging from (0,0): round head, shaft, two teeth."""
     return [ring(0, 2.8, 2.8, 2, matrix), stroke(f"M0 5.6v{L}M0 {L+1}h{2.5*f}M0 {L+4.2}h{2.5*f}", 2, matrix)]
 
+def bitcoin(cx, cy, height):
+    """The Bitcoin symbol itself (the app's own copy, App/Assets.xcassets/ModeBitcoin, from the KEY's brand
+    files), centred at (cx, cy) and `height` tall. Its subpaths are combined even-odd, as the file says."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    svg = open(os.path.join(here, "..", "App", "Assets.xcassets", "ModeBitcoin.imageset", "mode-bitcoin.svg")).read()
+    box = [float(x) for x in re.search(r'viewBox="([^"]+)"', svg).group(1).split()]
+    k = height / box[3]
+    place = "translate(%s %s) scale(%s) translate(%s %s)" % (cx, cy, k, -box[2] / 2, -box[3] / 2)
+    tf = transform(place)
+    shape = None
+    for sub in Path(re.search(r' d="([^"]+)"', svg).group(1)).as_subpaths():
+        sp = Path(sub)
+        n = max(8, int(sp.length() * k * 14))
+        ring = Polygon([tf(q.x, q.y) for q in (sp.point(u) for u in np.linspace(0, 1, n + 1))]).buffer(0)
+        shape = ring if shape is None else shape.symmetric_difference(ring)
+    return shape
+
+
+def vault(orbits=((90, 200), (30, 15), (-30, 165)), rx=14.6, ry=5.6, line=1.55, scale=0.74):
+    """A B in a shield, an atom's orbits around it (viewBox 32). Each orbit: its turn, and where its electron sits."""
+    place = "translate(16 16.4) scale(%s) translate(-12 -12)" % scale
+    outline = Polygon(lines(SHIELD, place)[0])
+    shield = stroke(SHIELD, 1.9 * scale / 0.74, place)
+    b = [bitcoin(16, 16.3, 9.4 * scale / 0.74)]
+    clear = outline.buffer(1.5)                      # the orbits stop short of the shield, so they read as behind it
+    parts = [shield] + b
+    for turn, at in orbits:
+        spin = "translate(16 16) rotate(%d) translate(-16 -16)" % turn
+        parts.append(stroke(Ellipse(16, 16, rx, ry), line, spin).difference(clear))
+        ex, ey = 16 + rx * np.cos(np.radians(at)), 16 + ry * np.sin(np.radians(at))
+        parts.append(dot(ex, ey, 1.55, spin))
+    return parts
+
+
 def icons():
     w = 1.8
     yield "BtcKey", 24, [stroke(KEY, w), ring(16.5, 7.5, 1.9, w)]
@@ -70,6 +104,9 @@ def icons():
         + stick_key("translate(20.1 8.2) rotate(-36)", 12.5, -1)
         + stick_key("translate(16 10.6)", 14.5, 1))
     yield "BtcHistory", 24, [stroke("M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8", w), stroke("M3 3v5h5", w), stroke("M12 7v5l4 2", w)]
+    # The quantum vault (7 Dec 2026, the owner's design): a B in a shield, with an atom's orbits around it.
+    # Drawn here in the set's own line; the orbits pass behind the shield. Not traced from any picture.
+    yield "BtcVault", 32, vault()
     yield "BtcCoins", 24, [stroke(Ellipse(12, 7, 7, 3), w), stroke("M5 7v5c0 1.7 3.1 3 7 3s7-1.3 7-3V7M5 12v5c0 1.7 3.1 3 7 3s7-1.3 7-3v-5", w)]
 
 def d_of(shape):

@@ -31,8 +31,8 @@ private func kindText(_ d: Descriptor) -> String {
 
 /// The wallet kinds' symbols (5 Dec 2026): a key, a key in a shield, keys on a ring.
 /// Made by scripts/make_btc_icons.py; the key, shield and history clock are Lucide's (App/lucide-LICENSE.txt).
-/// A vault has no key to draw: a lock in a shield (an SF Symbol, so IconTile is told `system`).
-private func kindIcon(_ d: Descriptor) -> String { d.isVault ? "lock.shield" : d.isAddressOnly ? "BtcKeyShield" : d.isMultisig ? "BtcKeyRing" : "BtcKey" }
+/// A vault has no key to draw: the Bitcoin B in a shield with an atom's orbits around it (the owner's design, 7 Dec 2026).
+private func kindIcon(_ d: Descriptor) -> String { d.isVault ? "BtcVault" : d.isAddressOnly ? "BtcKeyShield" : d.isMultisig ? "BtcKeyRing" : "BtcKey" }
 
 /// A symbol in its tile: one of the app's own (by asset name) or an SF Symbol.
 private struct IconTile: View {
@@ -44,7 +44,7 @@ private struct IconTile: View {
     var body: some View {
         Group {
             if system { Image(systemName: name).font(.system(size: size * 0.44, weight: .medium)) }
-            else { Image(name).resizable().scaledToFit().frame(width: size * 0.62, height: size * 0.62) }
+            else { Image(name).resizable().scaledToFit().frame(width: size * (name == "BtcVault" ? 0.76 : 0.62), height: size * (name == "BtcVault" ? 0.76 : 0.62)) }
         }
         .foregroundStyle(tint).frame(width: size, height: size).background(ground)
         .clipShape(RoundedRectangle(cornerRadius: size * 0.25)).accessibilityHidden(true)
@@ -149,7 +149,7 @@ struct BitcoinHome: View {
         let v = store.view(w)
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
-                if let d = w.parsed { IconTile(name: kindIcon(d), system: d.isVault, size: 44) }
+                if let d = w.parsed { IconTile(name: kindIcon(d), size: 44) }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(w.name).font(Brand.font(18, .bold)).foregroundStyle(Brand.ink).lineLimit(1)
                     Text(w.parsed.map(kindText) ?? "Unreadable wallet").font(Brand.small).foregroundStyle(Brand.grey).lineLimit(1).minimumScaleFactor(0.8)
@@ -289,7 +289,7 @@ struct AddWallet: View {
         option("BtcKeyShield", "Single sig (private)", "Your KEY sends addresses, never a key. Quantum hygiene: no public key leaves the KEY until a coin is spent.", tag: "RECOMMENDED") { problem = nil; step = .scanBatch }
         option("BtcKey", "Single sig (xpub)", "Your KEY sends its full account key. Shows every address. What Sparrow uses.") { problem = nil; step = .scanSingle }
         option("BtcKeyRing", "Multisig", "Several signers, any m of n to spend.") { problem = nil; step = .multisig }
-        option("lock.shield", system: true, "Quantum vault", "An address locked by hashes, not by a key. One deposit, opened once. Not reviewed yet: small amounts only.", tag: "TEST") { problem = nil; step = .scanVault }
+        option("BtcVault", "Quantum vault", "An address locked by hashes, not by a key. One deposit, opened once. Not reviewed yet: small amounts only.", tag: "TEST") { problem = nil; step = .scanVault }
         option("square.and.arrow.down", system: true, "Made elsewhere", "Scan a wallet from Sparrow or another app.") { problem = nil; step = .scanImport }
         option("doc.on.clipboard", system: true, "Paste a descriptor", "wpkh(...) or wsh(sortedmulti(...)).") { problem = nil; step = .paste }
     }
@@ -462,7 +462,7 @@ struct WalletPage: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 HStack(spacing: 10) {
-                    IconTile(name: kindIcon(d), system: d.isVault, size: 36, ground: Brand.card)
+                    IconTile(name: kindIcon(d), size: 36, ground: Brand.card)
                     Text(kindText(d)).font(Brand.small).foregroundStyle(Brand.grey).lineLimit(1).minimumScaleFactor(0.8)
                 }
                 VStack(alignment: .leading, spacing: 4) {

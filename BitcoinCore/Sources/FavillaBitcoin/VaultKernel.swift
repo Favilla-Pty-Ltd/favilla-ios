@@ -36,18 +36,21 @@ public struct VaultKernel: Equatable {
         for (i, x) in block.enumerated() { w[i] = x }
         func rotr(_ x: UInt32, _ n: UInt32) -> UInt32 { (x >> n) | (x << (32 - n)) }
         for i in 16..<64 {
-            let s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >> 3)
-            let s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >> 10)
-            w[i] = w[i - 16] &+ s0 &+ w[i - 7] &+ s1
+            let x: UInt32 = w[i - 15], y: UInt32 = w[i - 2]
+            let s0: UInt32 = rotr(x, 7) ^ rotr(x, 18) ^ (x >> 3)
+            let s1: UInt32 = rotr(y, 17) ^ rotr(y, 19) ^ (y >> 10)
+            let lowSum: UInt32 = w[i - 16] &+ s0
+            w[i] = lowSum &+ w[i - 7] &+ s1
         }
         var a = state[0], b = state[1], c = state[2], d = state[3], e = state[4], f = state[5], g = state[6], h = state[7]
         for i in 0..<64 {
-            let s1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)
-            let ch = (e & f) ^ (~e & g)
-            let t1 = h &+ s1 &+ ch &+ k[i] &+ w[i]
-            let s0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)
-            let maj = (a & b) ^ (a & c) ^ (b & c)
-            let t2 = s0 &+ maj
+            let s1: UInt32 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)
+            let ch: UInt32 = (e & f) ^ (~e & g)
+            let kw: UInt32 = k[i] &+ w[i]
+            let t1: UInt32 = h &+ s1 &+ ch &+ kw
+            let s0: UInt32 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)
+            let maj: UInt32 = (a & b) ^ (a & c) ^ (b & c)
+            let t2: UInt32 = s0 &+ maj
             h = g; g = f; f = e; e = d &+ t1; d = c; c = b; b = a; a = t1 &+ t2
         }
         let add = [a, b, c, d, e, f, g, h]
@@ -55,7 +58,16 @@ public struct VaultKernel: Equatable {
     }
 
     static func words(_ bytes: [UInt8]) -> [UInt32] {
-        stride(from: 0, to: bytes.count, by: 4).map { UInt32(bytes[$0]) << 24 | UInt32(bytes[$0 + 1]) << 16 | UInt32(bytes[$0 + 2]) << 8 | UInt32(bytes[$0 + 3]) }
+        var out = [UInt32]()
+        out.reserveCapacity(bytes.count / 4)
+        var i = 0
+        while i + 3 < bytes.count {
+            let a: UInt32 = UInt32(bytes[i]) << 24, b: UInt32 = UInt32(bytes[i + 1]) << 16
+            let c: UInt32 = UInt32(bytes[i + 2]) << 8, d: UInt32 = UInt32(bytes[i + 3])
+            out.append(a | b | c | d)
+            i += 4
+        }
+        return out
     }
 
     /// The midstate and last block(s) of SHA-256 over `head` + locktime (4) + sighash type (01 00 00 00).
@@ -71,7 +83,7 @@ public struct VaultKernel: Equatable {
         let blocks = rest.count + 8 <= 64 ? 1 : 2
         rest += [UInt8](repeating: 0, count: blocks * 64 - 8 - rest.count)
         let bits = UInt64(b.count + 8) * 8
-        rest += (0..<8).map { UInt8((bits >> UInt64(56 - 8 * $0)) & 0xff) }
+        for n in 0..<8 { let sh: UInt64 = UInt64(56 - 8 * n); rest.append(UInt8((bits >> sh) & 0xff)) }
         var block = words(rest)
         block += [UInt32](repeating: 0, count: 32 - block.count)
         return Half(mid: state, block: block, blocks: UInt32(blocks), offset: UInt32(offset))
@@ -82,7 +94,8 @@ public struct VaultKernel: Equatable {
         var block = h.block
         for k in 0..<4 {
             let pos = Int(h.offset) + k
-            block[pos >> 2] |= ((lt >> UInt32(8 * k)) & 0xff) << UInt32(24 - 8 * (pos & 3))
+            let byte: UInt32 = (lt >> UInt32(8 * k)) & 0xff
+            block[pos >> 2] |= byte << UInt32(24 - 8 * (pos & 3))
         }
         var state = h.mid
         compress(&state, block[0..<16])
@@ -106,20 +119,23 @@ public struct VaultKernel: Equatable {
             df[i] = d2
         }
         // twice that: the top 64 bits of d (give or take a few, which the room in `shift` covers)
-        let dHi = (df[0] << 1) | (df[1] >> 31), dLo = (df[1] << 1) | (df[2] >> 31)
+        let dHi: UInt32 = (df[0] << 1) | (df[1] >> 31)
+        let dLo: UInt32 = (df[1] << 1) | (df[2] >> 31)
         // x = -d - 2^shift; a table value v passes when v - x < 2^(shift + 1), all modulo 2^64
-        let s = UInt64(dHi) << 32 | UInt64(dLo)
-        let x = (0 &- s) &- (UInt64(1) << UInt64(shift))
+        let s: UInt64 = UInt64(dHi) << 32 | UInt64(dLo)
+        let room: UInt64 = UInt64(1) << UInt64(shift)
+        let x: UInt64 = (0 &- s) &- room
         let n = tableHi.count
         var lo = 0, hi = n
         while lo < hi {
             let mid = (lo + hi) / 2
-            let v = UInt64(tableHi[mid]) << 32 | UInt64(tableLo[mid])
+            let v: UInt64 = UInt64(tableHi[mid]) << 32 | UInt64(tableLo[mid])
             if v < x { lo = mid + 1 } else { hi = mid }
         }
         let at = lo == n ? 0 : lo
-        let v = UInt64(tableHi[at]) << 32 | UInt64(tableLo[at])
-        return (v &- x) < (UInt64(1) << UInt64(shift + 1))
+        let v: UInt64 = UInt64(tableHi[at]) << 32 | UInt64(tableLo[at])
+        let limit: UInt64 = UInt64(1) << UInt64(shift + 1)
+        return (v &- x) < limit
     }
 }
 
@@ -143,8 +159,8 @@ extension VaultSpend {
     /// A stored request ("FVPS") read back: the same spend and its picks. Nil unless it is this lock's, whole.
     public init?(lock: VaultLock, request: Data) {
         let b = [UInt8](request)
-        func u32(_ k: Int) -> UInt32 { UInt32(b[k]) | UInt32(b[k + 1]) << 8 | UInt32(b[k + 2]) << 16 | UInt32(b[k + 3]) << 24 }
-        func u64(_ k: Int) -> UInt64 { (0..<8).reduce(UInt64(0)) { $0 | UInt64(b[k + $1]) << UInt64(8 * $1) } }
+        func u32(_ k: Int) -> UInt32 { var v: UInt32 = 0; for n in 0..<4 { v |= UInt32(b[k + n]) << UInt32(8 * n) }; return v }
+        func u64(_ k: Int) -> UInt64 { var v: UInt64 = 0; for n in 0..<8 { v |= UInt64(b[k + n]) << UInt64(8 * n) }; return v }
         guard b.count > 95, Array(b[0..<4]) == Array("FVPS".utf8), b[4] == 1, b[5] == lock.level, u32(6) == lock.index, Data(b[10..<42]) == lock.program else { return nil }
         var k = 95
         var outs = [TxOut]()

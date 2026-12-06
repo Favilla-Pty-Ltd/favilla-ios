@@ -68,8 +68,8 @@ public struct VaultSpend {
     // MARK: The transaction's digests
 
     static func varint(_ n: Int) -> Data { n < 0xfd ? Data([UInt8(n)]) : Data([0xfd, UInt8(n & 0xff), UInt8(n >> 8)]) }
-    static func le32(_ v: UInt32) -> Data { Data([UInt8(v & 0xff), UInt8((v >> 8) & 0xff), UInt8((v >> 16) & 0xff), UInt8(v >> 24)]) }
-    static func le64(_ v: UInt64) -> Data { Data((0..<8).map { UInt8((v >> UInt64(8 * $0)) & 0xff) }) }
+    static func le32(_ v: UInt32) -> Data { var d = Data(); for n in 0..<4 { d.append(UInt8((v >> UInt32(8 * n)) & 0xff)) }; return d }
+    static func le64(_ v: UInt64) -> Data { var d = Data(); for n in 0..<8 { d.append(UInt8((v >> UInt64(8 * n)) & 0xff)) }; return d }
 
     var outs: Data { outputs.reduce(Data()) { $0 + VaultSpend.le64($1.value) + VaultSpend.varint($1.script.count) + $1.script } }
 

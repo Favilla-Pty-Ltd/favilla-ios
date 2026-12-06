@@ -37,7 +37,9 @@ public struct VaultLock: Equatable {
         guard b[75] == UInt8(VaultLock.entries) else { throw Problem.count }
         guard b.count == VaultLock.length else { throw Problem.length }
         level = b[5]
-        index = UInt32(b[6]) | UInt32(b[7]) << 8 | UInt32(b[8]) << 16 | UInt32(b[9]) << 24
+        var number: UInt32 = 0
+        for n in 0..<4 { number |= UInt32(b[6 + n]) << UInt32(8 * n) }
+        index = number
         program = Data(b[10..<42]); pub = Data(b[42..<75])
         var coms = [Data](), tops = [Data]()
         for j in 0..<VaultLock.entries { coms.append(Data(b[76 + 20 * j..<96 + 20 * j])) }

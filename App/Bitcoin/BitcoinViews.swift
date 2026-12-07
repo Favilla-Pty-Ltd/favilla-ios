@@ -459,7 +459,7 @@ struct WalletPage: View {
     @ObservedObject private var store = BitcoinStore.shared
     @Environment(\.dismiss) private var dismiss
     enum Tab: String, CaseIterable { case history = "History", receive = "Receive", send = "Send", coins = "Coins" }
-    @State private var tab: Tab = (Demo.mode == "btc-receive" || Demo.mode == "btc-vault" || Demo.mode?.hasPrefix("btc-address") == true) ? .receive : (Demo.mode?.hasPrefix("btc-send") == true || Demo.mode == "btc-vault-send" || Demo.mode == "btc-vault-sign") ? .send : Demo.mode == "btc-wallet-coins" ? .coins : .history
+    @State private var tab: Tab = (Demo.mode == "btc-receive" || Demo.mode == "btc-vault" || Demo.mode?.hasPrefix("btc-address") == true) ? .receive : (Demo.mode?.hasPrefix("btc-send") == true || Demo.mode == "btc-vault-send" || Demo.mode == "btc-vault-sign" || Demo.mode == "btc-vault-job") ? .send : Demo.mode == "btc-wallet-coins" ? .coins : .history
     @State private var chosen = Set<String>()         // coin control: empty means every coin
     @State private var showInfo = Demo.mode == "btc-wallet-info" || Demo.mode == "btc-only-info"
     @State private var receiveIndex: UInt32?

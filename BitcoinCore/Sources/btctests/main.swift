@@ -556,6 +556,44 @@ func vaultSpendChecks() {
     check(run(answer, other) == nil, "vault spend: the answer does not pass for other picks")
     var moved = sp; moved.locktime += 1
     check((try? moved.checked(answer: answer, solution: want)) == nil, "vault spend: the answer does not pass for another transaction")
+    // Search on another computer (firmware issue #120): the job reads back, and the computer's answer, through the
+    // phone's own check, makes the vector's request byte for byte. As the KEY's test.js.
+    guard let fresh = VaultSpend(lock: lock, prev: prev, vout: sp.vout, amount: sp.amount, outputs: outputs) else { check(false, "vault job: the spend is made"); return }
+    let job = fresh.job()
+    let back = VaultSpend.read(job: job, levels: [64])
+    let sameLock: Bool = back?.lock.serialized.hex == (q["fvpl_hex"] as? String)
+    let sameCoin: Bool = back?.prev == prev && back?.vout == sp.vout && back?.amount == sp.amount
+    let sameOuts: Bool = back?.outputs.map({ $0.script }) == outputs.map({ $0.script }) && back?.outputs.map({ $0.value }) == outputs.map({ $0.value })
+    check(job.prefix(4) == Data("FVSJ".utf8) && sameLock && sameCoin && sameOuts, "vault job: the search job reads back (\(job.count) bytes)")
+    check(VaultSpend.read(job: job) == nil, "vault job: a level 64 job is not read as a KEY's")
+    check(VaultSpend.read(job: job.dropLast(), levels: [64]) == nil, "vault job: a cut job is refused")
+    var theirs = back ?? fresh; theirs.sequence = sp.sequence; theirs.locktime = sp.locktime
+    let reply = theirs.searchAnswer(want)
+    check(reply.count == 35, "vault job: the answer is 35 bytes")
+    let took = try? fresh.taking(searchAnswer: reply)
+    let tookNonce: Bool = took?.spend.sequence == sp.sequence && took?.spend.locktime == sp.locktime
+    check(took?.picks == want && tookNonce, "vault job: the phone's check takes the computer's answer")
+    let fundingTx: Data = Data(hex: f["tx_hex"] as? String ?? "") ?? Data()
+    var made: Data?
+    if let t = took { made = try? t.spend.request(t.picks, deposit: fundingTx) }
+    check(made != nil && made?.hex == (q["fvps_hex"] as? String), "vault job: the request made from it is the vector's FVPS v2 byte for byte")
+    func refused(_ what: String, _ why: VaultSpend.Problem, on s: VaultSpend? = nil, _ change: (inout [UInt8]) -> Void) {
+        var r = [UInt8](reply); change(&r)
+        var got: VaultSpend.Problem?
+        do { _ = try (s ?? fresh).taking(searchAnswer: Data(r)) } catch { got = error as? VaultSpend.Problem }
+        check(got == why, "vault job: \(what) is refused (\(String(describing: got)))")
+    }
+    refused("a changed pick", .otherPicks) { $0[17] = ($0[17] + 1) % 79 }
+    refused("a changed sign", .otherPicks) { $0[18] ^= 1 }
+    refused("another nonce", .doesNotOpen) { $0[13] ^= 1 }
+    refused("another vault", .otherVault) { $0[5] ^= 1 }
+    refused("a time-locked nonce", .timeLocked) { $0[12] &= 0x7f }
+    refused("a locktime before the range", .timeLocked) { $0[13] = 0; $0[14] = 0; $0[15] = 0; $0[16] = 0 }
+    refused("a newer version", .newerSearchAnswer) { $0[4] = 2 }
+    refused("a short answer", .notASearchAnswer) { $0.removeLast() }
+    refused("a sign that is neither", .notASearchAnswer) { $0[18] = 2 }
+    let shifted = [TxOut(value: outputs[0].value - 1, script: outputs[0].script), TxOut(value: outputs[1].value + 1, script: outputs[1].script)]
+    refused("an answer for another payment", .doesNotOpen, on: VaultSpend(lock: lock, prev: prev, vout: sp.vout, amount: sp.amount, outputs: shifted)) { _ in }
 }
 vaultSpendChecks()
 

@@ -23,6 +23,9 @@ public struct VaultSpend {
         case notAnAnswer, shape, index(Int), opening(Int), tag(Int), length(Int), signature(Int), cosignature, solution
         /// The deposit transaction sent with the request: not this coin's, not paid to this vault, another amount, or too big for the KEY to read.
         case depositId, depositOutput, depositAmount, tooBig
+        /// A computer's search answer ("FVSR"): not one, a newer version, another vault's, one that would time-lock the
+        /// payment, one that does not open the vault for this payment, or picks its own nonce does not give.
+        case notASearchAnswer, newerSearchAnswer, otherVault, timeLocked, doesNotOpen, otherPicks
     }
     /// The most the KEY reads in one animated code: the whole CBOR message, and the parts it is cut into.
     public static let keyMessageMax = 4095, keyPartsMax = 32

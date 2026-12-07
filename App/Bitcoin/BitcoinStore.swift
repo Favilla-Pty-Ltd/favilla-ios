@@ -10,6 +10,9 @@ struct VaultSearchSave: Codable, Equatable {
     var prev: Data, vout: UInt32, amount: UInt64
     var outputs: [Out]
     var place: VaultSearch.Place
+    /// The owner chose "Search on my computer" (firmware issue #120): the job for this payment is shown as a code and
+    /// the computer's answer is waited for. The payment is fixed here, so the answer is checked against it and no other.
+    var computer: Bool?
     struct Out: Codable, Equatable { var value: UInt64; var script: Data }
     func spend(_ lock: VaultLock) -> VaultSpend? { VaultSpend(lock: lock, prev: prev, vout: vout, amount: amount, outputs: outputs.map { TxOut(value: $0.value, script: $0.script) }) }
 }
@@ -316,6 +319,9 @@ enum BitcoinDemo {
             }
             w.data.receiveUsed = 1; w.data.syncedAt = 1_795_910_000
             if Demo.mode == "btc-vault-sign" { w.vaultRequest = Data(hex: vaultRequest) }
+            if Demo.mode == "btc-vault-job", let l = v.vault, let k = Data(hex: vaultRequest).flatMap({ VaultSpend.read(lock: l, request: $0) }) {
+                w.vaultSearch = VaultSearchSave(prev: k.spend.prev, vout: k.spend.vout, amount: k.spend.amount, outputs: k.spend.outputs.map { .init(value: $0.value, script: $0.script) }, place: VaultSearch.Place(), computer: true)
+            }
             return [w] + (Descriptor(parse: single).map { [BitcoinWallet(name: "Favilla KEY", descriptor: $0.textWithChecksum)] } ?? [])
         }
         guard let d = Descriptor(parse: single) else { return [] }

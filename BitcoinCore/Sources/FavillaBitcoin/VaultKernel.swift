@@ -184,6 +184,74 @@ extension VaultSpend {
         return (s, picks, deposit)
     }
 
+    // MARK: Search on another computer (7 Dec 2026, firmware issue #120, the KEY's docs/PQSB_SPLIT.md 4.7)
+
+    /// The search job ("FVSJ" v1) for a computer with a graphics card: the public lock and this payment, which is
+    /// all a search needs. Nothing secret, and no opening: those the KEY gives only to the phone.
+    ///   "FVSJ" | 1 | lock length u16 LE | FVPL | prev txid 32 | vout u32 LE | amount u64 LE | n_out | n_out x (value u64 LE | len u8 | script)
+    public func job() -> Data {
+        let fvpl = lock.serialized
+        var b = Data("FVSJ".utf8) + Data([1, UInt8(fvpl.count & 0xff), UInt8(fvpl.count >> 8)]) + fvpl
+        b += prev + VaultSpend.le32(vout) + VaultSpend.le64(amount)
+        b.append(UInt8(outputs.count))
+        for o in outputs { b += VaultSpend.le64(o.value); b.append(UInt8(o.script.count)); b += o.script }
+        return b
+    }
+
+    /// A job read back (what the computer does; here for the tests). Nil unless it is whole and pays out no more than it holds.
+    public static func read(job: Data, levels: Set<UInt8> = VaultLock.keyLevels) -> VaultSpend? {
+        let b = [UInt8](job)
+        func u32(_ k: Int) -> UInt32 { var v: UInt32 = 0; for n in 0..<4 { v |= UInt32(b[k + n]) << UInt32(8 * n) }; return v }
+        func u64(_ k: Int) -> UInt64 { var v: UInt64 = 0; for n in 0..<8 { v |= UInt64(b[k + n]) << UInt64(8 * n) }; return v }
+        guard b.count >= 8, Array(b[0..<4]) == Array("FVSJ".utf8), b[4] == 1 else { return nil }
+        var k = 7 + (Int(b[5]) | Int(b[6]) << 8)
+        guard b.count >= k + 45, let lock = try? VaultLock(fvpl: Data(b[7..<k]), levels: levels) else { return nil }
+        let prev = Data(b[k..<k + 32]), vout = u32(k + 32), amount = u64(k + 36), n = Int(b[k + 44])
+        k += 45
+        guard (1...2).contains(n) else { return nil }
+        var outs = [TxOut]()
+        for _ in 0..<n {
+            guard k + 9 <= b.count, b[k + 8] <= 34, k + 9 + Int(b[k + 8]) <= b.count else { return nil }
+            outs.append(TxOut(value: u64(k), script: Data(b[k + 9..<k + 9 + Int(b[k + 8])]))); k += 9 + Int(b[k + 8])
+        }
+        var left = amount
+        for o in outs { guard o.value <= left else { return nil }; left -= o.value }
+        guard k == b.count else { return nil }
+        return VaultSpend(lock: lock, prev: prev, vout: vout, amount: amount, outputs: outs)
+    }
+
+    /// The computer's answer ("FVSR" v1, 35 bytes) for this spend at its sequence and locktime (here for the tests).
+    ///   "FVSR" | 1 | program, first 4 bytes | sequence u32 LE | locktime u32 LE | 9 x (entry u8 | sign u8: 0 is +, 1 is -)
+    public func searchAnswer(_ sol: [Pick]) -> Data {
+        var b = Data("FVSR".utf8) + Data([1]) + lock.program.prefix(4) + VaultSpend.le32(sequence) + VaultSpend.le32(locktime)
+        for p in sol { b.append(UInt8(p.entry)); b.append(p.sign == 1 ? 0 : 1) }
+        return b
+    }
+
+    /// A computer's answer, checked against this phone's own payment before any request is made. Nothing in it is
+    /// trusted: it must be for this vault, of the kind the KEY signs (no time lock), and this phone's own exact
+    /// check at that sequence and locktime must give a solution that is exactly the answer's picks.
+    /// Returns this spend at the answer's sequence and locktime, with the picks.
+    public func taking(searchAnswer: Data) throws -> (spend: VaultSpend, picks: [Pick]) {
+        let b = [UInt8](searchAnswer), H = VaultLock.positions
+        guard b.count == 17 + 2 * H, Array(b[0..<4]) == Array("FVSR".utf8) else { throw Problem.notASearchAnswer }
+        guard b[4] == 1 else { throw Problem.newerSearchAnswer }
+        guard Data(b[5..<9]) == lock.program.prefix(4) else { throw Problem.otherVault }
+        func u32(_ k: Int) -> UInt32 { var v: UInt32 = 0; for n in 0..<4 { v |= UInt32(b[k + n]) << UInt32(8 * n) }; return v }
+        var s = self
+        s.sequence = u32(9); s.locktime = u32(13)
+        guard s.isTimely else { throw Problem.timeLocked }
+        var sol = [Pick]()
+        for i in 0..<H {
+            let entry = Int(b[17 + 2 * i]), sign = b[18 + 2 * i]
+            guard entry < VaultLock.entries, sign <= 1 else { throw Problem.notASearchAnswer }
+            sol.append(Pick(entry: entry, sign: sign == 0 ? 1 : -1))
+        }
+        guard let mine = s.solve() else { throw Problem.doesNotOpen }
+        guard mine == sol else { throw Problem.otherPicks }
+        return (s, sol)
+    }
+
     /// The spend's size in virtual bytes for these outputs (the co-signature taken at its longest), for the fee.
     public static func vsize(lock: VaultLock, outputs: [TxOut]) -> Int {
         let layout = VaultLock.layouts[lock.level] ?? []

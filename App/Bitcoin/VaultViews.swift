@@ -5,6 +5,11 @@
 // ("FVPW"), proves every one of them against the lock and the exact payment (VaultSpend.checked), and only
 // then offers to send it. The request is kept as soon as it is found: a vault opens once, so the same request
 // is shown again and no other is searched for while it stands.
+//
+// The search, and only the search, can be handed to the owner's computer (7 Dec 2026, firmware issue #120): the
+// job ("FVSJ": the public lock and this payment) is shown as a moving code, the computer's small answer ("FVSR")
+// is scanned and checked against this iPhone's own payment (VaultSpend.taking), and the request is then made here
+// exactly as after the iPhone's own search. The computer never sees an opening.
 import SwiftUI
 
 private struct Card<Content: View>: View {
@@ -38,6 +43,7 @@ struct VaultSend: View {
     @State private var perSecond = 0.0
     @State private var found: String?
     @State private var scanning = false
+    @State private var scanningComputer = false
     @State private var sending = false
     @State private var sentId: String?
     @State private var sureDiscard = false
@@ -64,7 +70,9 @@ struct VaultSend: View {
         else if searching { progress }
         else if let e = estimate { confirm(e) }
         else if measuring { Card { caps("Checking this iPhone"); ProgressView().tint(Brand.brass); small("Testing the graphics chip against the processor and timing it. A few seconds.") } }
-        else if let save = wallet.vaultSearch, let sp = save.spend(lock) { resume(save, sp) }
+        else if let save = wallet.vaultSearch, let sp = save.spend(lock) {
+            if save.computer == true { computer(save, sp) } else { resume(save, sp) }
+        }
         else if let coin = view.coins.max(by: { $0.value < $1.value }) {
             if view.coins.count > 1 {
                 Card {
@@ -149,18 +157,38 @@ struct VaultSend: View {
         }
         if let p = problem { Text(p).font(Brand.small).foregroundStyle(Brand.danger).fixedSize(horizontal: false, vertical: true) }
         BrandButton(title: "FIND THE SPEND") { begin(coin) }.disabled(made == nil || coin.height == 0)
+        if made != nil && coin.height != 0 {
+            link("Search on my computer") { if let got = prepare(coin) { hand(got.spend, place: VaultSearch.Place()) } }
+            small(lock.level >= 88 ? "A computer's graphics card does a level 88 search in under an hour. The computer gets the vault's public lock and this payment, nothing secret."
+                  : "Or let a computer's graphics card do the search. The computer gets the vault's public lock and this payment, nothing secret.")
+        }
         small(lock.level >= 88 ? "This is a level 88 vault: the search is 256 times a level 80 one, most of a day on an iPhone. The app times this iPhone first and tells you how long to expect before it starts. After the search the KEY checks it and you approve it there."
               : "This iPhone then searches for a version of the payment the vault can sign: about four thousand million tries, a few minutes on a recent iPhone. Keep Favilla on the screen while it runs. After that the KEY checks it and you approve it there.")
     }
 
-    private func begin(_ coin: Coin) {
+    /// The payment from the form, and its deposit, checked as the KEY will check them, before any search here or elsewhere.
+    private func prepare(_ coin: Coin) -> (spend: VaultSpend, deposit: Data)? {
         guard let made = outputs(coin), let prev = Data(hex: coin.txid).map({ Data($0.reversed()) }),
-              let sp = VaultSpend(lock: lock, prev: prev, vout: coin.vout, amount: coin.value, outputs: made.outs) else { problem = "That payment can't be made. Check the address and the amount."; return }
+              let sp = VaultSpend(lock: lock, prev: prev, vout: coin.vout, amount: coin.value, outputs: made.outs) else { problem = "That payment can't be made. Check the address and the amount."; return nil }
         // The KEY proves the amount from the deposit transaction, sent with the request. Check it now, before the long search.
-        guard let dep = deposit(coin.txid) else { problem = "This iPhone does not hold the deposit transaction yet. Read from the server again (the round arrow), then try again."; return }
+        guard let dep = deposit(coin.txid) else { problem = "This iPhone does not hold the deposit transaction yet. Read from the server again (the round arrow), then try again."; return nil }
         do { _ = try sp.request(Array(repeating: VaultSpend.Pick(entry: 0, sign: 1), count: VaultLock.positions), deposit: dep) }
-        catch VaultSpend.Problem.tooBig { problem = "The deposit transaction is too big for the KEY to read (\(dep.count) bytes; about 3,800 is the most). This vault cannot be spent through the KEY as it stands. Nothing was searched."; return }
-        catch { problem = "The deposit this iPhone holds does not match this coin (\(error)). Read from the server again, then try again. Nothing was searched."; return }
+        catch VaultSpend.Problem.tooBig { problem = "The deposit transaction is too big for the KEY to read (\(dep.count) bytes; about 3,800 is the most). This vault cannot be spent through the KEY as it stands. Nothing was searched."; return nil }
+        catch { problem = "The deposit this iPhone holds does not match this coin (\(error)). Read from the server again, then try again. Nothing was searched."; return nil }
+        return (sp, dep)
+    }
+
+    /// Hand the search for this payment to the owner's computer: the payment is kept, fixed, and its job is shown.
+    private func hand(_ sp: VaultSpend, place: VaultSearch.Place) {
+        guard wallet.vaultRequest == nil else { return }       // a kept request stands: no other search, here or anywhere
+        problem = nil; estimate = nil
+        store.setVaultSearch(wallet.id, VaultSearchSave(prev: sp.prev, vout: sp.vout, amount: sp.amount, outputs: sp.outputs.map { .init(value: $0.value, script: $0.script) }, place: place, computer: true))
+        Bunker.log("vault \(lock.index) level \(lock.level): the search job is shown for a computer")
+    }
+
+    private func begin(_ coin: Coin) {
+        guard let got = prepare(coin) else { return }
+        let sp = got.spend, dep = got.deposit
         // Time this iPhone first: level 88 is 256 times level 80, and the owner should know before starting.
         problem = nil; measuring = true
         Task.detached(priority: .userInitiated) {
@@ -204,10 +232,11 @@ struct VaultSend: View {
             strong("Expect " + span(seconds) + " on this iPhone")
             small("Measured just now: \(Int(e.rate / 1_000_000)) million tries a second, and a level \(lock.level) search is about \(Int(VaultLock.expectedTries(level: lock.level) / 1_000_000_000)) thousand million tries. It can end much sooner or take a few times longer.")
             small("The screen must stay on and Favilla must stay in front the whole time. Plug the iPhone in. If it is interrupted, where it had got to is kept and it carries on from there.")
-            if lock.level >= 88 { small("A computer's graphics card does a level 88 search in minutes. The KEY's makers suggest that for 88; this iPhone can do it, slowly.") }
+            if lock.level >= 88 { small("A computer's graphics card does a level 88 search in under an hour (Search on my computer, below); this iPhone can do it, slowly.") }
         }
         summary(e.spend)
         BrandButton(title: "START THE SEARCH") { estimate = nil; start(e.spend, e.deposit, from: VaultSearch.Place()) }
+        link("Search on my computer instead") { hand(e.spend, place: VaultSearch.Place()) }
         link("Not now") { estimate = nil }
     }
 
@@ -226,10 +255,69 @@ struct VaultSend: View {
             guard let dep = deposit(Data(save.prev.reversed()).hex) else { problem = "This iPhone does not hold the deposit transaction. Read from the server again (the round arrow), then try again."; return }
             start(sp, dep, from: save.place)
         }
+        link("Search on my computer instead") { hand(sp, place: save.place) }
         Button(sureDiscard ? "Tap again to throw this search away" : "Throw this search away and choose again") {
             if sureDiscard { store.setVaultSearch(wallet.id, nil); sureDiscard = false; problem = nil } else { sureDiscard = true }
         }.font(Brand.font(15)).foregroundStyle(Brand.danger)
         if sureDiscard { small("Nothing has been shown to the KEY, so this is safe. The tries done so far are lost.") }
+    }
+
+    // MARK: Search on my computer
+
+    /// The job for the owner's computer, and its answer. The payment is the kept one; nothing the computer says is trusted.
+    @ViewBuilder private func computer(_ save: VaultSearchSave, _ sp: VaultSpend) -> some View {
+        let job = sp.job()
+        AnimatedQR(make: { n in UREncoder(type: "bytes", cbor: URCBOR.bytes(job).encoded(), maxFragment: n) }, maxFrames: VaultSpend.keyPartsMax, plainOnly: true)
+        Card {
+            caps("Search on my computer · level \(lock.level)")
+            small("1. On the computer, open the Favilla vault page in Chrome and choose Search for my phone.")
+            small("2. Let the computer's camera read this moving code (or film this screen and give it the video).")
+            small("3. The computer searches on its graphics card and then shows one small code: its answer.")
+            small("4. Here, tap SCAN THE COMPUTER'S ANSWER.")
+        }
+        Card {
+            caps("What the computer gets")
+            small("This job holds the vault's public lock and this payment, nothing secret. The computer learns the vault and where the money goes. It never sees the openings: the KEY gives those only to this iPhone.")
+            small("This iPhone checks the computer's answer itself against this exact payment before it makes the request, and the KEY checks it all again. A wrong answer is refused; it cannot change the payment or the fee.")
+        }
+        summary(sp)
+        if let p = problem { Text(p).font(Brand.small).foregroundStyle(Brand.danger).fixedSize(horizontal: false, vertical: true) }
+        BrandButton(title: "SCAN THE COMPUTER'S ANSWER") { problem = nil; scanningComputer = true }
+            .fullScreenCover(isPresented: $scanningComputer) {
+                QRScanner(hint: "Hold the iPhone on the computer's answer code.", onResult: { s in scanningComputer = false; computerAnswer(s, sp) }, onCancel: { scanningComputer = false })
+            }
+        link("Search on this iPhone instead") { var s = save; s.computer = nil; problem = nil; store.setVaultSearch(wallet.id, s) }
+        Button(sureDiscard ? "Tap again to throw this job away" : "Throw this job away and choose again") {
+            if sureDiscard { store.setVaultSearch(wallet.id, nil); sureDiscard = false; problem = nil } else { sureDiscard = true }
+        }.font(Brand.font(15)).foregroundStyle(Brand.danger)
+        if sureDiscard { small("Nothing has been shown to the KEY, so this is safe. An answer the computer finds for this job will not fit a different payment.") }
+    }
+
+    /// The computer's answer: checked before anything else, and only then the request is made and kept, as after a search here.
+    private func computerAnswer(_ s: Scanned, _ sp: VaultSpend) {
+        guard wallet.vaultRequest == nil else { return }
+        guard case .ur(let type, let cbor) = s, type == "bytes", let raw = URCBOR.decode(cbor)?.data else {
+            problem = "That code is not a search answer. On the computer: the Favilla vault page, Search for my phone, and scan the small code it shows when the search ends."; return
+        }
+        let why: String
+        do {
+            let got = try sp.taking(searchAnswer: raw)
+            guard let dep = deposit(Data(sp.prev.reversed()).hex) else { problem = "This iPhone does not hold the deposit transaction. Read from the server again (the round arrow), then scan the answer again. No request was made."; return }
+            let req = try got.spend.request(got.picks, deposit: dep)
+            found = "Found by the computer and checked on this iPhone."
+            Bunker.log("vault \(lock.index) level \(lock.level): the computer's answer passed this iPhone's check")
+            store.setVault(wallet.id, request: req, tx: nil); store.setVaultSearch(wallet.id, nil)
+            return
+        }
+        catch VaultSpend.Problem.notASearchAnswer { why = "That code is not a search answer." }
+        catch VaultSpend.Problem.newerSearchAnswer { why = "That answer is of a newer kind than this build of Favilla reads. Update Favilla." }
+        catch VaultSpend.Problem.otherVault { why = "That answer is for another vault." }
+        catch VaultSpend.Problem.timeLocked { why = "That answer would time-lock the payment. Refused." }
+        catch VaultSpend.Problem.doesNotOpen { why = "That answer does not open the vault for this payment. It may be for another payment or fee: the computer must search the job shown here." }
+        catch VaultSpend.Problem.otherPicks { why = "That answer's picks are not the ones its own numbers give. Refused." }
+        catch { why = "The request could not be made from the deposit (\(error))." }
+        problem = why + " No request was made and nothing was shown to the KEY."
+        Bunker.log("vault \(lock.index): the computer's answer REFUSED: \(why)")
     }
 
     final class Clock { var last = Date.distantPast }

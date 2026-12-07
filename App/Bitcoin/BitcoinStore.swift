@@ -282,6 +282,17 @@ enum BitcoinDemo {
         if Demo.mode?.hasPrefix("btc-vault") == true, let v = Descriptor(parse: vault) {
             var w = BitcoinWallet(name: "Vault 7", descriptor: v.textWithChecksum)
             guard Demo.mode != "btc-vault" else { return [w] }
+            if Demo.mode == "btc-vault-cards", let dep = Data(hex: vaultDeposit).flatMap({ BitcoinTx($0) }) {
+                // The three states a vault's card shows: never paid into, holding its coin, spent.
+                var ready = BitcoinWallet(name: "Vault 2", descriptor: v.textWithChecksum); ready.data.syncedAt = 1_795_910_000; ready.data.tip = 926_010
+                var loaded = BitcoinWallet(name: "Vault 1", descriptor: v.textWithChecksum); loaded.data = ready.data
+                loaded.data.txs[dep.txid] = WalletData.StoredTx(raw: vaultDeposit, height: 926_000); loaded.data.receiveUsed = 1
+                var spent = BitcoinWallet(name: "Vault 0", descriptor: v.textWithChecksum); spent.data = loaded.data
+                var out = BitcoinTx(); out.inputs = [TxIn(prevTxid: dep.txidWire, vout: 1)]
+                out.outputs = [TxOut(value: 98_940, script: Data([0x00, 0x14]) + Data(repeating: 0x5a, count: 20))]
+                spent.data.txs[out.txid] = WalletData.StoredTx(raw: out.serialized().hex, height: 926_004)
+                return [spent, loaded, ready]
+            }
             // Paid once: the vector's own deposit (100,000 sats at output 1), and a second wallet for the payment to go to.
             if let t = Data(hex: vaultDeposit).flatMap({ BitcoinTx($0) }) {
                 w.data.tip = 926_010; w.data.txs[t.txid] = WalletData.StoredTx(raw: vaultDeposit, height: 926_000); w.data.times[926_000] = 1_795_840_000

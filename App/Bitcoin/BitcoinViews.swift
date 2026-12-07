@@ -34,6 +34,60 @@ private func kindText(_ d: Descriptor) -> String {
 /// A vault has no key to draw: the Bitcoin B in a shield with an atom's orbits around it (the owner's design, 7 Dec 2026).
 private func kindIcon(_ d: Descriptor) -> String { d.isVault ? "BtcVault" : d.isAddressOnly ? "BtcKeyShield" : d.isMultisig ? "BtcKeyRing" : "BtcKey" }
 
+/// Where a quantum vault stands (7 Dec 2026, the owner: the card should show it): never paid into, a deposit on
+/// its way, holding its coin, opened by the KEY with the payment not yet sent, or spent.
+enum VaultState {
+    case ready, arriving, loaded, open, spent
+
+    init?(_ w: BitcoinWallet, _ v: WalletView?) {
+        guard w.parsed?.isVault == true, w.data.syncedAt > 0, let v else { return nil }
+        if v.rows.isEmpty { self = .ready }
+        else if v.coins.isEmpty { self = .spent }
+        else if w.vaultTx != nil { self = .open }
+        else if v.coins.contains(where: { $0.height == 0 }) { self = .arriving }
+        else { self = .loaded }
+    }
+    var word: String {
+        switch self {
+        case .ready: return "READY"
+        case .arriving: return "ARRIVING"
+        case .loaded: return "LOADED"
+        case .open: return "OPEN, NOT SENT"
+        case .spent: return "SPENT"
+        }
+    }
+    var line: String {
+        switch self {
+        case .ready: return "Empty. Takes one deposit."
+        case .arriving: return "A deposit is waiting for a block."
+        case .loaded: return "Holding its coin. Opens once."
+        case .open: return "The KEY has opened it. Send the payment now."
+        case .spent: return "Opened and spent. Do not pay into it again."
+        }
+    }
+    var tint: Color {
+        switch self {
+        case .ready, .arriving: return Brand.brass
+        case .loaded: return Brand.good
+        case .open: return Brand.danger
+        case .spent: return Brand.grey
+        }
+    }
+    var filled: Bool { self == .loaded || self == .open }
+}
+
+/// The vault's state as a small label: an outline while it is empty, filled once it holds a coin, grey when spent.
+struct VaultPill: View {
+    let state: VaultState
+    var body: some View {
+        Text(state.word).font(Brand.font(11, .bold)).tracking(1.4).foregroundStyle(state.tint).lineLimit(1).fixedSize()
+            .padding(.horizontal, 9).padding(.vertical, 4)
+            .background(state.filled ? state.tint.opacity(0.16) : Color.clear).clipShape(Capsule())
+            .overlay(Capsule().stroke(state.tint.opacity(state == .spent ? 0.5 : 0.9), lineWidth: 1))
+            .accessibilityLabel("Vault " + state.word.lowercased())
+    }
+}
+
 /// A symbol in its tile: one of the app's own (by asset name) or an SF Symbol.
 private struct IconTile: View {
     let name: String
@@ -76,7 +130,7 @@ struct BitcoinHome: View {
     /// The sample runs that open the first wallet's page.
     private static var sampleOpensWallet: Bool {
         let m: String = Demo.mode ?? ""
-        if m == "btc-only-wallet" || m == "btc-only-info" || m == "btc-receive" || m.hasPrefix("btc-vault") { return true }
+        if m == "btc-only-wallet" || m == "btc-only-info" || m == "btc-receive" || (m.hasPrefix("btc-vault") && m != "btc-vault-cards") { return true }
         return m.hasPrefix("btc-wallet") || m.hasPrefix("btc-send") || m.hasPrefix("btc-address")
     }
     @State private var open: UUID? = BitcoinHome.sampleOpensWallet ? BitcoinStore.shared.wallets.first?.id : nil
@@ -147,22 +201,30 @@ struct BitcoinHome: View {
 
     private func walletCard(_ w: BitcoinWallet) -> some View {
         let v = store.view(w)
+        // A vault's card says where it stands: ready, loaded, spent (7 Dec 2026).
+        let state: VaultState? = VaultState(w, v)
+        let spent: Bool = state == .spent
+        let edge: Color = state.map { $0.filled ? $0.tint.opacity(0.7) : Brand.line } ?? Brand.line
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
-                if let d = w.parsed { IconTile(name: kindIcon(d), size: 44) }
+                if let d = w.parsed { IconTile(name: kindIcon(d), size: 44, tint: spent ? Brand.grey : Brand.brass) }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(w.name).font(Brand.font(18, .bold)).foregroundStyle(Brand.ink).lineLimit(1)
+                    HStack(spacing: 8) {
+                        Text(w.name).font(Brand.font(18, .bold)).foregroundStyle(spent ? Brand.grey : Brand.ink).lineLimit(1)
+                        if let state { VaultPill(state: state) }
+                    }
                     Text(w.parsed.map(kindText) ?? "Unreadable wallet").font(Brand.small).foregroundStyle(Brand.grey).lineLimit(1).minimumScaleFactor(0.8)
                 }
                 Spacer()
                 Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(Brand.grey)
             }
-            BTCText(sats: v?.balance ?? 0, size: 24)
+            if !spent { BTCText(sats: v?.balance ?? 0, size: 24) }
+            if let state { Text(state.line).font(Brand.small).foregroundStyle(state == .open ? Brand.danger : Brand.grey).fixedSize(horizontal: false, vertical: true) }
             if w.data.syncedAt == 0 { Text("Not read from the server yet").font(Brand.small).foregroundStyle(Brand.faint) }
         }
         .padding(18).frame(maxWidth: .infinity, alignment: .leading)
         .background(Brand.card).clipShape(RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Brand.line, lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(edge, lineWidth: state?.filled == true ? 1.5 : 1))
     }
 }
 
@@ -464,6 +526,7 @@ struct WalletPage: View {
                 HStack(spacing: 10) {
                     IconTile(name: kindIcon(d), size: 36, ground: Brand.card)
                     Text(kindText(d)).font(Brand.small).foregroundStyle(Brand.grey).lineLimit(1).minimumScaleFactor(0.8)
+                    if let state = VaultState(w, v) { VaultPill(state: state) }
                 }
                 VStack(alignment: .leading, spacing: 4) {
                     BTCText(sats: v.balance)

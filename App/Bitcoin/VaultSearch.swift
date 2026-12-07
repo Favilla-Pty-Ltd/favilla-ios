@@ -210,18 +210,35 @@ enum VaultSearch {
         return nil
     }
 
-    static func run(_ start: VaultSpend, allowSlow: Bool = false, progress: @escaping (UInt64, Double) -> Void, cancelled: @escaping () -> Bool) throws -> Found {
+    /// Where a search has got to: the sequence number, how far through its locktimes, and the tries so far.
+    /// Kept with the wallet so a long search (level 88 is most of a day) carries on after an interruption.
+    struct Place: Codable, Equatable { var sequence: UInt32 = 1; var offset: UInt32 = 0; var tries: UInt64 = 0 }
+
+    /// How many tries a second this iPhone's chip does on this spend (after the check against the processor).
+    static func measure(_ spend: VaultSpend) throws -> Double {
+        guard let sieve = VaultSieve() else { throw Failure.noChip }
+        if let wrong = selfTest(sieve) { throw Failure.selfTest(wrong) }
+        var s = spend; s.sequence = VaultSpend.noRelative | 1
+        let k = s.kernel
+        guard sieve.run(k, base: VaultSpend.locktimeStart, count: 1 << 18) != nil else { throw Failure.chipStopped }     // the first run pays for setting up
+        let n = 1 << 23, t0 = Date()
+        guard sieve.run(k, base: VaultSpend.locktimeStart, count: n) != nil else { throw Failure.chipStopped }
+        return Double(n) / max(0.0005, Date().timeIntervalSince(t0))
+    }
+
+    /// `progress` is told the place reached and the rate of this run; `cancelled` is asked between batches.
+    static func run(_ start: VaultSpend, from: Place = Place(), allowSlow: Bool = false, progress: @escaping (Place, Double) -> Void, cancelled: @escaping () -> Bool) throws -> Found {
         let sieve = VaultSieve()
         if sieve == nil && !allowSlow { throw Failure.noChip }
         if let sieve, let wrong = selfTest(sieve) { throw Failure.selfTest(wrong) }
         let began = Date()
-        var tries: UInt64 = 0
+        var tries: UInt64 = from.tries
         var batch = 1 << 20
         var s = start
-        for sq in UInt32(1)..<(1 << 31) {
+        for sq in max(1, from.sequence)..<(1 << 31) {
             s.sequence = VaultSpend.noRelative | sq
             let k = s.kernel
-            var at: UInt32 = 0
+            var at: UInt32 = sq == from.sequence ? min(from.offset, VaultSpend.locktimeCount) : 0
             while at < VaultSpend.locktimeCount {
                 if cancelled() { throw Failure.cancelled }
                 let n = min(batch, Int(VaultSpend.locktimeCount - at))
@@ -242,7 +259,7 @@ enum VaultSearch {
                 let took = Date().timeIntervalSince(t0)
                 // Aim for about a third of a second a batch, so cancel and the progress line stay quick.
                 if sieve != nil { if took < 0.2 && batch < (1 << 24) { batch *= 2 } else if took > 0.6 && batch > (1 << 16) { batch /= 2 } }
-                progress(tries, Double(tries) / max(0.001, Date().timeIntervalSince(began)))
+                progress(Place(sequence: sq, offset: at, tries: tries), Double(tries - from.tries) / max(0.001, Date().timeIntervalSince(began)))
             }
         }
         throw Failure.nothing

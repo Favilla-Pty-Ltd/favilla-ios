@@ -5,6 +5,15 @@
 import Foundation
 import SwiftUI
 
+/// The payment a vault search is looking for, and the place it has reached.
+struct VaultSearchSave: Codable, Equatable {
+    var prev: Data, vout: UInt32, amount: UInt64
+    var outputs: [Out]
+    var place: VaultSearch.Place
+    struct Out: Codable, Equatable { var value: UInt64; var script: Data }
+    func spend(_ lock: VaultLock) -> VaultSpend? { VaultSpend(lock: lock, prev: prev, vout: vout, amount: amount, outputs: outputs.map { TxOut(value: $0.value, script: $0.script) }) }
+}
+
 struct BitcoinWallet: Codable, Identifiable, Equatable {
     var id = UUID()
     var name: String
@@ -16,6 +25,9 @@ struct BitcoinWallet: Codable, Identifiable, Equatable {
     /// the KEY's answer has passed every check.
     var vaultRequest: Data?
     var vaultTx: Data?
+    /// A vault search under way or interrupted (7 Dec 2026: level 88 takes most of a day): the payment being
+    /// searched for and how far it has got, so it carries on from there and never starts again from nothing.
+    var vaultSearch: VaultSearchSave?
     var parsed: Descriptor? { Descriptor(parse: descriptor) }
 }
 
@@ -118,7 +130,7 @@ final class BitcoinStore: ObservableObject {
         do { return (try VaultLock(fvpl: raw), nil) } catch let e as VaultLock.Problem {
             switch e {
             case .version: return (nil, "This vault is in a newer format than this app reads. Update Favilla, then scan it again.")
-            case .level: return (nil, "This vault is at a level this app does not take. The KEY makes level 80.")
+            case .level: return (nil, "This vault is at a level this app does not take. The KEY makes level 80 and level 88.")
             case .mismatch: return (nil, "The address does not match the lock the KEY showed, so nothing was taken. Scan it again; if it happens twice, do not use this vault.")
             default: return (nil, "The vault did not arrive whole. Scan it again from the start.")
             }
@@ -137,6 +149,10 @@ final class BitcoinStore: ObservableObject {
             default: return (nil, "The batch did not arrive whole. Scan it again from the start.")
             }
         } catch { return (nil, "The batch could not be read.") }
+    }
+
+    func setVaultSearch(_ id: UUID, _ save: VaultSearchSave?) {
+        if let i = wallets.firstIndex(where: { $0.id == id }), wallets[i].vaultSearch != save { wallets[i].vaultSearch = save; self.save() }
     }
 
     func setVault(_ id: UUID, request: Data?, tx: Data?) {
@@ -237,6 +253,7 @@ extension BitcoinStore {
         let out = await Task.detached { () -> String in
             do {
                 let f = try VaultSearch.run(sp, allowSlow: true, progress: { _, _ in }, cancelled: { false })
+                if VaultSieve() != nil, let rate = try? VaultSearch.measure(sp) { Bunker.log("vault search: \(Int(rate / 1_000_000)) million tries a second on this machine") }
                 let same = (Data(hex: BitcoinDemo.vaultDeposit).flatMap { try? f.spend.request(f.picks, deposit: $0) })?.hex == BitcoinDemo.vaultRequest
                 return "found locktime \(f.spend.locktime) after \(f.tries) tries in \(String(format: "%.1f", f.seconds)) s on \(f.chip); the request is the vector's: \(same ? "yes" : "NO")"
             } catch { return "FAILED \(error)" }

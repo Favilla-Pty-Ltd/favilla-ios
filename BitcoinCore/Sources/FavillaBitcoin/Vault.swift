@@ -14,7 +14,13 @@ public struct VaultLock: Equatable {
 
     public static let entries = 79, positions = 9, pinned = 4
     /// The length each position's opening must have, by level.
-    public static let layouts: [UInt8: [Int]] = [64: [58] + Array(repeating: 59, count: 8), 80: [56] + Array(repeating: 59, count: 8)]
+    public static let layouts: [UInt8: [Int]] = [64: [58] + Array(repeating: 59, count: 8), 72: [57] + Array(repeating: 59, count: 8),
+                                                 80: [56] + Array(repeating: 59, count: 8), 88: [55] + Array(repeating: 59, count: 8)]
+    /// The levels a KEY makes (firmware 7d098c9, 7 Dec 2026): 80, a phone's search in minutes, and 88, 256 times
+    /// the work. The owner picks it on the KEY, never the phone. 64 and 72 are test levels and never taken from a KEY.
+    public static let keyLevels: Set<UInt8> = [80, 88]
+    /// How many tries a search is expected to take at a level: 2^31.79 at 80, 256 times that at 88.
+    public static func expectedTries(level: UInt8) -> Double { pow(2.0, Double(level) - 48.21) }
     public static let length = 76 + entries * 20 + entries * 7
 
     public let level: UInt8
@@ -28,8 +34,8 @@ public struct VaultLock: Equatable {
     public let codes: [Int]
     public let serialized: Data
 
-    /// `levels`: the levels taken. The KEY makes level 80; 64 is only the public test vector's.
-    public init(fvpl raw: Data, levels: Set<UInt8> = [80]) throws {
+    /// `levels`: the levels taken. From a KEY, 80 or 88; 64 is only the public test vector's.
+    public init(fvpl raw: Data, levels: Set<UInt8> = VaultLock.keyLevels) throws {
         let b = [UInt8](raw)
         guard b.count >= 76, Array(b[0..<4]) == Array("FVPL".utf8) else { throw Problem.notALock }
         guard b[4] == 1 else { throw Problem.version }

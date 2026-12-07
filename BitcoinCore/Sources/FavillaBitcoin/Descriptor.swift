@@ -96,7 +96,7 @@ public struct Descriptor: Equatable {
         }
         t = t.replacingOccurrences(of: " ", with: "")
         if t.hasPrefix("fvpl("), t.hasSuffix(")") {
-            guard let raw = Data(hex: String(t.dropFirst(5).dropLast(1))), let lock = try? VaultLock(fvpl: raw, levels: [64, 80]) else { return nil }
+            guard let raw = Data(hex: String(t.dropFirst(5).dropLast(1))), let lock = try? VaultLock(fvpl: raw, levels: [64, 80, 88]) else { return nil }
             kind = .vault; keys = []; vault = lock
             return
         }

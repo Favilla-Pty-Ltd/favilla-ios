@@ -42,6 +42,9 @@ struct VaultSend: View {
     @State private var sentId: String?
     @State private var sureDiscard = false
     @State private var stop = StopFlag()
+    @State private var measuring = false
+    @State private var estimate: Estimate?            // a long search waits for the owner's START
+    struct Estimate { var spend: VaultSpend; var deposit: Data; var rate: Double }
 
     final class StopFlag { private let lock = NSLock(); private var on = false
         var isSet: Bool { lock.lock(); defer { lock.unlock() }; return on }
@@ -59,6 +62,9 @@ struct VaultSend: View {
         else if let raw = wallet.vaultTx, let req = wallet.vaultRequest, let kept = VaultSpend.read(lock: lock, request: req) { ready(kept.spend, raw) }
         else if let req = wallet.vaultRequest, let kept = VaultSpend.read(lock: lock, request: req) { show(kept.spend, whole(req, kept)) }
         else if searching { progress }
+        else if let e = estimate { confirm(e) }
+        else if measuring { Card { caps("Checking this iPhone"); ProgressView().tint(Brand.brass); small("Testing the graphics chip against the processor and timing it. A few seconds.") } }
+        else if let save = wallet.vaultSearch, let sp = save.spend(lock) { resume(save, sp) }
         else if let coin = view.coins.max(by: { $0.value < $1.value }) {
             if view.coins.count > 1 {
                 Card {
@@ -143,7 +149,8 @@ struct VaultSend: View {
         }
         if let p = problem { Text(p).font(Brand.small).foregroundStyle(Brand.danger).fixedSize(horizontal: false, vertical: true) }
         BrandButton(title: "FIND THE SPEND") { begin(coin) }.disabled(made == nil || coin.height == 0)
-        small("This iPhone then searches for a version of the payment the vault can sign: about four thousand million tries, a few minutes on a recent iPhone. Keep Favilla on the screen while it runs. After that the KEY checks it and you approve it there.")
+        small(lock.level >= 88 ? "This is a level 88 vault: the search is 256 times a level 80 one, most of a day on an iPhone. The app times this iPhone first and tells you how long to expect before it starts. After the search the KEY checks it and you approve it there."
+              : "This iPhone then searches for a version of the payment the vault can sign: about four thousand million tries, a few minutes on a recent iPhone. Keep Favilla on the screen while it runs. After that the KEY checks it and you approve it there.")
     }
 
     private func begin(_ coin: Coin) {
@@ -154,47 +161,122 @@ struct VaultSend: View {
         do { _ = try sp.request(Array(repeating: VaultSpend.Pick(entry: 0, sign: 1), count: VaultLock.positions), deposit: dep) }
         catch VaultSpend.Problem.tooBig { problem = "The deposit transaction is too big for the KEY to read (\(dep.count) bytes; about 3,800 is the most). This vault cannot be spent through the KEY as it stands. Nothing was searched."; return }
         catch { problem = "The deposit this iPhone holds does not match this coin (\(error)). Read from the server again, then try again. Nothing was searched."; return }
-        problem = nil; searching = true; tries = 0; perSecond = 0; stop.set(false)
+        // Time this iPhone first: level 88 is 256 times level 80, and the owner should know before starting.
+        problem = nil; measuring = true
+        Task.detached(priority: .userInitiated) {
+            let got: Result<Double, Error>
+            do { got = .success(try VaultSearch.measure(sp)) } catch { got = .failure(error) }
+            await MainActor.run {
+                measuring = false
+                switch got {
+                case .success(let rate):
+                    let e = Estimate(spend: sp, deposit: dep, rate: rate)
+                    if VaultLock.expectedTries(level: lock.level) / rate < 30 * 60 { start(sp, dep, from: VaultSearch.Place()) } else { estimate = e }
+                case .failure(let error): failed(error, number: lock.index)
+                }
+            }
+        }
+    }
+
+    private func span(_ seconds: Double) -> String {
+        if seconds < 90 { return "about a minute" }
+        if seconds < 90 * 60 { return "about \(Int((seconds / 60).rounded())) minutes" }
+        let h = seconds / 3600
+        return h < 10 ? String(format: "about %.1f hours", h) : "about \(Int(h.rounded())) hours"
+    }
+
+    private func failed(_ e: Error, number: UInt32) {
+        switch e as? VaultSearch.Failure {
+        case .cancelled?: problem = nil
+        case .noChip?: problem = "This iPhone's graphics chip could not be used, and the search is far too long without it. What the system said: " + VaultSieve.lastProblem
+        case .selfTest(let why)?: problem = "The search was not started: its check on this iPhone failed (" + why + "). Nothing was sent to the KEY."
+        case .chipStopped?: problem = "The search stopped because Favilla left the screen or the graphics chip was taken away. Where it had got to is kept: open Send again and tap CARRY ON."
+        default: problem = "No spend was found. Try again with a slightly different fee."
+        }
+        if let p = problem { Bunker.log("vault \(number): search stopped: \(p)") }
+    }
+
+    /// A long search: say how long, and what it needs, before it starts.
+    @ViewBuilder private func confirm(_ e: Estimate) -> some View {
+        let seconds: Double = VaultLock.expectedTries(level: lock.level) / max(1, e.rate)
+        Card {
+            caps("Level \(lock.level) · a long search")
+            strong("Expect " + span(seconds) + " on this iPhone")
+            small("Measured just now: \(Int(e.rate / 1_000_000)) million tries a second, and a level \(lock.level) search is about \(Int(VaultLock.expectedTries(level: lock.level) / 1_000_000_000)) thousand million tries. It can end much sooner or take a few times longer.")
+            small("The screen must stay on and Favilla must stay in front the whole time. Plug the iPhone in. If it is interrupted, where it had got to is kept and it carries on from there.")
+            if lock.level >= 88 { small("A computer's graphics card does a level 88 search in minutes. The KEY's makers suggest that for 88; this iPhone can do it, slowly.") }
+        }
+        summary(e.spend)
+        BrandButton(title: "START THE SEARCH") { estimate = nil; start(e.spend, e.deposit, from: VaultSearch.Place()) }
+        link("Not now") { estimate = nil }
+    }
+
+    /// A search that was interrupted: the same payment, carried on from where it stopped.
+    @ViewBuilder private func resume(_ save: VaultSearchSave, _ sp: VaultSpend) -> some View {
+        let expected: Double = VaultLock.expectedTries(level: lock.level)
+        Card {
+            caps("A search is waiting")
+            strong("\(save.place.tries) tries done")
+            ProgressView(value: min(1, Double(save.place.tries) / expected)).tint(Brand.brass)
+            small("It stopped part way. It carries on from there, for the same payment. Keep Favilla on the screen.")
+        }
+        summary(sp)
+        if let p = problem { Text(p).font(Brand.small).foregroundStyle(Brand.danger).fixedSize(horizontal: false, vertical: true) }
+        BrandButton(title: "CARRY ON") {
+            guard let dep = deposit(Data(save.prev.reversed()).hex) else { problem = "This iPhone does not hold the deposit transaction. Read from the server again (the round arrow), then try again."; return }
+            start(sp, dep, from: save.place)
+        }
+        Button(sureDiscard ? "Tap again to throw this search away" : "Throw this search away and choose again") {
+            if sureDiscard { store.setVaultSearch(wallet.id, nil); sureDiscard = false; problem = nil } else { sureDiscard = true }
+        }.font(Brand.font(15)).foregroundStyle(Brand.danger)
+        if sureDiscard { small("Nothing has been shown to the KEY, so this is safe. The tries done so far are lost.") }
+    }
+
+    final class Clock { var last = Date.distantPast }
+
+    private func start(_ sp: VaultSpend, _ dep: Data, from: VaultSearch.Place) {
+        problem = nil; searching = true; tries = from.tries; perSecond = 0; stop.set(false)
         UIApplication.shared.isIdleTimerDisabled = true
-        let flag = stop, id = wallet.id, number = lock.index
+        let flag = stop, id = wallet.id, number = lock.index, clock = Clock()
+        let save = VaultSearchSave(prev: sp.prev, vout: sp.vout, amount: sp.amount, outputs: sp.outputs.map { .init(value: $0.value, script: $0.script) }, place: from)
+        store.setVaultSearch(id, save)
+        let kept = save
         Task.detached(priority: .userInitiated) {
             let result: Result<VaultSearch.Found, Error>
             do {
-                result = .success(try VaultSearch.run(sp, allowSlow: Demo.mode != nil,
-                    progress: { t, r in Task { @MainActor in tries = t; perSecond = r } }, cancelled: { flag.isSet }))
+                result = .success(try VaultSearch.run(sp, from: from, allowSlow: Demo.mode != nil, progress: { place, r in
+                    Task { @MainActor in
+                        tries = place.tries; perSecond = r
+                        // Where it has got to is written down every 20 seconds, so an interruption costs little.
+                        if Date().timeIntervalSince(clock.last) > 20 { clock.last = Date(); var s = kept; s.place = place; store.setVaultSearch(id, s) }
+                    }
+                }, cancelled: { flag.isSet }))
             } catch { result = .failure(error) }
             await MainActor.run {
                 UIApplication.shared.isIdleTimerDisabled = false
                 searching = false
                 switch result {
                 case .success(let f):
-                    found = "Found after \(f.tries) tries in \(Int(f.seconds)) s (\(f.chip))."
-                    Bunker.log("vault \(number): spend found after \(f.tries) tries in \(Int(f.seconds)) s on \(f.chip)")
-                    if let req = try? f.spend.request(f.picks, deposit: dep) { store.setVault(id, request: req, tx: nil) }
+                    found = "Found after \(f.tries) tries; this run took \(Int(f.seconds)) s (\(f.chip))."
+                    Bunker.log("vault \(number) level \(lock.level): spend found after \(f.tries) tries, this run \(Int(f.seconds)) s on \(f.chip)")
+                    if let req = try? f.spend.request(f.picks, deposit: dep) { store.setVault(id, request: req, tx: nil); store.setVaultSearch(id, nil) }
                     else { problem = "The request could not be made from the deposit. Nothing was sent to the KEY." }
-                case .failure(let e):
-                    switch e as? VaultSearch.Failure {
-                    case .cancelled?: problem = nil
-                    case .noChip?: problem = "This iPhone's graphics chip could not be used, and the search is far too long without it. What the system said: " + VaultSieve.lastProblem
-                    case .selfTest(let why)?: problem = "The search was not started: its check on this iPhone failed (" + why + "). Nothing was sent to the KEY."
-                    case .chipStopped?: problem = "The graphics chip stopped part way. Try again with Favilla kept on the screen."
-                    default: problem = "No spend was found. Try again with a slightly different fee."
-                    }
-                    if let p = problem { Bunker.log("vault \(number): search stopped: \(p)") }
+                case .failure(let e): failed(e, number: number)
                 }
             }
         }
     }
 
     @ViewBuilder private var progress: some View {
-        let expected = 3_700_000_000.0
+        let expected: Double = VaultLock.expectedTries(level: lock.level)
+        let left: Double = perSecond > 0 ? max(0, expected - Double(tries)) / perSecond : 0
         Card {
-            caps("Searching")
+            caps("Searching · level \(lock.level)")
             strong("\(tries) tries")
             ProgressView(value: min(1, Double(tries) / expected)).tint(Brand.brass)
-            small(perSecond > 0 ? "\(Int(perSecond / 1_000_000)) million a second. A search usually takes about 3,700 million tries; it can be much shorter or a few times longer." : "Starting.")
-            small("Keep Favilla on the screen. Nothing has been sent to the KEY yet.")
-            link("Cancel") { stop.set(true) }
+            small(perSecond > 0 ? "\(Int(perSecond / 1_000_000)) million a second. " + (Double(tries) < expected ? span(left).prefix(1).uppercased() + span(left).dropFirst() + " left if it takes the usual number of tries; it can end sooner or run a few times longer." : "Past the usual number of tries; it can run a few times longer.") : "Starting.")
+            small("Keep Favilla on the screen. Where it has got to is kept as it goes. Nothing has been sent to the KEY yet.")
+            link("Stop for now") { stop.set(true) }
         }
     }
 
@@ -203,7 +285,7 @@ struct VaultSend: View {
     @ViewBuilder private func summary(_ sp: VaultSpend) -> some View {
         let paid: UInt64 = sp.outputs.reduce(0) { $0 + $1.value }
         Card {
-            caps("From vault \(lock.index)")
+            caps("From vault \(lock.index) · level \(lock.level)")
             ForEach(Array(sp.outputs.enumerated()), id: \.offset) { _, o in
                 VStack(alignment: .leading, spacing: 2) {
                     strong(btc(o.value))

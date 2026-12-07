@@ -24,7 +24,7 @@ private func label(_ s: String) -> some View { Text(s.uppercased()).font(Brand.l
 private func note(_ s: String) -> some View { Text(s).font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true) }
 
 private func kindText(_ d: Descriptor) -> String {
-    if let lock = d.vault { return "Quantum vault \(lock.index) · TEST" }
+    if let lock = d.vault { return "Quantum vault \(lock.index) · level \(lock.level) · TEST" }
     if d.isAddressOnly { return "Single sig (private) · KEY \(d.fingerprint.hex)" }
     return d.isMultisig ? "\(d.threshold) of \(d.keys.count) multisig" : "Single sig (xpub) · KEY \(d.fingerprint.hex)"
 }
@@ -1028,7 +1028,7 @@ struct WalletInfo: View {
                         Panel {
                             label("Quantum vault " + String(lock.index) + " · test")
                             Text(d.address(change: false, index: 0) ?? "").font(Brand.font(15, .semibold)).foregroundStyle(Brand.ink).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                            note("Level " + String(lock.level) + ". The address is locked by hashes of " + String(VaultLock.entries) + " secret numbers the KEY makes from its words, not by a key. This iPhone holds the public lock only: it rebuilt the address from it and checked the two match. It cannot spend. One deposit, opened once. Not reviewed yet.")
+                            note("Level " + String(lock.level) + (lock.level >= 88 ? " (256 times the forgery work of level 80, and 256 times the search to spend it)" : "") + ". The address is locked by hashes of " + String(VaultLock.entries) + " secret numbers the KEY makes from its words, not by a key. This iPhone holds the public lock only: it rebuilt the address from it and checked the two match. It cannot spend. One deposit, opened once. Not reviewed yet.")
                         }
                     } else {
                     Panel {
@@ -1040,6 +1040,12 @@ struct WalletInfo: View {
                     }
                     }
                     if d.isVault {
+                        // For the KEY's proof tool (firmware issue #115): the lock as kept, to copy.
+                        Panel {
+                            label("Public lock (for the proof)")
+                            note("It holds the top part of each of this vault's secrets: enough to search, not to spend. Share it only after the vault is spent.")
+                            Button("Copy the public lock") { UIPasteboard.general.string = wallet.descriptor }.font(Brand.font(15, .semibold)).foregroundStyle(Brand.brass)
+                        }
                     } else if let set = d.addresses {
                         Panel {
                             label("Addresses on this iPhone")

@@ -455,7 +455,20 @@ func vaultChecks() {
     check(d.address(change: false, index: 0) == q["address"] as? String, "vault: the address")
     check(d.scriptPubKey(change: false, index: 1) == nil && d.scriptPubKey(change: true, index: 0) == nil, "vault: one address only")
     check(Descriptor(parse: d.textWithChecksum) == d && d.isVault && !d.isAddressOnly && !d.isMultisig, "vault: kept and read back the same")
-    check(refused(raw, [80]) == .level, "vault: the test level is refused where only level 80 is taken")
+    check(refused(raw, VaultLock.keyLevels) == .level && (try? VaultLock(fvpl: raw)) == nil, "vault: the test level is refused where only a KEY's levels (80, 88) are taken")
+    // Level 88 (firmware 7d098c9): the same lock at 88 has its own script (the first length is 55) and so its own address.
+    for level in [UInt8(80), 88] {
+        var at = [UInt8](raw); at[5] = level
+        check(refused(Data(at), VaultLock.keyLevels) == .mismatch, "vault: level \(level) with level 64's program is refused")
+        let made = VaultLock.script(commitments: lock.commitments, pub: lock.pub, layout: VaultLock.layouts[level] ?? [])
+        at.replaceSubrange(10..<42, with: [UInt8](Hash.sha256(made.script)))
+        let l2 = try? VaultLock(fvpl: Data(at))
+        check(l2?.level == level && l2?.script.count == lock.script.count && l2?.program != lock.program && l2?.codes == lock.codes, "vault: a level \(level) lock is taken from a KEY, with its own address")
+        if let l2, let d2 = Descriptor(parse: Descriptor(vault: l2).textWithChecksum), let sp2 = VaultSpend(lock: l2, prev: Data(repeating: 1, count: 32), vout: 0, amount: 50_000, outputs: [TxOut(value: 48_000, script: Data([0x00, 0x14]) + Data(repeating: 2, count: 20))]) {
+            check(d2.vault?.level == level && sp2.kernel.shift == UInt32(level == 80 ? 32 : 24), "vault: a level \(level) vault is kept, and its sieve is set for its first length")
+        } else { check(false, "vault: a level \(level) vault is kept and searched") }
+    }
+    check(abs(VaultLock.expectedTries(level: 80) - 3.71e9) < 0.05e9 && abs(VaultLock.expectedTries(level: 88) / VaultLock.expectedTries(level: 80) - 256) < 0.001, "vault: the expected tries at 80 and 88")
     check(refused(raw.dropLast()) == .length && refused(raw + Data([0])) == .length, "vault: a short or long lock is refused")
     var b = [UInt8](raw); b[4] = 2
     check(refused(Data(b)) == .version, "vault: another version is refused")

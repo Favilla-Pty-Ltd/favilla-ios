@@ -175,6 +175,7 @@ struct BitcoinHome: View {
                         }.tint(Brand.brassFill)
                         note("Best effort: iOS decides when a closed app may check, often hours apart, so a notification can be late. This iPhone asks your Electrum server itself; no other server watches your addresses. The notification names the wallet, never an amount.")
                     }
+                    ComputerPanel()
                     CurrencyPanel()
                 }
                 .padding(20)
@@ -191,7 +192,9 @@ struct BitcoinHome: View {
             .sheet(isPresented: $showServer) { ServerSheet() }
         }
         .tint(Brand.brass)
-        .task { if Demo.mode == "btc-live" { await store.liveCheck() }; if Demo.mode == "btc-vault-search" { await store.vaultSearchCheck() } }
+        .task { if Demo.mode == "btc-live" { await store.liveCheck() }; if Demo.mode == "btc-vault-search" { await store.vaultSearchCheck() }
+            // The sample run of a job sent over the Nostr link: the computer's status line, as the vault page words it.
+            if Demo.mode == "btc-vault-nostr", let w = store.wallets.first { VaultNostr.shared.line[w.id] = "Computer: 1.2 billion tries, 0.85 billion a second." } }
         // Live updates run while BITCOIN is on the screen and the app is in front (firmware issue #118).
         .onAppear { BitcoinLive.shared.start() }
         .onDisappear { BitcoinLive.shared.stop() }
@@ -252,6 +255,71 @@ struct CurrencyPanel: View {
                  : "The price comes from mempool.space's public price list. The request names no wallet and no address.")
         }
         .task { await store.refreshPrice() }
+    }
+}
+
+// MARK: - The computer a vault's search can go to (firmware issue #120, VaultNostr)
+
+struct ComputerPanel: View {
+    @ObservedObject private var nostr = VaultNostr.shared
+    @State private var scanning = false
+    @State private var relays = false
+    @State private var problem: String?
+
+    var body: some View {
+        Panel {
+            label("Your computer")
+            if let pc = nostr.computer {
+                Text("Linked to " + VaultLink.short(pc)).font(Brand.font(16, .semibold)).foregroundStyle(Brand.ink)
+                note("A quantum vault's REMOTE search sends its job there over Nostr, and the answer comes back by itself.")
+                Button("Unlink") { nostr.unlink(); problem = nil }.font(Brand.font(15, .semibold)).foregroundStyle(Brand.danger)
+            } else {
+                Text("No computer linked").font(Brand.font(16, .semibold)).foregroundStyle(Brand.ink)
+                note("For a quantum vault's REMOTE search. On the computer: the Favilla vault page in Chrome, This is my computer: search for a phone. It shows a link code: scan it here once.")
+                HStack(spacing: 18) {
+                    Button("Scan its link code") { problem = nil; scanning = true }.font(Brand.font(15, .semibold)).foregroundStyle(Brand.brass)
+                    Button("Paste") { if let s = UIPasteboard.general.string { problem = nostr.link(s) } }.font(Brand.font(15, .semibold)).foregroundStyle(Brand.brass)
+                }
+            }
+            if let p = problem { Text(p).font(Brand.small).foregroundStyle(Brand.danger).fixedSize(horizontal: false, vertical: true) }
+            if let me = nostr.me { note("This iPhone is " + VaultLink.short(me) + ".") }
+            Button("Relays (\(nostr.relays.count))") { relays = true }.font(Brand.font(15, .semibold)).foregroundStyle(Brand.brass)
+        }
+        .onAppear { nostr.resume() }
+        .fullScreenCover(isPresented: $scanning) {
+            QRScanner(hint: "Hold the iPhone on the computer's link code.", onResult: { s in
+                scanning = false
+                if case .text(let t) = s { problem = nostr.link(t) } else { problem = "That is not a link code. Scan the one the computer shows under Link code." }
+            }, onCancel: { scanning = false })
+        }
+        .sheet(isPresented: $relays) { RelaysSheet() }
+    }
+}
+
+struct RelaysSheet: View {
+    @ObservedObject private var nostr = VaultNostr.shared
+    @Environment(\.dismiss) private var dismiss
+    @State private var text = ""
+    @State private var problem: String?
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack { Text("Relays").font(Brand.headline).foregroundStyle(Brand.ink); Spacer(); Button("Close") { dismiss() }.foregroundStyle(Brand.grey) }
+                note("A vault's job and the computer's answer go through these Nostr relays, sealed and gift-wrapped (NIP-44, NIP-59): a relay sees only that a message is for a link code, not who sent it or what is in it. The computer's vault page must use at least one of the same relays.")
+                Panel {
+                    label("One per line")
+                    TextEditor(text: $text).font(Brand.body).foregroundStyle(Brand.ink).frame(minHeight: 120).scrollContentBackground(.hidden)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    if let p = problem { Text(p).font(Brand.small).foregroundStyle(Brand.danger) }
+                }
+                BrandButton(title: "SAVE") { if let why = nostr.setRelays(text) { problem = why } else { dismiss() } }
+                BrandButton(title: "THE DEFAULT RELAYS", filled: false) { nostr.defaultRelays(); text = nostr.relays.joined(separator: "\n") }
+            }
+            .padding(20)
+        }
+        .background(Brand.bg.ignoresSafeArea())
+        .onAppear { text = nostr.relays.joined(separator: "\n") }
     }
 }
 
@@ -459,7 +527,7 @@ struct WalletPage: View {
     @ObservedObject private var store = BitcoinStore.shared
     @Environment(\.dismiss) private var dismiss
     enum Tab: String, CaseIterable { case history = "History", receive = "Receive", send = "Send", coins = "Coins" }
-    @State private var tab: Tab = (Demo.mode == "btc-receive" || Demo.mode == "btc-vault" || Demo.mode?.hasPrefix("btc-address") == true) ? .receive : (Demo.mode?.hasPrefix("btc-send") == true || Demo.mode == "btc-vault-send" || Demo.mode == "btc-vault-sign" || Demo.mode == "btc-vault-job") ? .send : Demo.mode == "btc-wallet-coins" ? .coins : .history
+    @State private var tab: Tab = (Demo.mode == "btc-receive" || Demo.mode == "btc-vault" || Demo.mode?.hasPrefix("btc-address") == true) ? .receive : (Demo.mode?.hasPrefix("btc-send") == true || Demo.mode == "btc-vault-send" || Demo.mode == "btc-vault-sign" || Demo.mode == "btc-vault-job" || Demo.mode == "btc-vault-remote" || Demo.mode == "btc-vault-nostr") ? .send : Demo.mode == "btc-wallet-coins" ? .coins : .history
     @State private var chosen = Set<String>()         // coin control: empty means every coin
     @State private var showInfo = Demo.mode == "btc-wallet-info" || Demo.mode == "btc-only-info"
     @State private var receiveIndex: UInt32?

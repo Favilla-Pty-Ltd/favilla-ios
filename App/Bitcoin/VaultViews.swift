@@ -10,6 +10,10 @@
 // job ("FVSJ": the public lock and this payment) is shown as a moving code, the computer's small answer ("FVSR")
 // is scanned and checked against this iPhone's own payment (VaultSpend.taking), and the request is then made here
 // exactly as after the iPhone's own search. The computer never sees an opening.
+//
+// FIND THE SPEND is two equal choices (7 Dec 2026, the owner, as the vault page): LOCAL (this iPhone) and REMOTE
+// (the owner's computer). REMOTE asks first how the job goes: the NOSTR LINK (VaultNostr: sent sealed to the
+// linked computer, the answer comes back by itself) or a QR CODE (the moving code, then SCAN THE COMPUTER'S ANSWER).
 import SwiftUI
 
 private struct Card<Content: View>: View {
@@ -17,6 +21,29 @@ private struct Card<Content: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) { content }
             .padding(16).frame(maxWidth: .infinity, alignment: .leading).background(Brand.card).clipShape(RoundedRectangle(cornerRadius: 14))
+    }
+}
+/// One of two equal choices side by side (FIND THE SPEND: LOCAL or REMOTE; SEND THE JOB: NOSTR LINK or QR CODE).
+private struct Choice: View {
+    let title: String
+    let line: String
+    var filled = true
+    let action: () -> Void
+    @Environment(\.isEnabled) private var enabled
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 4) {
+                Text(title).font(Brand.button).tracking(2)
+                Text(line).font(Brand.font(12)).opacity(0.85).multilineTextAlignment(.center).lineLimit(2).minimumScaleFactor(0.8)
+            }
+            .padding(.horizontal, 8)
+            .frame(maxWidth: .infinity, minHeight: 66)
+            .foregroundStyle(filled ? Brand.onBrass : Brand.brass)
+            .background(filled ? Brand.brassFill : Brand.card)
+            .overlay(RoundedRectangle(cornerRadius: 12).stroke(filled ? Color.clear : Brand.brass, lineWidth: 1.5))
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .opacity(enabled ? 1 : 0.35)
+        }.buttonStyle(.plain)
     }
 }
 private func caps(_ s: String) -> some View { Text(s.uppercased()).font(Brand.label).tracking(2).foregroundStyle(Brand.grey) }
@@ -31,6 +58,8 @@ struct VaultSend: View {
     let view: WalletView
     var onSent: () -> Void
     @ObservedObject private var store = BitcoinStore.shared
+    @ObservedObject private var nostr = VaultNostr.shared
+    @State private var scanningLink = false
 
     @State private var address = ""
     @State private var whole = true
@@ -64,6 +93,10 @@ struct VaultSend: View {
     }
 
     var body: some View {
+        Group { content }.onAppear { nostr.resume() }
+    }
+
+    @ViewBuilder private var content: some View {
         if let id = sentId { sent(id) }
         else if let raw = wallet.vaultTx, let req = wallet.vaultRequest, let kept = VaultSpend.read(lock: lock, request: req) { ready(kept.spend, raw) }
         else if let req = wallet.vaultRequest, let kept = VaultSpend.read(lock: lock, request: req) { show(kept.spend, whole(req, kept)) }
@@ -156,14 +189,13 @@ struct VaultSend: View {
             small("The fee is final. The KEY's openings commit to the whole payment, so it cannot be raised later. Choose it with care.")
         }
         if let p = problem { Text(p).font(Brand.small).foregroundStyle(Brand.danger).fixedSize(horizontal: false, vertical: true) }
-        BrandButton(title: "FIND THE SPEND") { begin(coin) }.disabled(made == nil || coin.height == 0)
-        if made != nil && coin.height != 0 {
-            link("Search on my computer") { if let got = prepare(coin) { hand(got.spend, place: VaultSearch.Place()) } }
-            small(lock.level >= 88 ? "A computer's graphics card does a level 88 search in under an hour. The computer gets the vault's public lock and this payment, nothing secret."
-                  : "Or let a computer's graphics card do the search. The computer gets the vault's public lock and this payment, nothing secret.")
-        }
-        small(lock.level >= 88 ? "This is a level 88 vault: the search is 256 times a level 80 one, most of a day on an iPhone. The app times this iPhone first and tells you how long to expect before it starts. After the search the KEY checks it and you approve it there."
-              : "This iPhone then searches for a version of the payment the vault can sign: about four thousand million tries, a few minutes on a recent iPhone. Keep Favilla on the screen while it runs. After that the KEY checks it and you approve it there.")
+        caps("Find the spend")
+        HStack(spacing: 10) {
+            Choice(title: "LOCAL", line: "On this iPhone") { begin(coin) }
+            Choice(title: "REMOTE", line: "On my computer", filled: false) { if let got = prepare(coin) { hand(got.spend, place: VaultSearch.Place()) } }
+        }.disabled(made == nil || coin.height == 0)
+        small(lock.level >= 88 ? "Level 88 is 256 times a level 80 search: most of a day on an iPhone (it is timed first, and you are told before it starts), under an hour on a computer's graphics card. Either way the KEY then checks the spend and you approve it there."
+              : "About four thousand million tries: a few minutes on a recent iPhone, less on a computer's graphics card. Either way the KEY then checks the spend and you approve it there.")
     }
 
     /// The payment from the form, and its deposit, checked as the KEY will check them, before any search here or elsewhere.
@@ -266,12 +298,88 @@ struct VaultSend: View {
 
     /// The job for the owner's computer, and its answer. The payment is the kept one; nothing the computer says is trusted.
     @ViewBuilder private func computer(_ save: VaultSearchSave, _ sp: VaultSpend) -> some View {
+        if save.via == nil { remoteChoice(save, sp) }
+        else if save.via == "nostr" { remoteNostr(save, sp) }
+        else { remoteQR(save, sp) }
+    }
+
+    /// REMOTE, first: how the job goes to the computer.
+    @ViewBuilder private func remoteChoice(_ save: VaultSearchSave, _ sp: VaultSpend) -> some View {
+        Card {
+            caps("Find the spend · remote · level \(lock.level)")
+            small("The computer gets the vault's public lock and this payment, nothing secret. It never sees the openings, and this iPhone checks its answer before the KEY sees anything.")
+        }
+        caps("Send the job")
+        HStack(spacing: 10) {
+            Choice(title: "NOSTR LINK", line: nostr.computer.map { "To " + VaultLink.short($0) } ?? "Link the computer first") { via(save, "nostr", sp) }
+            Choice(title: "QR CODE", line: "The computer's camera reads it", filled: false) { via(save, "qr", sp) }
+        }
+        summary(sp)
+        remoteExits(save)
+    }
+
+    private func via(_ save: VaultSearchSave, _ v: String, _ sp: VaultSpend) {
+        var s = save; s.via = v; store.setVaultSearch(wallet.id, s)
+        if v == "nostr", nostr.computer != nil, nostr.pending?.wallet != wallet.id { Task { await nostr.send(job: sp.job(), wallet: wallet.id) } }
+    }
+
+    /// Search on this iPhone instead, or throw the job away: either way the computer's answer is no longer waited for.
+    @ViewBuilder private func remoteExits(_ save: VaultSearchSave) -> some View {
+        link("Search on this iPhone instead") { var s = save; s.computer = nil; s.via = nil; problem = nil; nostr.forget(wallet: wallet.id); store.setVaultSearch(wallet.id, s) }
+        Button(sureDiscard ? "Tap again to throw this job away" : "Throw this job away and choose again") {
+            if sureDiscard { nostr.forget(wallet: wallet.id); store.setVaultSearch(wallet.id, nil); sureDiscard = false; problem = nil } else { sureDiscard = true }
+        }.font(Brand.font(15)).foregroundStyle(Brand.danger)
+        if sureDiscard { small("Nothing has been shown to the KEY, so this is safe. An answer the computer finds for this job will not fit a different payment.") }
+    }
+
+    /// REMOTE over the Nostr link: sent sealed to the linked computer; its status and answer come back by themselves.
+    @ViewBuilder private func remoteNostr(_ save: VaultSearchSave, _ sp: VaultSpend) -> some View {
+        Card {
+            caps("Sent over the Nostr link · level \(lock.level)")
+            if let pc = nostr.computer {
+                small("To " + VaultLink.short(pc) + ". The computer searches as soon as it arrives and sends the answer back here by itself. Keep Favilla open.")
+                if let l = nostr.line[wallet.id] { strong(l) }
+                link("Send it again") { Task { await nostr.send(job: sp.job(), wallet: wallet.id) } }
+            } else {
+                small("Link the computer once: on it, open the Favilla vault page in Chrome and choose This is my computer: search for a phone. Then scan the link code it shows, or paste it.")
+                HStack(spacing: 18) {
+                    link("Scan its link code") { problem = nil; scanningLink = true }
+                        .fullScreenCover(isPresented: $scanningLink) {
+                            QRScanner(hint: "Hold the iPhone on the computer's link code.", onResult: { s in
+                                scanningLink = false
+                                if case .text(let t) = s { linkTo(t, sp) } else { problem = "That is not a link code. Scan the one the computer shows under Link code." }
+                            }, onCancel: { scanningLink = false })
+                        }
+                    link("Paste") { if let s = UIPasteboard.general.string { linkTo(s, sp) } }
+                }
+            }
+            if let me = nostr.me { small("This iPhone is " + VaultLink.short(me) + " (the computer shows it with the job).") }
+        }
+        if let t = nostr.trouble[wallet.id] { Text(t).font(Brand.small).foregroundStyle(Brand.danger).fixedSize(horizontal: false, vertical: true) }
+        if let p = problem { Text(p).font(Brand.small).foregroundStyle(Brand.danger).fixedSize(horizontal: false, vertical: true) }
+        summary(sp)
+        link("Send it by QR code instead") { var s = save; s.via = "qr"; store.setVaultSearch(wallet.id, s) }
+        link("Scan the computer's answer") { problem = nil; scanningComputer = true }
+            .fullScreenCover(isPresented: $scanningComputer) {
+                QRScanner(hint: "Hold the iPhone on the computer's answer code.", onResult: { s in scanningComputer = false; nostr.forget(wallet: wallet.id); computerAnswer(s, sp) }, onCancel: { scanningComputer = false })
+            }
+        remoteExits(save)
+    }
+
+    private func linkTo(_ code: String, _ sp: VaultSpend) {
+        if let why = nostr.link(code) { problem = why; return }
+        problem = nil
+        Task { await nostr.send(job: sp.job(), wallet: wallet.id) }
+    }
+
+    /// REMOTE by QR code: the moving code, then the computer's answer scanned.
+    @ViewBuilder private func remoteQR(_ save: VaultSearchSave, _ sp: VaultSpend) -> some View {
         let job = sp.job()
         AnimatedQR(make: { n in UREncoder(type: "bytes", cbor: URCBOR.bytes(job).encoded(), maxFragment: n) }, maxFrames: VaultSpend.keyPartsMax, plainOnly: true)
         Card {
             caps("Search on my computer · level \(lock.level)")
-            small("1. On the computer, open the Favilla vault page in Chrome and choose Search for my phone.")
-            small("2. Let the computer's camera read this moving code (or film this screen and give it the video).")
+            small("1. On the computer, open the Favilla vault page in Chrome and choose This is my computer: search for a phone.")
+            small("2. Tap SCAN A PHONE'S JOB there and let its camera read this moving code (or film this screen and give it the video).")
             small("3. The computer searches on its graphics card and then shows one small code: its answer.")
             small("4. Here, tap SCAN THE COMPUTER'S ANSWER.")
         }
@@ -286,11 +394,8 @@ struct VaultSend: View {
             .fullScreenCover(isPresented: $scanningComputer) {
                 QRScanner(hint: "Hold the iPhone on the computer's answer code.", onResult: { s in scanningComputer = false; computerAnswer(s, sp) }, onCancel: { scanningComputer = false })
             }
-        link("Search on this iPhone instead") { var s = save; s.computer = nil; problem = nil; store.setVaultSearch(wallet.id, s) }
-        Button(sureDiscard ? "Tap again to throw this job away" : "Throw this job away and choose again") {
-            if sureDiscard { store.setVaultSearch(wallet.id, nil); sureDiscard = false; problem = nil } else { sureDiscard = true }
-        }.font(Brand.font(15)).foregroundStyle(Brand.danger)
-        if sureDiscard { small("Nothing has been shown to the KEY, so this is safe. An answer the computer finds for this job will not fit a different payment.") }
+        link("Send it over Nostr instead") { via(save, "nostr", sp) }
+        remoteExits(save)
     }
 
     /// The computer's answer: checked before anything else, and only then the request is made and kept, as after a search here.

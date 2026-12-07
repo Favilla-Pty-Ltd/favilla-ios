@@ -13,6 +13,8 @@ struct VaultSearchSave: Codable, Equatable {
     /// The owner chose "Search on my computer" (firmware issue #120): the job for this payment is shown as a code and
     /// the computer's answer is waited for. The payment is fixed here, so the answer is checked against it and no other.
     var computer: Bool?
+    /// How the job goes to the computer (7 Dec 2026): "nostr" (the Nostr link, VaultNostr) or "qr" (a moving code); nil until chosen.
+    var via: String?
     struct Out: Codable, Equatable { var value: UInt64; var script: Data }
     func spend(_ lock: VaultLock) -> VaultSpend? { VaultSpend(lock: lock, prev: prev, vout: vout, amount: amount, outputs: outputs.map { TxOut(value: $0.value, script: $0.script) }) }
 }
@@ -319,8 +321,10 @@ enum BitcoinDemo {
             }
             w.data.receiveUsed = 1; w.data.syncedAt = 1_795_910_000
             if Demo.mode == "btc-vault-sign" { w.vaultRequest = Data(hex: vaultRequest) }
-            if Demo.mode == "btc-vault-job", let l = v.vault, let k = Data(hex: vaultRequest).flatMap({ VaultSpend.read(lock: l, request: $0) }) {
+            if ["btc-vault-job", "btc-vault-remote", "btc-vault-nostr"].contains(Demo.mode ?? ""), let l = v.vault, let k = Data(hex: vaultRequest).flatMap({ VaultSpend.read(lock: l, request: $0) }) {
                 w.vaultSearch = VaultSearchSave(prev: k.spend.prev, vout: k.spend.vout, amount: k.spend.amount, outputs: k.spend.outputs.map { .init(value: $0.value, script: $0.script) }, place: VaultSearch.Place(), computer: true)
+                // The three REMOTE pages: the choice of how the job goes, sent over the Nostr link, and the moving code.
+                w.vaultSearch?.via = Demo.mode == "btc-vault-job" ? "qr" : Demo.mode == "btc-vault-nostr" ? "nostr" : nil
             }
             return [w] + (Descriptor(parse: single).map { [BitcoinWallet(name: "Favilla KEY", descriptor: $0.textWithChecksum)] } ?? [])
         }

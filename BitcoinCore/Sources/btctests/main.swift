@@ -595,7 +595,93 @@ func vaultSpendChecks() {
     let shifted = [TxOut(value: outputs[0].value - 1, script: outputs[0].script), TxOut(value: outputs[1].value + 1, script: outputs[1].script)]
     refused("an answer for another payment", .doesNotOpen, on: VaultSpend(lock: lock, prev: prev, vout: sp.vout, amount: sp.amount, outputs: shifted)) { _ in }
 }
+
+/// The vault's Nostr link (firmware issue #120): the vault page's own vectors, Vectors/link_vectors.json (firmware
+/// harness/pqsb_split/link_vectors.json, made with nostr-tools 2.26.0 by web/make_link_vectors.js). Test keys only.
+func vaultLinkChecks() {
+    let L = json(args[1] + "/link_vectors.json")
+    guard let keys = L["keys"] as? [String: [String: String]], let phone = keys["phone"], let computer = keys["computer"],
+          let phoneSk = Data(hex: phone["sk"] ?? ""), let pcSk = Data(hex: computer["sk"] ?? ""),
+          let phonePk = Data(hex: phone["pk"] ?? ""), let pcPk = Data(hex: computer["pk"] ?? "") else { check(false, "link: the vectors are there"); return }
+    let pending = (L["rules"] as? [String: Any])?["pending_job_id"] as? String ?? ""
+
+    // keys and link codes
+    check(Secp256k1.xonly(secret: phoneSk) == phonePk && Secp256k1.xonly(secret: pcSk) == pcPk, "link: the public keys from the secret keys")
+    check(VaultLink.npub(pcPk) == computer["npub"] && VaultLink.npub(phonePk) == phone["npub"], "link: the npubs")
+    check(VaultLink.parse(code: "nostr:" + (computer["npub"] ?? "")) == pcPk, "link: a link code read as nostr:npub...")
+    check(VaultLink.parse(code: computer["pk"] ?? "") == pcPk, "link: a link code read as 64 hex")
+    check(VaultLink.parse(code: "npub1notacode") == nil, "link: a bad link code is refused")
+
+    // BIP-340, with the vectors' aux: exactly the page's signatures
+    for (i, s) in (L["bip340"] as? [[String: String]] ?? []).enumerated() {
+        guard let sk = Data(hex: s["sk"] ?? ""), let pk = Data(hex: s["pk"] ?? ""), let msg = Data(hex: s["msg"] ?? ""),
+              let aux = Data(hex: s["aux"] ?? ""), let sig = Data(hex: s["sig"] ?? "") else { check(false, "link: BIP-340 vector \(i) reads"); continue }
+        check(Secp256k1.xonly(secret: sk) == pk, "link: BIP-340 \(i): the public key")
+        check(Secp256k1.schnorrSign(secret: sk, message: msg, aux: aux) == sig, "link: BIP-340 \(i): the signature, byte for byte")
+        check(Secp256k1.schnorrVerify(pub: pk, message: msg, sig: sig), "link: BIP-340 \(i): it verifies")
+        var bad = [UInt8](sig); bad[63] ^= 1
+        check(!Secp256k1.schnorrVerify(pub: pk, message: msg, sig: Data(bad)), "link: BIP-340 \(i): a changed signature is refused")
+    }
+
+    // NIP-44 v2, with the vectors' nonces: exactly the page's payloads
+    let n44 = L["nip44"] as? [String: Any] ?? [:]
+    let ck = Data(hex: n44["conversation_key_phone_computer"] as? String ?? "")
+    check(ck != nil && Nip44.conversationKey(secret: phoneSk, pub: pcPk) == ck && Nip44.conversationKey(secret: pcSk, pub: phonePk) == ck,
+          "link: NIP-44: the conversation key, the same from both sides")
+    let payloads = n44["payloads"] as? [[String: String]] ?? []
+    for p in payloads {
+        let name = p["name"] ?? "?"
+        guard let key = ck, let nonce = Data(hex: p["nonce"] ?? ""), let pt = p["plaintext"], let payload = p["payload"] else { check(false, "link: NIP-44 vector reads (\(name))"); continue }
+        check((try? Nip44.encrypt(pt, conversationKey: key, nonce: nonce)) == payload, "link: NIP-44 \(name): encrypts byte for byte (\(pt.utf8.count) bytes)")
+        check((try? Nip44.decrypt(payload, conversationKey: key)) == pt, "link: NIP-44 \(name): decrypts")
+        var cut = payload; cut.removeLast(4)
+        check((try? Nip44.decrypt(cut, conversationKey: key)) == nil, "link: NIP-44 \(name): a cut payload is refused")
+    }
+
+    // the frozen gift wraps: what each side takes, and what it refuses or ignores
+    for g in L["gift_wraps"] as? [[String: Any]] ?? [] {
+        let name = g["name"] as? String ?? "?"
+        guard let ev = g["event"].flatMap({ LinkEvent(object: $0) }), let to = g["recipient"] as? String, let take = g["take"] as? Bool else { check(false, "link: wrap vector reads (\(name))"); continue }
+        check(ev.idHolds && ev.signatureHolds, "link: the wrap's own id and signature hold (\(name))")
+        if to == "phone" {
+            let got = VaultLink.take(wrap: ev, secret: phoneSk, computer: pcPk, id: pending)
+            check((got != nil) == take, "link: the phone \(take ? "takes" : "does not take") it (\(name))")
+            if take, let want = g["content"] as? String {
+                let opened = GiftWrap.unwrap(ev, secret: phoneSk)
+                check(opened?.rumor.content == want && opened?.sender == pcPk.hex, "link: its content and its sender (\(name))")
+            }
+        } else {
+            let opened = GiftWrap.unwrap(ev, secret: pcSk)
+            let fromPhone: Bool = opened?.sender == phonePk.hex && opened?.rumor.kind == VaultLink.kind
+            check(fromPhone == take, "link: the computer opens it (\(name))")
+            if take, let want = g["content"] as? String { check(opened?.rumor.content == want, "link: its content (\(name))") }
+        }
+    }
+
+    // the vault: the job message is the page's byte for byte, and the answer over Nostr makes the vector's request
+    let q = json(args[1] + "/pqsb.json")
+    guard let lock = Data(hex: q["fvpl_hex"] as? String ?? "").flatMap({ try? VaultLock(fvpl: $0, levels: [64]) }), let f = q["funding"] as? [String: Any],
+          let prev = Data(hex: f["txid_internal_hex"] as? String ?? ""), let outs = q["outputs"] as? [[String: Any]] else { check(false, "link: pqsb.json is there"); return }
+    let outputs = outs.map { TxOut(value: UInt64($0["value"] as? Int ?? 0), script: Data(hex: $0["spk_hex"] as? String ?? "") ?? Data()) }
+    guard let sp = VaultSpend(lock: lock, prev: prev, vout: UInt32(f["vout"] as? Int ?? 0), amount: UInt64(f["amount"] as? Int ?? 0), outputs: outputs) else { check(false, "link: the spend is made"); return }
+    let jobText = payloads.first(where: { $0["name"] == "job" })?["plaintext"]
+    check(VaultLink.jobContent(id: pending, job: sp.job()) == jobText, "link: the job message is the page's, byte for byte")
+    guard let at = payloads.first(where: { $0["name"] == "answer" })?["plaintext"],
+          let o = (try? JSONSerialization.jsonObject(with: Data(at.utf8))) as? [String: Any], let ans = Data(hex: o["ans"] as? String ?? "") else { check(false, "link: the answer vector reads"); return }
+    var made: Data?
+    if let t = try? sp.taking(searchAnswer: ans) { made = try? t.spend.request(t.picks, deposit: Data(hex: f["tx_hex"] as? String ?? "") ?? Data()) }
+    check(made != nil && made?.hex == (q["fvps_hex"] as? String), "link: the answer over Nostr makes the vector's FVPS v2 byte for byte")
+
+    // a wrap made here opens with the computer's key, and only with it
+    if let w = VaultLink.jobWrap(id: pending, job: sp.job(), secret: phoneSk, computer: pcPk, now: 1_765_000_000) {
+        let opened = GiftWrap.unwrap(w, secret: pcSk)
+        check(opened?.sender == phonePk.hex && opened?.rumor.kind == VaultLink.kind && opened?.rumor.content == jobText, "link: a job wrapped here opens with the computer's key")
+        check(GiftWrap.unwrap(w, secret: phoneSk) == nil, "link: and not with the phone's own key")
+        check(w.idHolds && w.signatureHolds && w.tags == [["p", pcPk.hex]] && w.kind == GiftWrap.wrapKind, "link: the wrap is signed and addressed to the computer")
+    } else { check(false, "link: a job is wrapped here") }
+}
 vaultSpendChecks()
+vaultLinkChecks()
 
 func addressWallet() -> Descriptor? { (try? AddressSet(fvab: batch(single, 0))).map { Descriptor(addresses: $0) } }
 

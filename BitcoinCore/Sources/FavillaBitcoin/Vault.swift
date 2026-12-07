@@ -73,7 +73,7 @@ public struct VaultLock: Equatable {
     private struct Item: Equatable { let kind: UInt8; let i: Int }     // kind: 0 tag, 1 T, 2 A, 3 H, 4 B, 5 idx
 
     /// The lock script (SegWit PQSB with pins), as `script_of` builds it.
-    static func script(commitments coms: [Data], pub: Data, layout D: [Int]) -> (script: Data, codes: [Int]) {
+    public static func script(commitments coms: [Data], pub: Data, layout D: [Int]) -> (script: Data, codes: [Int]) {
         let H = positions, K = pinned
         var below = [Item]()
         for i in (0..<H).reversed() {

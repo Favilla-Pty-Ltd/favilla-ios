@@ -125,26 +125,36 @@ final class BitcoinStore: ObservableObject {
 
     /// A quantum-safe vault's public lock scanned from the KEY (6 Dec 2026). The same vault scanned again is the
     /// wallet already here, not a second one.
-    func addVault(_ lock: VaultLock) -> BitcoinWallet? { add(name: "Vault \(lock.index)", Descriptor(vault: lock)) }
+    func addVault(_ lock: VaultLock) -> BitcoinWallet? { add(name: "Vault \(lock.index)" + (lock.tagged ? " (V2)" : ""), Descriptor(vault: lock)) }
 
     /// What a scanned code holds, when it is a vault's lock: UR type "bytes" around the FVPL payload. Level 80 only.
     static func vault(_ s: Scanned) -> (lock: VaultLock?, problem: String?) {
         guard case .ur(let type, let cbor) = s, type == "bytes", let raw = URCBOR.decode(cbor)?.data, raw.prefix(4) == Data("FVPL".utf8) else {
             return (nil, "That code is not a vault. On the KEY: BITCOIN > Wallets > Single-sig > Quantum vault > Show a vault.")
         }
-        // V2 (the lock with tags, firmware issue #122) is built and tested against the KEY's vector, but has not run
-        // on a real KEY yet (issue #121 is at the bench): it is not taken from a KEY until the owner says it has passed.
-        if raw.count > 5, raw[raw.startIndex + 5] & VaultLock.tagFlag != 0 {
-            return (nil, "This is a V2 vault. This build of Favilla does not take V2 vaults yet: they are still being tested. On the KEY, make a V1 vault for now.")
-        }
-        do { return (try VaultLock(fvpl: raw), nil) } catch let e as VaultLock.Problem {
+        // V1 at level 80 or 88, and V2 (the lock with tags, firmware issue #122) at 0xD0 or 0xD8: taken from a KEY
+        // since 8 Dec 2026 on the owner's word, for his bench. Never a test level (64, 72) from a KEY.
+        do { return (try VaultLock(fvpl: raw, levels: VaultLock.keyLevels.union(VaultLock.keyLevelsV2)), nil) } catch let e as VaultLock.Problem {
             switch e {
             case .version: return (nil, "This vault is in a newer format than this app reads. Update Favilla, then scan it again.")
-            case .level: return (nil, "This vault is at a level this app does not take. The KEY makes level 80 and level 88.")
+            case .level: return (nil, "This vault is at a level this app does not take. The KEY makes level 80 and level 88, V1 or V2.")
             case .mismatch: return (nil, "The address does not match the lock the KEY showed, so nothing was taken. Scan it again; if it happens twice, do not use this vault.")
             default: return (nil, "The vault did not arrive whole. Scan it again from the start.")
             }
         } catch { return (nil, "The vault could not be read.") }
+    }
+
+    /// A vault's lock pasted as text: every "UR:BYTES/n-m/..." part the KEY or the vault page shows, one a line, in
+    /// any order. The same checks as a scanned one.
+    static func vault(pasted text: String) -> (lock: VaultLock?, problem: String?)? {
+        let lines = text.split(whereSeparator: { $0.isNewline || $0 == " " }).map(String.init).filter { $0.lowercased().hasPrefix("ur:") }
+        guard !lines.isEmpty else { return nil }
+        var decoder = URDecoder()
+        for l in lines { decoder.receive(l) }
+        guard let cbor = decoder.result, let type = decoder.type else {
+            return (nil, "Those lines are not a whole code: \(lines.count) part\(lines.count == 1 ? "" : "s") arrived" + (decoder.expected > 0 ? " of \(decoder.expected)" : "") + ". Copy every line and paste them together.")
+        }
+        return vault(.ur(type: type, cbor: cbor))
     }
 
     /// What a scanned code holds, when it is a batch of addresses: UR type "bytes" around the FVAB payload.

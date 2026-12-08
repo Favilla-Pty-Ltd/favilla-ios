@@ -34,8 +34,8 @@ public struct VaultLock: Equatable {
     /// The levels a KEY makes (firmware 7d098c9, 7 Dec 2026): 80, a phone's search in minutes, and 88, 256 times
     /// the work. The owner picks it on the KEY, never the phone. 64 and 72 are test levels and never taken from a KEY.
     public static let keyLevels: Set<UInt8> = [80, 88]
-    /// The V2 level bytes a KEY makes: level 80 and level 88. NOT taken from a KEY yet: V2 has not run on a real KEY
-    /// (firmware issue #121 is at the bench), so nothing passes these as `levels` until the owner says it has passed.
+    /// The V2 level bytes a KEY makes: level 80 and level 88. Taken from a KEY since 8 Dec 2026, on the owner's word,
+    /// for his bench (firmware issues #121 and #122): the app's import passes these with `keyLevels`.
     public static let keyLevelsV2: Set<UInt8> = [0xD0, 0xD8]
     /// How many tries a search is expected to take at a level: V1 2^31.79 at 80, V2 2^27.46 at 80; 256 times that at 88.
     public static func expectedTries(level: UInt8, tagged: Bool = false) -> Double { pow(2.0, Double(level) - (tagged ? 52.54 : 48.21)) }

@@ -48,7 +48,7 @@ public struct VaultSpend {
     private let coarse: [U256]                                  // each coarse value << 204
 
     public init?(lock: VaultLock, prev: Data, vout: UInt32, amount: UInt64, outputs: [TxOut]) {
-        guard prev.count == 32, (1...2).contains(outputs.count), let layout = VaultLock.layouts[lock.level],
+        guard prev.count == 32, (1...2).contains(outputs.count), let layout = VaultLock.layouts[lock.levelByte], layout.count == lock.h,
               outputs.allSatisfy({ $0.script.count < 76 }) else { return nil }
         self.lock = lock; self.prev = prev; self.vout = vout; self.amount = amount; self.outputs = outputs; self.layout = layout
         let N = Secp256k1.n, w = U256.subb(VaultSpend.pow2(VaultSpend.P), .one).0
@@ -196,16 +196,18 @@ public struct VaultSpend {
         return go(0) ? out : nil
     }
 
-    /// The whole check at this sequence and locktime: the nine picks if the transaction passes everywhere.
+    /// The whole check at this sequence and locktime: the picks (nine for V1, eight for V2) if the transaction passes
+    /// everywhere. For V2 (firmware issue #122) a pass also needs tags that fit and exactly one arrangement left:
+    /// both are sums on the entries alone (VaultTags), and the KEY repeats them.
     public func solve() -> [Pick]? {
         let z = digests()
         var cand = [[Pick]]()
-        for i in 0..<VaultLock.positions {
+        for i in 0..<lock.h {
             let c = candidates(d: VaultSpend.difference(z1: z[i], z0: z[i + 1]), D: layout[i])
             if c.isEmpty { return nil }
             cand.append(c)
         }
-        return VaultSpend.assign(cand)
+        return lock.tagged ? VaultTags.assign(cand)?.picks : VaultSpend.assign(cand)
     }
 
     /// The length asked of the strictest position, and the table's top 64 bits in order (for the kernel).
@@ -267,12 +269,15 @@ public struct VaultSpend {
     }
 
     /// "FVPS" v1: what the KEY's signer is handed, and what its never-twice record is the SHA-256 of.
+    /// For V2 the three tags' entries (groups A, B, C) follow the positions: found again from the entries, the same
+    /// each time, so they are never kept or carried in a search answer.
     public func request(_ sol: [Pick]) -> Data {
-        var b = Data("FVPS".utf8) + Data([1, lock.level]) + VaultSpend.le32(lock.index) + lock.program
+        var b = Data("FVPS".utf8) + Data([1, lock.levelByte]) + VaultSpend.le32(lock.index) + lock.program
         b += prev + VaultSpend.le32(vout) + VaultSpend.le64(amount) + VaultSpend.le32(sequence) + VaultSpend.le32(locktime)
         b.append(UInt8(outputs.count))
         for o in outputs { b += VaultSpend.le64(o.value); b.append(UInt8(o.script.count)); b += o.script }
         for p in sol { b.append(UInt8(p.entry)); b.append(p.sign == 1 ? 0 : 1) }
+        if lock.tagged, let tags = VaultTags.solve(sol.map { $0.entry }) { for t in tags { b.append(UInt8(t)) } }
         return b
     }
 
@@ -307,20 +312,37 @@ public struct VaultSpend {
     /// Every check before broadcasting (issue #115 item 7), against this transaction and the picks that were sent.
     /// Returns the signed transaction; throws at the first thing that does not hold.
     public func checked(answer: Data, solution sol: [Pick]) throws -> Data {
-        let H = VaultLock.positions, K = VaultLock.pinned
+        let H = lock.h, K = lock.tagged ? 0 : VaultLock.pinned, G = VaultLock.tagGroups
         let items = try VaultSpend.items(answer: answer)
-        guard sol.count == H, isTimely, solve() != nil, let got = VaultSpend.picks(sol.map { $0.entry }) else { throw Problem.solution }
-        guard items.count == 1 + H * 5 + K else { throw Problem.shape }
-        let z = digests()
+        guard sol.count == H, isTimely, solve() != nil else { throw Problem.solution }
+        let entries = sol.map { $0.entry }
+        var numbers = [Int](), pins = [Int]()
         var k = 1
+        if lock.tagged {
+            // V2: the co-signature, the three tags, then each position. The tags and the numbers are this phone's
+            // own, from the entries; the answer must show exactly those.
+            guard let tags = VaultTags.solve(entries), let w = VaultTags.run(entries, tags),
+                  VaultTags.arrangements(entries, tags) <= VaultTags.cap else { throw Problem.solution }
+            guard items.count == 1 + G + H * 5 else { throw Problem.shape }
+            for g in 0..<G {
+                guard items[k].count == 32, Hash.ripemd160(items[k]) == lock.commitments[tags[g]] else { throw Problem.tag(g) }
+                k += 1
+            }
+            numbers = w
+        } else {
+            guard let got = VaultSpend.picks(entries) else { throw Problem.solution }
+            guard items.count == 1 + H * 5 + K else { throw Problem.shape }
+            numbers = got.idx; pins = got.tags
+        }
+        let z = digests()
         for i in stride(from: H - 1, through: 0, by: -1) {
             var tag: Data?
             if i < K { tag = items[k]; k += 1 }
             let T = items[k], A = items[k + 1], sigma = items[k + 2], B = items[k + 3], idx = items[k + 4]
             k += 5
-            guard idx == (got.idx[i] == 0 ? Data() : Data([UInt8(got.idx[i])])) else { throw Problem.index(i) }
+            guard numbers[i] >= 0, numbers[i] < 128, idx == (numbers[i] == 0 ? Data() : Data([UInt8(numbers[i])])) else { throw Problem.index(i) }
             guard Hash.hash160(sigma) == lock.commitments[sol[i].entry] else { throw Problem.opening(i) }
-            if let tag { guard tag.count == 32, Hash.ripemd160(tag) == lock.commitments[got.tags[i]] else { throw Problem.tag(i) } }
+            if let tag { guard tag.count == 32, Hash.ripemd160(tag) == lock.commitments[pins[i]] else { throw Problem.tag(i) } }
             guard T.count == layout[i] else { throw Problem.length(i) }
             guard A.count == 33, B.count == 33,
                   VaultSpend.signatureHolds(sigma, pub: A, over: z[i]), VaultSpend.signatureHolds(T, pub: B, over: z[i]),

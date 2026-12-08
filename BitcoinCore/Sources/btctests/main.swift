@@ -681,6 +681,114 @@ func vaultLinkChecks() {
     } else { check(false, "link: a job is wrapped here") }
 }
 vaultSpendChecks()
+
+/// V2, the lock with tags over groups (firmware issue #122, the KEY's docs/PQSB_SPLIT.md section 12): the KEY's
+/// vector Vectors/pqsb_tags.json (firmware harness/pqsb_split/vectors_tags.json, level 64, level byte 0xC0),
+/// reproduced byte for byte: the lock, the search, the tags, the request, the KEY's answer and the transaction.
+func vaultTagChecks() {
+    let q = json(args[1] + "/pqsb_tags.json")
+    let testLevel: Set<UInt8> = [0xC0]
+    guard let raw = Data(hex: q["fvpl_hex"] as? String ?? ""), raw.count == VaultLock.tagLength else { check(false, "vault V2: the vector is there"); return }
+    guard let lock = try? VaultLock(fvpl: raw, levels: testLevel) else { check(false, "vault V2: the lock reads"); return }
+    check(lock.tagged && lock.version == "V2" && lock.level == 64 && lock.levelByte == 0xC0 && lock.n == 113 && lock.h == 8, "vault V2: the level byte, 113 entries, eight positions")
+    check(lock.index == UInt32(q["lock_number"] as? Int ?? -1), "vault V2: the number")
+    check(lock.script.hex == q["script_hex"] as? String && lock.script.count == 2686, "vault V2: the script is rebuilt byte for byte")
+    check(lock.program.hex == q["program_hex"] as? String, "vault V2: the program")
+    check(lock.codes == q["script_code_offsets"] as? [Int] ?? [] && lock.codes.count == 9, "vault V2: where each script code starts")
+    check((try? VaultLock(fvpl: raw)) == nil && (try? VaultLock(fvpl: raw, levels: [64, 80, 88])) == nil, "vault V2: not taken where only V1 levels are")
+    var cut = [UInt8](raw); cut[5] = 64
+    check((try? VaultLock(fvpl: Data(cut), levels: [64])) == nil, "vault V2: its bytes with a V1 level byte are refused")
+    cut = [UInt8](raw); cut[200] ^= 1
+    check((try? VaultLock(fvpl: Data(cut), levels: testLevel)) == nil, "vault V2: a changed commitment is refused")
+    let tries80: Double = VaultLock.expectedTries(level: 80, tagged: true), tries88: Double = VaultLock.expectedTries(level: 88, tagged: true)
+    check(abs(tries80 / pow(2.0, 27.46) - 1) < 0.001 && abs(tries88 / tries80 - 256) < 0.001, "vault V2: the expected tries at 80 and 88")
+    check(abs(VaultLock.expectedTries(level: 80) / tries80 - pow(2.0, 4.33)) < 0.01, "vault V2: about 20 times fewer tries than V1")
+
+    guard let f = q["funding"] as? [String: Any], let prev = Data(hex: f["txid_internal_hex"] as? String ?? ""),
+          let outs = q["outputs"] as? [[String: Any]] else { check(false, "vault V2 spend: the vector is there"); return }
+    let outputs = outs.map { TxOut(value: UInt64($0["value"] as? Int ?? 0), script: Data(hex: $0["spk_hex"] as? String ?? "") ?? Data()) }
+    guard var sp = VaultSpend(lock: lock, prev: prev, vout: UInt32(f["vout"] as? Int ?? 0), amount: UInt64(f["amount"] as? Int ?? 0), outputs: outputs) else { check(false, "vault V2 spend: it is made"); return }
+    let want = (q["solution"] as? [[String: Int]] ?? []).map { VaultSpend.Pick(entry: $0["entry"] ?? -1, sign: $0["sign"] ?? 0) }
+    let wantTags = q["tags"] as? [Int] ?? []
+    let entries = want.map { $0.entry }
+    let found = sp.search(sequence: 1, limit: 120_000)
+    check(found?.tries == q["search_tries"] as? Int, "vault V2 spend: the search stops at the vector's try (\(found?.tries ?? -1))")
+    check(sp.sequence == UInt32(q["sequence"] as? Int ?? 0) && sp.locktime == UInt32(q["locktime"] as? Int ?? 0), "vault V2 spend: sequence and locktime")
+    check(found?.picks == want && want.count == 8, "vault V2 spend: the eight picks")
+    check(sp.digests().map { $0.hex } == q["digests_hex"] as? [String] ?? [], "vault V2 spend: all nine digests")
+    // The tags: found from the entries alone, the numbers they give, and exactly one arrangement left.
+    check(VaultTags.solve(entries) == wantTags && wantTags.count == 3, "vault V2 spend: the three tags' entries")
+    check(VaultTags.run(entries, wantTags) != nil && VaultTags.arrangements(entries, wantTags) == 1, "vault V2 spend: the tags fit and one arrangement is left")
+    var wrongTags = wantTags
+    if wrongTags.count == 3 { wrongTags[0] = (0..<113).first { !wantTags.contains($0) && !entries.contains($0) } ?? 0 }
+    check(VaultTags.run(entries, wrongTags) == nil, "vault V2 spend: another entry as a tag does not fit")
+    check(sp.request(want).hex == q["fvps_v1_hex"] as? String, "vault V2 spend: the v1 request, the tags after the positions")
+    check(Hash.sha256(sp.request(want)).hex == q["record_sha256_hex"] as? String, "vault V2 spend: the KEY's never-twice record")
+    let deposit = Data(hex: f["tx_hex"] as? String ?? "") ?? Data()
+    let v2 = try? sp.request(want, deposit: deposit)
+    check(v2?.hex == q["fvps_hex"] as? String && sp.isTimely, "vault V2 spend: the request with its deposit (FVPS v2)")
+    guard let answer = Data(hex: q["fvpw_hex"] as? String ?? ""), let items = try? VaultSpend.items(answer: answer) else { check(false, "vault V2 spend: the answer reads"); return }
+    check(items.count == 44 && (items + [lock.script]).map { $0.hex } == q["witness_hex"] as? [String] ?? [], "vault V2 spend: the witness, 44 items and the script")
+    check(sp.transaction(items: items).hex == q["tx_hex"] as? String, "vault V2 spend: the transaction, byte for byte")
+    let kept = v2.flatMap { VaultSpend.read(lock: lock, request: $0) }
+    check(kept?.spend.request(want) == sp.request(want) && kept?.picks == want && kept?.deposit == deposit, "vault V2 spend: a kept request reads back the same")
+    if let v2 {
+        var bad = [UInt8](v2); bad[bad.count - deposit.count - 2 - 3] ^= 1          // the first tag's entry
+        check(VaultSpend.read(lock: lock, request: Data(bad)) == nil, "vault V2 spend: a kept request with another tag is not taken")
+    }
+    let txBytes: Int = Data(hex: q["tx_hex"] as? String ?? "")?.count ?? 0
+    let baseBytes: Int = 4 + 1 + 41 + 1 + outputs.reduce(0) { $0 + 9 + $1.script.count } + 4
+    let real = (3 * baseBytes + txBytes + 3) / 4, guess = VaultSpend.vsize(lock: lock, outputs: outputs)
+    check(guess >= real && guess - real <= 2, "vault V2 spend: the size for the fee (\(guess) for \(real))")
+    // The kernel's sieve is the same sums over a longer table: the vector's locktime comes through.
+    let kernel2 = sp.kernel
+    check(kernel2.passes(sp.locktime) && sp.passesExactly(sp.locktime) && kernel2.tableHi.count > 158, "vault V2 kernel: the vector's locktime comes through (\(kernel2.tableHi.count) table rows)")
+    var problem: VaultSpend.Problem?
+    func run(_ a: Data, _ s: [VaultSpend.Pick]) -> Data? { problem = nil; do { return try sp.checked(answer: a, solution: s) } catch { problem = error as? VaultSpend.Problem; return nil } }
+    check(run(answer, want)?.hex == q["tx_hex"] as? String, "vault V2 spend: every check passes on the KEY's answer (\(String(describing: problem)))")
+    // Each kind of wrong answer is caught. "FVPW" 1 count, the co-signature (its length byte first), then the three tags (32 each).
+    let a = [UInt8](answer)
+    let tag0 = 6 + 1 + Int(a[6]) + 1                       // the first byte of group A's tag
+    var b = a; b[6 + 1 + 40] ^= 1
+    check(run(Data(b), want) == nil && problem == .cosignature, "vault V2 spend: a changed co-signature is refused")
+    b = a; b[tag0 + 5] ^= 1
+    check(run(Data(b), want) == nil && problem == .tag(0), "vault V2 spend: a changed tag is refused")
+    b = a; b[tag0 + 2 * 33 + 5] ^= 1
+    check(run(Data(b), want) == nil && problem == .tag(2), "vault V2 spend: a changed third tag is refused")
+    let t7 = tag0 + 3 * 33                                 // position 7's T: its bytes start here (after its length byte, at t7 - 1)
+    b = a; b[t7 + 30] ^= 1
+    check(run(Data(b), want) == nil && problem == .signature(7), "vault V2 spend: a changed T is refused")
+    check(run(answer.dropLast(), want) == nil && problem == .shape, "vault V2 spend: a short answer is refused")
+    var other = want; other.swapAt(0, 1)
+    check(run(answer, other) == nil, "vault V2 spend: the answer does not pass for other picks")
+    var moved = sp; moved.locktime += 1
+    check((try? moved.checked(answer: answer, solution: want)) == nil, "vault V2 spend: the answer does not pass for another transaction")
+    // Search on another computer: the job reads back, the answer is 33 bytes with no tags, and the request made
+    // from it is the vector's.
+    guard let fresh = VaultSpend(lock: lock, prev: prev, vout: sp.vout, amount: sp.amount, outputs: outputs) else { check(false, "vault V2 job: the spend is made"); return }
+    let job = fresh.job()
+    let back = VaultSpend.read(job: job, levels: testLevel)
+    check(job.prefix(4) == Data("FVSJ".utf8) && back?.lock.serialized == raw && back?.prev == prev, "vault V2 job: the search job reads back (\(job.count) bytes)")
+    check(VaultSpend.read(job: job) == nil, "vault V2 job: not read where only a KEY's V1 levels are taken")
+    var theirs = back ?? fresh; theirs.sequence = sp.sequence; theirs.locktime = sp.locktime
+    let reply = theirs.searchAnswer(want)
+    check(reply.count == 33, "vault V2 job: the answer is 33 bytes")
+    let took = try? fresh.taking(searchAnswer: reply)
+    let tookNonce: Bool = took?.spend.sequence == sp.sequence && took?.spend.locktime == sp.locktime
+    check(took?.picks == want && tookNonce, "vault V2 job: the phone's check takes the computer's answer")
+    var made: Data?
+    if let t = took { made = try? t.spend.request(t.picks, deposit: deposit) }
+    check(made != nil && made?.hex == (q["fvps_hex"] as? String), "vault V2 job: the request made from it is the vector's FVPS v2 byte for byte")
+    var r = [UInt8](reply); r[17] = UInt8((Int(r[17]) + 1) % 113)
+    var got: VaultSpend.Problem?
+    do { _ = try fresh.taking(searchAnswer: Data(r)) } catch { got = error as? VaultSpend.Problem }
+    check(got == .otherPicks, "vault V2 job: a changed pick is refused (\(String(describing: got)))")
+    r = [UInt8](reply); r.append(0); r.append(0)
+    got = nil
+    do { _ = try fresh.taking(searchAnswer: Data(r)) } catch { got = error as? VaultSpend.Problem }
+    check(got == .notASearchAnswer, "vault V2 job: a V1-sized answer is refused (\(String(describing: got)))")
+}
+vaultTagChecks()
 vaultLinkChecks()
 
 func addressWallet() -> Descriptor? { (try? AddressSet(fvab: batch(single, 0))).map { Descriptor(addresses: $0) } }

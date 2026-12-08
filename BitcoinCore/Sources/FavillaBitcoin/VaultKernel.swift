@@ -162,17 +162,24 @@ extension VaultSpend {
         let b = [UInt8](request)
         func u32(_ k: Int) -> UInt32 { var v: UInt32 = 0; for n in 0..<4 { v |= UInt32(b[k + n]) << UInt32(8 * n) }; return v }
         func u64(_ k: Int) -> UInt64 { var v: UInt64 = 0; for n in 0..<8 { v |= UInt64(b[k + n]) << UInt64(8 * n) }; return v }
-        guard b.count > 95, Array(b[0..<4]) == Array("FVPS".utf8), b[4] == 1 || b[4] == 2, b[5] == lock.level, u32(6) == lock.index, Data(b[10..<42]) == lock.program else { return nil }
+        guard b.count > 95, Array(b[0..<4]) == Array("FVPS".utf8), b[4] == 1 || b[4] == 2, b[5] == lock.levelByte, u32(6) == lock.index, Data(b[10..<42]) == lock.program else { return nil }
         var k = 95
         var outs = [TxOut]()
         for _ in 0..<Int(b[94]) {
             guard k + 9 <= b.count, k + 9 + Int(b[k + 8]) <= b.count else { return nil }
             outs.append(TxOut(value: u64(k), script: Data(b[k + 9..<k + 9 + Int(b[k + 8])]))); k += 9 + Int(b[k + 8])
         }
-        guard b.count >= k + 2 * VaultLock.positions else { return nil }
+        let H = lock.h
+        guard b.count >= k + 2 * H else { return nil }
         var picks = [Pick]()
-        for i in 0..<VaultLock.positions { picks.append(Pick(entry: Int(b[k + 2 * i]), sign: b[k + 2 * i + 1] == 0 ? 1 : -1)) }
-        k += 2 * VaultLock.positions
+        for i in 0..<H { picks.append(Pick(entry: Int(b[k + 2 * i]), sign: b[k + 2 * i + 1] == 0 ? 1 : -1)) }
+        k += 2 * H
+        if lock.tagged {
+            // V2: the three tags' entries, which must be the ones these picks give
+            let G = VaultLock.tagGroups
+            guard b.count >= k + G, let tags = VaultTags.solve(picks.map { $0.entry }), tags == b[k..<k + G].map({ Int($0) }) else { return nil }
+            k += G
+        }
         var deposit: Data?
         if b[4] == 2 {
             guard k + 2 <= b.count, k + 2 + (Int(b[k]) | Int(b[k + 1]) << 8) == b.count else { return nil }
@@ -221,7 +228,8 @@ extension VaultSpend {
     }
 
     /// The computer's answer ("FVSR" v1, 35 bytes) for this spend at its sequence and locktime (here for the tests).
-    ///   "FVSR" | 1 | program, first 4 bytes | sequence u32 LE | locktime u32 LE | 9 x (entry u8 | sign u8: 0 is +, 1 is -)
+    ///   "FVSR" | 1 | program, first 4 bytes | sequence u32 LE | locktime u32 LE | H x (entry u8 | sign u8: 0 is +, 1 is -)
+    /// H is 9 for V1 (35 bytes) and 8 for V2 (33 bytes). It carries no tags: the phone finds them again from the entries.
     public func searchAnswer(_ sol: [Pick]) -> Data {
         var b = Data("FVSR".utf8) + Data([1]) + lock.program.prefix(4) + VaultSpend.le32(sequence) + VaultSpend.le32(locktime)
         for p in sol { b.append(UInt8(p.entry)); b.append(p.sign == 1 ? 0 : 1) }
@@ -233,7 +241,7 @@ extension VaultSpend {
     /// check at that sequence and locktime must give a solution that is exactly the answer's picks.
     /// Returns this spend at the answer's sequence and locktime, with the picks.
     public func taking(searchAnswer: Data) throws -> (spend: VaultSpend, picks: [Pick]) {
-        let b = [UInt8](searchAnswer), H = VaultLock.positions
+        let b = [UInt8](searchAnswer), H = lock.h
         guard b.count == 17 + 2 * H, Array(b[0..<4]) == Array("FVSR".utf8) else { throw Problem.notASearchAnswer }
         guard b[4] == 1 else { throw Problem.newerSearchAnswer }
         guard Data(b[5..<9]) == lock.program.prefix(4) else { throw Problem.otherVault }
@@ -244,7 +252,7 @@ extension VaultSpend {
         var sol = [Pick]()
         for i in 0..<H {
             let entry = Int(b[17 + 2 * i]), sign = b[18 + 2 * i]
-            guard entry < VaultLock.entries, sign <= 1 else { throw Problem.notASearchAnswer }
+            guard entry < lock.n, sign <= 1 else { throw Problem.notASearchAnswer }
             sol.append(Pick(entry: entry, sign: sign == 0 ? 1 : -1))
         }
         guard let mine = s.solve() else { throw Problem.doesNotOpen }
@@ -254,10 +262,12 @@ extension VaultSpend {
 
     /// The spend's size in virtual bytes for these outputs (the co-signature taken at its longest), for the fee.
     public static func vsize(lock: VaultLock, outputs: [TxOut]) -> Int {
-        let layout = VaultLock.layouts[lock.level] ?? []
+        // By the outputs: a V2 spend is about 1,180 vB with one P2WPKH output and about 1,211 with two.
+        let layout = lock.layout
         let base = 4 + 1 + 41 + 1 + outputs.reduce(0) { $0 + 9 + $1.script.count } + 4
         var witness = 2 + 1 + (1 + 73) + (3 + lock.script.count)
-        for (i, D) in layout.enumerated() { witness += (1 + D) + 34 + 61 + 34 + 2 + (i < VaultLock.pinned ? 33 : 0) }
+        if lock.tagged { witness += VaultLock.tagGroups * 33 }                 // V2: one tag a group
+        for (i, D) in layout.enumerated() { witness += (1 + D) + 34 + 61 + 34 + 2 + (!lock.tagged && i < VaultLock.pinned ? 33 : 0) }
         return (base * 4 + witness + 3) / 4
     }
 }

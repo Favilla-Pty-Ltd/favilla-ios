@@ -194,8 +194,13 @@ struct VaultSend: View {
             Choice(title: "LOCAL", line: "On this iPhone") { begin(coin) }
             Choice(title: "REMOTE", line: "On my computer", filled: false) { if let got = prepare(coin) { hand(got.spend, place: VaultSearch.Place()) } }
         }.disabled(made == nil || coin.height == 0)
+        if lock.tagged {
+            // V2 (firmware issue #122): about 20 times fewer tries than V1 at the same level. No time is promised: it is measured first.
+            small("About \(Int(lock.expectedTries / 1_000_000)) million tries for a V2 vault at level \(lock.level). This iPhone is timed first and you are told before a long search starts. Either way the KEY then checks the spend and you approve it there.")
+        } else {
         small(lock.level >= 88 ? "Level 88 is 256 times a level 80 search: most of a day on an iPhone (it is timed first, and you are told before it starts), under an hour on a computer's graphics card. Either way the KEY then checks the spend and you approve it there."
               : "About four thousand million tries: a few minutes on a recent iPhone, less on a computer's graphics card. Either way the KEY then checks the spend and you approve it there.")
+        }
     }
 
     /// The payment from the form, and its deposit, checked as the KEY will check them, before any search here or elsewhere.
@@ -204,7 +209,7 @@ struct VaultSend: View {
               let sp = VaultSpend(lock: lock, prev: prev, vout: coin.vout, amount: coin.value, outputs: made.outs) else { problem = "That payment can't be made. Check the address and the amount."; return nil }
         // The KEY proves the amount from the deposit transaction, sent with the request. Check it now, before the long search.
         guard let dep = deposit(coin.txid) else { problem = "This iPhone does not hold the deposit transaction yet. Read from the server again (the round arrow), then try again."; return nil }
-        do { _ = try sp.request(Array(repeating: VaultSpend.Pick(entry: 0, sign: 1), count: VaultLock.positions), deposit: dep) }
+        do { _ = try sp.request(Array(repeating: VaultSpend.Pick(entry: 0, sign: 1), count: lock.h), deposit: dep) }
         catch VaultSpend.Problem.tooBig { problem = "The deposit transaction is too big for the KEY to read (\(dep.count) bytes; about 3,800 is the most). This vault cannot be spent through the KEY as it stands. Nothing was searched."; return nil }
         catch { problem = "The deposit this iPhone holds does not match this coin (\(error)). Read from the server again, then try again. Nothing was searched."; return nil }
         return (sp, dep)
@@ -231,7 +236,7 @@ struct VaultSend: View {
                 switch got {
                 case .success(let rate):
                     let e = Estimate(spend: sp, deposit: dep, rate: rate)
-                    if VaultLock.expectedTries(level: lock.level) / rate < 30 * 60 { start(sp, dep, from: VaultSearch.Place()) } else { estimate = e }
+                    if lock.expectedTries / rate < 30 * 60 { start(sp, dep, from: VaultSearch.Place()) } else { estimate = e }
                 case .failure(let error): failed(error, number: lock.index)
                 }
             }
@@ -258,13 +263,13 @@ struct VaultSend: View {
 
     /// A long search: say how long, and what it needs, before it starts.
     @ViewBuilder private func confirm(_ e: Estimate) -> some View {
-        let seconds: Double = VaultLock.expectedTries(level: lock.level) / max(1, e.rate)
+        let seconds: Double = lock.expectedTries / max(1, e.rate)
         Card {
-            caps("Level \(lock.level) · a long search")
+            caps("\(lock.version) · level \(lock.level) · a long search")
             strong("Expect " + span(seconds) + " on this iPhone")
-            small("Measured just now: \(Int(e.rate / 1_000_000)) million tries a second, and a level \(lock.level) search is about \(Int(VaultLock.expectedTries(level: lock.level) / 1_000_000_000)) thousand million tries. It can end much sooner or take a few times longer.")
+            small("Measured just now: \(Int(e.rate / 1_000_000)) million tries a second, and a \(lock.version) level \(lock.level) search is about \(Int(lock.expectedTries / 1_000_000_000)) thousand million tries. It can end much sooner or take a few times longer.")
             small("The screen must stay on and Favilla must stay in front the whole time. Plug the iPhone in. If it is interrupted, where it had got to is kept and it carries on from there.")
-            if lock.level >= 88 { small("A computer's graphics card does a level 88 search in under an hour (Search on my computer, below); this iPhone can do it, slowly.") }
+            if lock.level >= 88 && !lock.tagged { small("A computer's graphics card does a level 88 search in under an hour (Search on my computer, below); this iPhone can do it, slowly.") }
         }
         summary(e.spend)
         BrandButton(title: "START THE SEARCH") { estimate = nil; start(e.spend, e.deposit, from: VaultSearch.Place()) }
@@ -274,7 +279,7 @@ struct VaultSend: View {
 
     /// A search that was interrupted: the same payment, carried on from where it stopped.
     @ViewBuilder private func resume(_ save: VaultSearchSave, _ sp: VaultSpend) -> some View {
-        let expected: Double = VaultLock.expectedTries(level: lock.level)
+        let expected: Double = lock.expectedTries
         Card {
             caps("A search is waiting")
             strong("\(save.place.tries) tries done")
@@ -461,7 +466,7 @@ struct VaultSend: View {
     }
 
     @ViewBuilder private var progress: some View {
-        let expected: Double = VaultLock.expectedTries(level: lock.level)
+        let expected: Double = lock.expectedTries
         let left: Double = perSecond > 0 ? max(0, expected - Double(tries)) / perSecond : 0
         Card {
             caps("Searching · level \(lock.level)")

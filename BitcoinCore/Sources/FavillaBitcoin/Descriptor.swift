@@ -96,7 +96,7 @@ public struct Descriptor: Equatable {
         }
         t = t.replacingOccurrences(of: " ", with: "")
         if t.hasPrefix("fvpl("), t.hasSuffix(")") {
-            guard let raw = Data(hex: String(t.dropFirst(5).dropLast(1))), let lock = try? VaultLock(fvpl: raw, levels: [64, 80, 88]) else { return nil }
+            guard let raw = Data(hex: String(t.dropFirst(5).dropLast(1))), let lock = try? VaultLock(fvpl: raw, levels: [64, 0xC0, 80, 88]) else { return nil }      // 0xC0: the V2 sample only. V2 from a KEY (0xD0, 0xD8) is added when its bench has passed (firmware #121, #122)
             kind = .vault; keys = []; vault = lock
             return
         }

@@ -24,7 +24,7 @@ private func label(_ s: String) -> some View { Text(s.uppercased()).font(Brand.l
 private func note(_ s: String) -> some View { Text(s).font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true) }
 
 private func kindText(_ d: Descriptor) -> String {
-    if let lock = d.vault { return "Quantum vault \(lock.index) · level \(lock.level) · TEST" }
+    if let lock = d.vault { return "Quantum vault \(lock.index) · \(lock.version) · level \(lock.level) · TEST" }
     if d.isAddressOnly { return "Single sig (private) · KEY \(d.fingerprint.hex)" }
     return d.isMultisig ? "\(d.threshold) of \(d.keys.count) multisig" : "Single sig (xpub) · KEY \(d.fingerprint.hex)"
 }
@@ -527,7 +527,7 @@ struct WalletPage: View {
     @ObservedObject private var store = BitcoinStore.shared
     @Environment(\.dismiss) private var dismiss
     enum Tab: String, CaseIterable { case history = "History", receive = "Receive", send = "Send", coins = "Coins" }
-    @State private var tab: Tab = (Demo.mode == "btc-receive" || Demo.mode == "btc-vault" || Demo.mode?.hasPrefix("btc-address") == true) ? .receive : (Demo.mode?.hasPrefix("btc-send") == true || Demo.mode == "btc-vault-send" || Demo.mode == "btc-vault-sign" || Demo.mode == "btc-vault-job" || Demo.mode == "btc-vault-remote" || Demo.mode == "btc-vault-nostr") ? .send : Demo.mode == "btc-wallet-coins" ? .coins : .history
+    @State private var tab: Tab = (Demo.mode == "btc-receive" || Demo.mode == "btc-vault" || Demo.mode?.hasPrefix("btc-address") == true) ? .receive : (Demo.mode?.hasPrefix("btc-send") == true || Demo.mode == "btc-vault-send" || Demo.mode == "btc-vault-sign" || Demo.mode == "btc-vault-job" || Demo.mode == "btc-vault-remote" || Demo.mode == "btc-vault-nostr" || Demo.mode == "btc-vault-v2") ? .send : Demo.mode == "btc-wallet-coins" ? .coins : .history
     @State private var chosen = Set<String>()         // coin control: empty means every coin
     @State private var showInfo = Demo.mode == "btc-wallet-info" || Demo.mode == "btc-only-info"
     @State private var receiveIndex: UInt32?
@@ -1096,7 +1096,7 @@ struct WalletInfo: View {
                         Panel {
                             label("Quantum vault " + String(lock.index) + " · test")
                             Text(d.address(change: false, index: 0) ?? "").font(Brand.font(15, .semibold)).foregroundStyle(Brand.ink).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                            note("Level " + String(lock.level) + (lock.level >= 88 ? " (256 times the forgery work of level 80, and 256 times the search to spend it)" : "") + ". The address is locked by hashes of " + String(VaultLock.entries) + " secret numbers the KEY makes from its words, not by a key. This iPhone holds the public lock only: it rebuilt the address from it and checked the two match. It cannot spend. One deposit, opened once. Not reviewed yet.")
+                            note("Lock " + lock.version + (lock.tagged ? " (the lock with tags)" : " (the lock with pins)") + ", level " + String(lock.level) + (lock.level >= 88 ? " (256 times the forgery work of level 80, and 256 times the search to spend it)" : "") + ". The address is locked by hashes of " + String(lock.n) + " secret numbers the KEY makes from its words, not by a key. This iPhone holds the public lock only: it rebuilt the address from it and checked the two match. It cannot spend. One deposit, opened once. Not reviewed yet.")
                         }
                     } else {
                     Panel {

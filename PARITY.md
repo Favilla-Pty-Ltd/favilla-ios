@@ -22,6 +22,7 @@ The two apps are twins (see "The twin app" in CLAUDE.md). This list is kept the 
 | Delete a login (PW_DELETE) | yes | yes | Android one at a time |
 | Show a login on the KEY (SHOW) | yes | yes | |
 | One-time code to the clipboard (OTP) | yes | yes | |
+| One-time code filled into a site's or app's code box | yes (iOS 18 AutoFill) | yes, Android Autofill (10 Dec 2026, run 22) | Android: a code box gets its own row, "One-time code for (site) from the KEY"; the sheet asks the KEY and fills it, one digit a box where a page uses single-digit boxes. A box is taken as a code box only when the page or app says so. Not run on a phone yet |
 | Tidy extra copies (DUP_COUNT, DUP_TIDY) | yes | yes | |
 | Breach check (HEALTH, ASSESS, ASSESS_ONE) | yes | no | Bodies and parsers are in the Android protocol module |
 | Quiet LIST_STATE check every 8 s with the app in front | yes | no | |
@@ -30,7 +31,7 @@ The two apps are twins (see "The twin app" in CLAUDE.md). This list is kept the 
 | Voice sign-in (TYPE_LOGIN) | yes | no | |
 | Vault backup courier (VAULT_INFO, GET, DONE, PUT) | yes | no | VAULT_INFO is parsed on Android |
 | Sign in with a password from the KEY (FILL) | yes, AutoFill | yes, Credential Manager and Autofill | Android has two systems; Favilla is in both since run 21 |
-| Ordinary password boxes in browsers and apps | yes (iOS has one system) | yes, Android Autofill (10 Dec 2026, run 21) | Android: one row, "Favilla KEY", opens the sheet; the login goes into the two boxes. A page's address only from a browser on the published list, checked by its certificate. The owner chooses Favilla KEY as the phone's service, and in Chrome turns on "Autofill using another service". No suggestion on the keyboard's own strip yet (the row shows under the box). New passwords are not offered from a form on Android yet. Not run on a phone yet |
+| Ordinary password boxes in browsers and apps | yes (iOS has one system) | yes, Android Autofill (10 Dec 2026, run 21) | Android: one row, "Favilla KEY", opens the sheet; the login goes into the two boxes. A page's address only from a browser on the published list, checked by its certificate. The owner chooses Favilla KEY as the phone's service, and in Chrome turns on "Autofill using another service". No suggestion on the keyboard's own strip yet (the row shows under the box). New passwords are not offered from a form on Android yet. Passwords and passkeys filled on the owner's Pixel, 10 Dec 2026 |
 | Passkey sign-in and creation (CTAP2, "none" attestation) | yes | yes | Android not run on a phone yet |
 | "Use a password instead" when there is no passkey | yes | no | |
 | Save a password the site offers (FIND, PW_SAVE with keep-old, 0x17 retry) | yes | yes | |

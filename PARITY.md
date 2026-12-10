@@ -29,8 +29,8 @@ The two apps are twins (see "The twin app" in CLAUDE.md). This list is kept the 
 | Old copy card ("Did the new passwords work?") | yes | no | Firmware issue #106 may replace it |
 | Voice sign-in (TYPE_LOGIN) | yes | no | |
 | Vault backup courier (VAULT_INFO, GET, DONE, PUT) | yes | no | VAULT_INFO is parsed on Android |
-| Sign in with a password from the KEY (FILL) | yes, AutoFill | yes, Credential Manager | Android: only apps and browsers that ask Credential Manager |
-| Password boxes through the phone's older autofill | yes (iOS has one system) | no | Needs an Android AutofillService |
+| Sign in with a password from the KEY (FILL) | yes, AutoFill | yes, Credential Manager and Autofill | Android has two systems; Favilla is in both since run 21 |
+| Ordinary password boxes in browsers and apps | yes (iOS has one system) | yes, Android Autofill (10 Dec 2026, run 21) | Android: one row, "Favilla KEY", opens the sheet; the login goes into the two boxes. A page's address only from a browser on the published list, checked by its certificate. The owner chooses Favilla KEY as the phone's service, and in Chrome turns on "Autofill using another service". No suggestion on the keyboard's own strip yet (the row shows under the box). New passwords are not offered from a form on Android yet. Not run on a phone yet |
 | Passkey sign-in and creation (CTAP2, "none" attestation) | yes | yes | Android not run on a phone yet |
 | "Use a password instead" when there is no passkey | yes | no | |
 | Save a password the site offers (FIND, PW_SAVE with keep-old, 0x17 retry) | yes | yes | |

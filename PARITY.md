@@ -9,7 +9,7 @@ The two apps are twins (see "The twin app" in CLAUDE.md). This list is kept the 
 | Trust only a KEY whose answer passed the MAC; stay with its address | yes | yes | |
 | A pairing run has the KEY to itself | yes | yes | |
 | Home page of modes | yes | yes | |
-| Pairing page with the 6-digit code | yes | yes | Android not run on a phone yet |
+| Pairing page with the 6-digit code | yes | yes | Android: first bench run 10 Dec 2026 found nothing in the search; it looked for the Favilla service only, and now also for the keyboard service the KEY advertises in "App and keyboard", as the iPhone app does (run 20). Not yet seen to pair |
 | Pairing by the KEY's camera (QR) | no (KEY side not wired) | no | |
 | VAULT accounts list, health ring, filters | yes | yes | |
 | One account, one row (passkeys beside the password) | yes | yes | Same rule, same sample data in tests |

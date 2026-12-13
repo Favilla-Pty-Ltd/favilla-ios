@@ -21,6 +21,7 @@ The two apps are twins (see "The twin app" in CLAUDE.md). This list is kept the 
 | Edit a login's site, username, password or note | yes | no | |
 | Delete a login (PW_DELETE) | yes | yes | Android one at a time |
 | Show a login on the KEY (SHOW) | yes | yes | |
+| Sign in on the site (ready the login on the KEY, open the site in an in-app browser) | yes | yes | Android uses Chrome Custom Tabs, tinted to the brand; the login stays on the KEY and is never sent to the phone. Not run on a phone yet |
 | One-time code to the clipboard (OTP) | yes | yes | |
 | One-time code filled into a site's or app's code box | yes (iOS 18 AutoFill) | yes, Android Autofill (10 Dec 2026, run 22) | Android: a code box gets its own row, "One-time code for (site) from the KEY"; the sheet asks the KEY and fills it, one digit a box where a page uses single-digit boxes. A box is taken as a code box when the page or app says so, or when a page with no password box draws 6 to 8 boxes of one character each (firmware issue #126). Does not apply on iPhone: iOS decides which box is a code box. Not run on a phone yet |
 | Tidy extra copies (DUP_COUNT, DUP_TIDY) | yes | yes | |

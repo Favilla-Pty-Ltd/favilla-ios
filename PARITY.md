@@ -45,8 +45,8 @@ The two apps are twins (see "The twin app" in CLAUDE.md). This list is kept the 
 | NOSTR: pictures from the phone into a post (file chooser) | yes | yes | |
 | NOSTR: Sign for other apps (the bunker), nudges, lock nudge to the page | yes | no | Android next; needs a background service. The 0xB9 answer with its drops list (3 Dec) is read and tested in both; only the iPhone app uses it |
 | NOSTR: calls (call window, ringing, push), camera and microphone in the page | yes | no | |
-| NOSTR: link preview cards, in-app browser, YouTube player | yes | no | Android opens links and videos outside the app |
-| NOSTR: hand-over page when the KEY is in the other mode | yes | no | |
+| NOSTR: link preview cards, in-app browser, YouTube player | yes | in-app browser yes; previews/YouTube no | Android opens web links from the client in a Chrome Custom Tabs in-app browser, brand-tinted (wallet and mail links still go to their apps). Preview cards and an in-app YouTube player are not built |
+| NOSTR: hand-over page when the KEY is in the other mode | yes | yes | Android: opening a door the KEY isn't in shows the switch page with the steps on the KEY; it polls the KEY's mode (HELLO) and moves on by itself. NOSTR over Wi-Fi needs no switch. Not run against a KEY yet |
 | NOSTR: client kept running under Home and VAULT | yes, 10 minutes | yes, while the app is open | Android lets the Bluetooth link go when the app leaves the screen |
 | BITCOIN: watch-only wallet, single-sig from the KEY by QR | yes | no | iPhone first (2 Dec 2026); not run against a KEY yet. Android follows; the core's tests and vectors carry over |
 | BITCOIN: multisig coordinator (create, register on each KEY, collect signatures) | yes | no | |

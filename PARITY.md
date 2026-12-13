@@ -29,7 +29,7 @@ The two apps are twins (see "The twin app" in CLAUDE.md). This list is kept the 
 | Quiet LIST_STATE check every 8 s with the app in front | yes | no | |
 | Import passwords (IMPORT) | yes | no | |
 | Old copy card ("Did the new passwords work?") | yes | no | Firmware issue #106 may replace it |
-| Voice sign-in (TYPE_LOGIN) | yes | no | |
+| Voice sign-in (TYPE_LOGIN) | yes | yes | Android: VOICE SIGN-IN on the VAULT list. Speech is recognised on the device only (never sent to a server); the spoken name goes to the KEY, which types the login on the computer. Same name-cleaning as iPhone (SpokenNameTest). Not run on a phone yet |
 | Vault backup courier (VAULT_INFO, GET, DONE, PUT) | yes | yes | Android: Settings > Vault backup, BACK UP NOW / RESTORE. The relay WebSocket is OkHttp; the courier loop and byte helpers match the iPhone app (VaultCourierTest). Needs the KEY in NOSTR Bluetooth mode; not run against a KEY yet |
 | Sign in with a password from the KEY (FILL) | yes, AutoFill | yes, Credential Manager and Autofill | Android has two systems; Favilla is in both since run 21 |
 | Ordinary password boxes in browsers and apps | yes (iOS has one system) | yes, Android Autofill (10 Dec 2026, run 21) | Android: one row, "Favilla KEY", opens the sheet; the login goes into the two boxes. A page's address only from a browser on the published list, checked by its certificate. The owner chooses Favilla KEY as the phone's service, and in Chrome turns on "Autofill using another service". No suggestion on the keyboard's own strip yet (the row shows under the box). New passwords are not offered from a form on Android yet. Passwords and passkeys filled on the owner's Pixel, 10 Dec 2026 |

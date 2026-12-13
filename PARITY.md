@@ -27,7 +27,7 @@ The two apps are twins (see "The twin app" in CLAUDE.md). This list is kept the 
 | Tidy extra copies (DUP_COUNT, DUP_TIDY) | yes | yes | |
 | Breach check (HEALTH, ASSESS, ASSESS_ONE) | yes | yes (ASSESS_ONE not wired) | Android: CHECK BREACHES on the VAULT list runs ASSESS then the HEALTH rounds against Have I Been Pwned (k-anonymity), same packing and vectors as iPhone (HealthTest). Per-entry rescore (ASSESS_ONE) still to wire |
 | Quiet LIST_STATE check every 8 s with the app in front | yes | no | |
-| Import passwords (IMPORT) | yes | no | |
+| Import passwords (IMPORT) | yes | yes | Android: Add a login > IMPORT FROM A FILE. A CSV export (Bitwarden, 1Password, Apple Passwords, Chrome, Firefox, KeePassXC) is parsed and de-duplicated against the KEY on the phone, then sealed and saved through the import window (BEGIN/ITEM/STATUS/END). Same planner, CSV, base32/OTP and status bytes as iPhone (VaultImportTest). Not run against a KEY yet |
 | Old copy card ("Did the new passwords work?") | yes | no | Firmware issue #106 may replace it |
 | Voice sign-in (TYPE_LOGIN) | yes | yes | Android: VOICE SIGN-IN on the VAULT list. Speech is recognised on the device only (never sent to a server); the spoken name goes to the KEY, which types the login on the computer. Same name-cleaning as iPhone (SpokenNameTest). Not run on a phone yet |
 | Vault backup courier (VAULT_INFO, GET, DONE, PUT) | yes | yes | Android: Settings > Vault backup, BACK UP NOW / RESTORE. The relay WebSocket is OkHttp; the courier loop and byte helpers match the iPhone app (VaultCourierTest). Needs the KEY in NOSTR Bluetooth mode; not run against a KEY yet |

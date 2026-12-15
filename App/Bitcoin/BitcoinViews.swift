@@ -559,7 +559,7 @@ struct WalletPage: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(Brand.bg, for: .navigationBar)
         .toolbar {
-            ToolbarItem(placement: .principal) { Text(wallet?.name ?? "").font(Brand.font(16, .bold)).foregroundStyle(Brand.ink) }
+            ToolbarItem(placement: .principal) { Lockup(mark: 22, word: 15) }
             ToolbarItem(placement: .primaryAction) { Button { showInfo = true } label: { Image(systemName: "info.circle") }.foregroundStyle(Brand.brass).accessibilityLabel("Wallet details") }
         }
         .sheet(isPresented: $showInfo) { if let w = wallet { WalletInfo(wallet: w, onDelete: { showInfo = false; store.remove(id); dismiss() }) } }
@@ -599,18 +599,22 @@ struct WalletPage: View {
     private func page(_ w: BitcoinWallet, _ d: Descriptor, _ v: WalletView) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                HStack(spacing: 10) {
-                    IconTile(name: kindIcon(d), size: 36, ground: Brand.card)
-                    Text(kindText(d)).font(Brand.small).foregroundStyle(Brand.grey).lineLimit(1).minimumScaleFactor(0.8)
-                    if let state = VaultState(w, v) { VaultPill(state: state) }
-                }
-                VStack(alignment: .leading, spacing: 4) {
-                    BTCText(sats: v.balance)
-                    HStack(spacing: 6) {
-                        Text("\(Amount.sats(v.balance)) sats" + (store.fiat(v.balance).map { " · " + $0 } ?? "")).font(Brand.small).foregroundStyle(Brand.grey)
-                        if v.unconfirmed != 0 { Text("· \(v.unconfirmed > 0 ? "+" : "-")\(Amount.sats(UInt64(abs(v.unconfirmed)))) unconfirmed").font(Brand.small).foregroundStyle(Brand.brass) }
+                // The owner's layout (15 Dec 2026, as the Android page): symbol and name centred, the kind under them, the balance centred.
+                VStack(spacing: 2) {
+                    HStack(spacing: 8) {
+                        Image(kindIcon(d)).resizable().scaledToFit().frame(width: d.isVault ? 24 : 20, height: d.isVault ? 24 : 20).foregroundStyle(Brand.brass)
+                        Text(w.name).font(Brand.font(18, .bold)).foregroundStyle(Brand.ink).lineLimit(1)
                     }
+                    Text(kindText(d)).font(Brand.small).foregroundStyle(Brand.grey).lineLimit(1).minimumScaleFactor(0.8)
+                    if let state = VaultState(w, v) {
+                        VaultPill(state: state).padding(.top, 6)
+                        Text(state.line).font(Brand.small).foregroundStyle(state == .open ? Brand.danger : Brand.grey).multilineTextAlignment(.center)
+                    }
+                    BTCText(sats: v.balance, size: 34).padding(.top, 12)
+                    Text("\(Amount.sats(v.balance)) sats" + (store.fiat(v.balance).map { " · " + $0 } ?? "")).font(Brand.small).foregroundStyle(Brand.grey)
+                    if v.unconfirmed != 0 { Text("\(v.unconfirmed > 0 ? "+" : "-")\(Amount.sats(UInt64(abs(v.unconfirmed)))) sats unconfirmed").font(Brand.small).foregroundStyle(Brand.brass).padding(.top, 2) }
                 }
+                .frame(maxWidth: .infinity)
                 HStack(spacing: 10) {
                     Button { Task { await store.sync(id) } } label: {
                         HStack(spacing: 8) {
@@ -623,7 +627,12 @@ struct WalletPage: View {
                     Spacer()
                 }
                 if let p = store.problem { Text(p).font(Brand.small).foregroundStyle(Brand.danger).fixedSize(horizontal: false, vertical: true) }
-                if let n = store.liveNote[id] { Text(n).font(Brand.font(13, .semibold)).foregroundStyle(Brand.brass) }
+                if store.live {
+                    HStack(spacing: 6) {
+                        Circle().fill(Brand.good).frame(width: 7, height: 7)
+                        Text("Live" + (store.liveNote[id].map { " · " + $0 } ?? "")).font(Brand.small).foregroundStyle(Brand.good)
+                    }
+                }
                 if d.isMultisig && !w.registered {
                     Panel {
                         Text("Register this wallet on each KEY").font(Brand.font(16, .semibold)).foregroundStyle(Brand.ink)
@@ -678,7 +687,7 @@ struct WalletPage: View {
         let edge: Color = alert ? Brand.danger.opacity(0.45) : Brand.line
         return Button(action: go) {
             HStack(spacing: 8) {
-                Image(systemName: symbol).font(.system(size: 14, weight: .semibold)).foregroundStyle(tint)
+                Circle().fill(tint).frame(width: 7, height: 7)
                 Text(text).font(Brand.font(13, .semibold)).foregroundStyle(Brand.ink).lineLimit(1)
                 Image(systemName: open ? "chevron.up" : "chevron.down").font(.system(size: 10, weight: .bold)).foregroundStyle(Brand.grey)
             }
@@ -688,22 +697,26 @@ struct WalletPage: View {
     }
 
     private var tabBar: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 10) {
             ForEach(Tab.allCases, id: \.self) { t in tabButton(t) }
         }
-        .padding(6).background(Brand.card).clipShape(RoundedRectangle(cornerRadius: 14))
     }
 
+    /// The owner's tabs (15 Dec 2026, as the Android page): four buttons, the chosen one filled brass.
     private func tabButton(_ t: Tab) -> some View {
         let on: Bool = tab == t
         let traits: AccessibilityTraits = on ? .isSelected : []
         return Button { tab = t } label: {
-            VStack(spacing: 4) {
-                tabIcon(t).foregroundStyle(on ? Brand.brass : Brand.grey)
-                Text(t.rawValue).font(Brand.font(12, on ? .bold : .semibold)).foregroundStyle(on ? Brand.ink : Brand.grey)
+            VStack(spacing: 3) {
+                tabIcon(t)
+                Text(t.rawValue).font(Brand.font(11, .semibold)).lineLimit(1)
             }
-            .frame(maxWidth: .infinity, minHeight: 56).background(on ? Brand.line : Color.clear)
-            .clipShape(RoundedRectangle(cornerRadius: 10)).contentShape(Rectangle())
+            .foregroundStyle(on ? Brand.onBrass : Brand.grey)
+            .frame(maxWidth: .infinity).padding(.vertical, 9)
+            .background(on ? Brand.brassFill : Brand.card)
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).stroke(on ? Color.clear : Brand.line, lineWidth: 1))
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain).accessibilityAddTraits(traits)
     }
@@ -796,12 +809,13 @@ struct WalletPage: View {
     private func syncedText(_ w: BitcoinWallet) -> String {
         guard w.data.syncedAt > 0 else { return "Read from the server" }
         let f = DateFormatter(); f.dateFormat = "d MMM, HH:mm"
-        return (store.live ? "Live · read " : "Read ") + f.string(from: Date(timeIntervalSince1970: TimeInterval(w.data.syncedAt))) + (w.data.tip > 0 ? " · block \(w.data.tip)" : "")
+        return "Read " + f.string(from: Date(timeIntervalSince1970: TimeInterval(w.data.syncedAt))) + (w.data.tip > 0 ? " · block \(w.data.tip)" : "")
     }
 
     @ViewBuilder private func history(_ v: WalletView) -> some View {
         if v.rows.isEmpty { note("No transactions yet. Receive shows an address to pay into.") }
         else {
+            Text("HISTORY").font(Brand.label).tracking(2).foregroundStyle(Brand.brass)
             VStack(spacing: 0) {
                 ForEach(Array(v.rows.enumerated()), id: \.element.txid) { i, r in
                     if i > 0 { Divider().overlay(Brand.line) }

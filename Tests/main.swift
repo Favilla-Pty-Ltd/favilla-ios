@@ -750,7 +750,13 @@ do {
 }
 
 // Vault backup status 19 (KEY 11bd, issue #33)
-check(Vault.words(19) == "That backup is older than this KEY's last one. Nothing was imported." && Vault.words(2).contains("unlock it in NOSTR mode"), "vault: status 19 and the new meaning of status 2 have their words")
+check(Vault.words(19) == "That backup is older than this KEY's last one. Nothing was imported." && Vault.words(2) == "Backup is in VAULT mode. Restart the KEY and choose VAULT.", "vault: status 19 and status 2 (VAULT mode, issue #131) have their words")
+check(Vault.words(3) == "The KEY's signer chip needs its v31 firmware." && Vault.words(4) == "The KEY is locked. Enter the VAULT PIN on the KEY.", "vault: statuses 3 and 4 have issue #131's words")
+check(Vault.refusal(AppChannel.Answer(rsp: AppChannel.rErr, ctr: 1, body: Data([0x04]))) == Vault.vaultModeLine && Vault.refusal(AppChannel.Answer(rsp: AppChannel.rErr, ctr: 1, body: Data([0x05]))) == "Enter the VAULT PIN on the KEY.", "vault: 0xBF 0x04 and 0xBF 0x05 have issue #131's words")
+check(Vault.gate(life: 1) == Vault.pinLine && Vault.gate(life: 3) == Vault.vaultModeLine && Vault.gate(life: 2) == nil && Vault.gate(life: nil) == nil, "vault: only a VAULT session with the PIN in runs the courier")
+check(Vault.said(Vault.vaultModeLine, life: 2) == "This needs newer KEY firmware." && Vault.said(Vault.vaultModeLine, life: 3) == Vault.vaultModeLine && Vault.said("x", life: 2) == "x", "vault: 0xBF 0x04 in VAULT mode is older firmware")
+// The relay's event reaches the KEY byte for byte (issue #131: a strict scanner reads it): spaces, member order and unicode are kept.
+check(Vault.objectText(in: "[\"EVENT\",\"v\", { \"sig\" : \"ab\",\"content\":\"é\" ,\"kind\":30078 } ]") == "{ \"sig\" : \"ab\",\"content\":\"é\" ,\"kind\":30078 }", "vault: the event keeps its spaces and member order")
 
 // The lock byte on a nudge (KEY 11bx, issue #25)
 do {

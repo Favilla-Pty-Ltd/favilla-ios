@@ -317,7 +317,7 @@ struct VaultPage: View {
                         .font(Brand.small).foregroundStyle(i.dirty ? Brand.brass : Brand.grey).fixedSize(horizontal: false, vertical: true)
                     if i.status != 0 { Text(Vault.words(i.status)).font(Brand.small).foregroundStyle(Brand.brass).fixedSize(horizontal: false, vertical: true) }
                 } else {
-                    Text("Ask the KEY for its backup state: Refresh, with the KEY in Bluetooth mode.").font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
+                    Text("Ask the KEY for its backup state: Refresh, with the KEY in VAULT mode and its VAULT PIN in.").font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
                 }
                 if !v.status.isEmpty {
                     Text(v.status).font(Brand.small).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true)
@@ -330,7 +330,7 @@ struct VaultPage: View {
                 BrandButton(title: "RESTORE", filled: false) { v.run(backup: false, why: "the button") }.disabled(!v.busy.isEmpty)
                 BrandButton(title: "REFRESH", filled: false) { v.refresh() }.disabled(!v.busy.isEmpty)
             }
-            Footnote("In Bluetooth mode the KEY backs up its passkeys and passwords through this iPhone. The KEY signs the backup and checks a restore; this iPhone only carries it to the vault relay and sees ciphertext.")
+            Footnote("In VAULT mode, with its VAULT PIN in, the KEY backs up its passkeys and passwords through this iPhone. The KEY decides when a backup is due and asks for it; these buttons are for doing it now. The KEY signs the backup and checks a restore; this iPhone only carries it to the vault relay and sees ciphertext.")
             if !v.log.isEmpty {
                 Button(showLog ? "Hide log" : "Log (\(v.log.count))") { showLog.toggle() }.font(Brand.button).foregroundStyle(Brand.grey).padding(.horizontal, 4)
                 if showLog { LogBox(lines: Array(v.log.prefix(40)), maxHeight: 260) }
@@ -532,14 +532,18 @@ struct ThisPhoneView: View {
                                     SettingsRow(icon: "signature", title: "Connect apps", subtitle: bunkerSubtitle)
                                 }
                                 RowLine()
-                                NavigationLink(value: SettingsDest.backup) {
-                                    SettingsRow(icon: "externaldrive.badge.timemachine", title: "Vault backup", subtitle: backupSubtitle)
-                                }
+                                // Firmware issue #131: one row that says where it went.
+                                SettingsRow(icon: "externaldrive.badge.timemachine", title: "Vault backup", subtitle: "Backup and restore are in VAULT mode", tint: Brand.grey)
                             }
                         }
                     }
 
                     if mode == .vault {
+                        SettingsGroup(title: "BACKUP") {
+                            NavigationLink(value: SettingsDest.backup) {
+                                SettingsRow(icon: "externaldrive.badge.timemachine", title: "Vault backup", subtitle: backupSubtitle)
+                            }
+                        }
                         SettingsGroup(title: "AUTOFILL") {
                             Button {
                                 if let u = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(u) }
@@ -584,7 +588,6 @@ struct ThisPhoneView: View {
                         case .nostr: Text(AppMode.vaultAdds).font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
                         case .vault:
                             Text(AppMode.nostrAdds).font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
-                            Text("Back up the vault from NOSTR mode: it goes to your relay over the NOSTR Bluetooth link.").font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
                         case .unknown:
                             Text("Turn on your KEY and choose a mode: Settings then shows what that mode can do.").font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
                         }

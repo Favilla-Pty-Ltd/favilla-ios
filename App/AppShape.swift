@@ -31,8 +31,8 @@ enum AppMode: Equatable {
     }
 
     /// One line for Settings: what the other mode adds.
-    static let nostrAdds = "In NOSTR mode: the Nostr client, Route, Sign for other apps, and the vault backup."
-    static let vaultAdds = "In VAULT mode: Accounts (passwords, codes, the breach check, import) and the AutoFill account list."
+    static let nostrAdds = "In NOSTR mode: the Nostr client, Route and Sign for other apps."
+    static let vaultAdds = "In VAULT mode: Accounts (passwords, codes, the breach check, import), the AutoFill account list and the vault backup."
 }
 
 // MARK: - The mode home (19 Nov 2026)

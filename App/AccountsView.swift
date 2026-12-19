@@ -25,7 +25,7 @@ import UniformTypeIdentifiers
 import UIKit
 
 @MainActor
-final class AccountsModel: ObservableObject {
+final class AccountsModel: ObservableObject, VaultHost {
     @Published private(set) var entries: [AppChannel.ListEntry] = []
     @Published private(set) var busy = ""
     /// While the list is being read: entries in hand, and the KEY's total (issue #59).
@@ -53,6 +53,24 @@ final class AccountsModel: ObservableObject {
     }
 
     func close() { session?.close(); session = nil }
+
+    // MARK: The vault backup courier (firmware issue #131, 19 Dec 2026)
+
+    /// The courier borrows this page's VAULT session: it waits for the page's own
+    /// work to end, then holds `busy` so no list read or quiet check goes between
+    /// its requests (the KEY serves one at a time).
+    func withKey<T>(_ label: String, wait: TimeInterval, _ work: @escaping (KeySession) async -> T) async throws -> T {
+        var left = wait
+        while (!busy.isEmpty || peeking) && left > 0 { try? await Task.sleep(nanoseconds: 100_000_000); left -= 0.1 }
+        guard busy.isEmpty, !peeking else { throw KeySession.Failure("The KEY is busy with the Accounts page. Try again in a moment.") }
+        busy = label
+        defer { busy = "" }
+        let had = session != nil
+        let s = try await open()
+        let out = await work(s)
+        if !had { close() }
+        return out
+    }
 
     // MARK: The sealed folder (firmware issue #111, 3 Dec 2026)
 
@@ -377,6 +395,8 @@ final class AccountsModel: ObservableObject {
                 case .state(let d):
                     now = d
                     KeyLife.inferred(2, from: "LIST_STATE answered: a VAULT life")
+                    // A VAULT session with the PIN in: VAULT_INFO once (issue #131), after this read.
+                    VaultService.shared.sessionUp(s)
                     if d == memState { return }             // nothing changed since it was read
                     if let kept = ListCache.load(), let ans = try await ListCache.answer(s, kept.challenge) {
                         if let opened = ListCache.open(kept, answer: ans) {
@@ -1156,6 +1176,7 @@ struct AccountsView: View {
             .fullScreenCover(isPresented: $folder) { SealedFolderView(model: m) { folder = false } }
             .sheet(item: $qr) { p in SetupKeyQR(prefill: p) }
             .onAppear { if m.entries.isEmpty { m.load() } }
+            .onAppear { if !pushed, Demo.mode == nil { VaultService.shared.host = m } }
             .task {
                 // Sample runs in the simulator: a sheet opened for its screenshot.
                 guard let d = Demo.mode else { return }

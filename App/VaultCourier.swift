@@ -2,12 +2,19 @@
 // Bluetooth (KEY 11q, firmware issue #14, 10 Nov 2026).
 //
 // The KEY's passkey and password records back up to vault.favillakey.io as one
-// replaceable kind-30078 event signed by the vault publishing key on the G0. In
-// the NOSTR Bluetooth life the KEY has no internet, so this iPhone is the
+// replaceable kind-30078 event signed by the vault's own publishing key on the
+// G0. The KEY has no internet of its own for this, so this iPhone is the
 // courier: it fetches the relay's copy and hands it to the KEY (VAULT_PUT), the
 // KEY checks, merges, exports and signs, the iPhone collects the signed frame
 // (VAULT_GET) and publishes it, and tells the KEY what the relay said
 // (VAULT_DONE). The iPhone sees ciphertext only and can't alter a record.
+//
+// Firmware issue #131 (19 Dec 2026, KEY 11ih with G0 v31): backup and restore
+// are in VAULT mode and only there. The four commands answer on a VAULT session
+// (HELLO life 2, the VAULT PIN in); in NOSTR mode, and in VAULT mode on older
+// firmware, they answer 0xBF 0x04. The bytes are unchanged. The relay's event
+// goes to the KEY exactly as the relay sent it (objectText): the KEY reads it
+// with a strict scanner, so it must never be decoded and encoded again.
 //
 // Bytes (docs/BLE_PASSKEY_PROTOCOL.md, "The vault through the phone"):
 //   0x3F VAULT_INFO  -> 0xBC [status][vault pub 32][last backup u32][records u16][dirty 1][asked 1][host]
@@ -22,6 +29,11 @@ enum Vault {
     static let cInfo: UInt8 = 0x3F, cGet: UInt8 = 0x40, cDone: UInt8 = 0x41, cPut: UInt8 = 0x42
     static let rInfo: UInt8 = 0xBC, rGet: UInt8 = 0xBD, rPut: UInt8 = 0xBE
     static let putChunk = 32_000
+
+    /// Issue #131's words.
+    static let vaultModeLine = "Backup is in VAULT mode. Restart the KEY and choose VAULT."
+    static let pinLine = "Enter the VAULT PIN on the KEY."
+    static let olderFirmware = "This needs newer KEY firmware."
 
     struct Info: Equatable {
         var status: UInt8
@@ -51,9 +63,9 @@ enum Vault {
         switch code {
         case 0: return "Done."
         case 1: return "This KEY was set up before vault backups existed. Set it up again to get backup keys."
-        case 2: return "The vault's publishing copy is missing. Open VAULT mode on the KEY once, then unlock it in NOSTR mode and try again."
-        case 3: return "The KEY's signer chip firmware is too old for vault backups."
-        case 4: return "The KEY is locked. Enter the NOSTR PIN on the KEY."
+        case 2: return vaultModeLine
+        case 3: return "The KEY's signer chip needs its v31 firmware."
+        case 4: return "The KEY is locked. Enter the VAULT PIN on the KEY."
         case 5: return "The KEY has no link to the phone."
         case 6: return "The KEY's clock isn't set. Keep the app connected a moment and try again."
         case 7: return "The KEY couldn't export the vault."
@@ -141,17 +153,33 @@ enum Vault {
     static func refusal(_ a: AppChannel.Answer) -> String? {
         guard a.rsp == AppChannel.rErr else { return nil }
         switch a.body.first ?? 0xFF {
-        case 0x04: return "Your KEY isn't in Bluetooth mode. On the KEY: Settings > Network > Change mode > Bluetooth."
-        case 0x05: return "Your KEY is locked. Enter the NOSTR PIN on the KEY."
+        case 0x04: return vaultModeLine      // in VAULT mode this is older firmware: said(_:life:)
+        case 0x05: return pinLine
         case 0x06: return "busy"
         default: return AppChannel.statusText(a.body.first ?? 0xFF)
         }
     }
 
+    /// HELLO's life decides before anything is asked (issue #131): 1 is VAULT
+    /// with the PIN not in, 3 and 4 are not VAULT. nil: go on.
+    static func gate(life: UInt8?) -> String? {
+        switch life {
+        case 1: return pinLine
+        case 3, 4: return vaultModeLine
+        default: return nil
+        }
+    }
+
+    /// A refusal's words on a session whose HELLO said VAULT with the PIN in:
+    /// 0xBF 0x04 there is a KEY before 11ih, not the wrong mode.
+    static func said(_ why: String, life: UInt8?) -> String {
+        why == vaultModeLine && life == 2 ? olderFirmware : why
+    }
+
     static func info(_ k: ChannelCaller) async throws -> Info {
         let a = try await k.request(cInfo, Data(), timeout: 6)
         if let why = refusal(a) { throw Failure(why) }
-        guard a.rsp == rInfo, let i = decodeInfo(a.body) else { throw Failure("The KEY doesn't have vault backup over Bluetooth yet (firmware 11q).") }
+        guard a.rsp == rInfo, let i = decodeInfo(a.body) else { throw Failure(olderFirmware) }
         return i
     }
 
@@ -204,8 +232,9 @@ enum Vault {
     /// signed frame, publish it, and tell the KEY what the relay said.
     ///
     /// Issue #35 (16 Nov): once the KEY has staged the frame it waits 90 s for
-    /// VAULT_DONE. So from VAULT_GET on, a dropped link is reconnected and the
-    /// step tried again, and whatever happens the KEY hears VAULT_DONE: [1] the
+    /// VAULT_DONE. So from VAULT_GET on a failed step is tried again (on a VAULT
+    /// session, issue #131, a link that has gone stays gone: the tries then fail
+    /// at once), and whatever can be said the KEY hears as VAULT_DONE: [1] the
     /// relay took it, [0] refused, [2] not reached (also when the frame never
     /// arrived whole), never silence.
     static func backup(_ k: ChannelCaller, log: (String) -> Void, step: (Step) -> Void = { _ in }) async -> Outcome {

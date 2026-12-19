@@ -59,6 +59,11 @@ final class KeySession: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
     /// times during one LIST). Called on the main thread.
     static var willOpen: (() -> Void)?
     static var didClose: (() -> Void)?
+    /// Set by the main app only (firmware issue #131): the KEY's vault asks on a
+    /// 0xBB nudge in VAULT mode (bit0 back up, bit1 restore). The AutoFill sheet
+    /// and the notification extension never set it, so they ignore those bits.
+    /// Called on the main thread.
+    static var onVaultAsk: ((UInt8) -> Void)?
 
     /// Connect and open the channel; throws with a sentence for the notification.
     func open(timeout: TimeInterval = 8) async throws {
@@ -364,6 +369,14 @@ final class KeySession: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
             let a = try AppChannel.open(m, creds)
             // Only this iPhone's KEY holds the key that MAC needs (issue #81).
             if let p = peripheral, KeyTrust.trust(p.identifier) { mark("this KEY holds the pairing: remembered") }
+            if a.rsp == Bunker.rNudge {     // unsolicited, counter 0: never an answer to a request
+                if let d = Bunker.decodeNudge(a.body), d.vault & 3 != 0, let ask = KeySession.onVaultAsk {
+                    let bits = d.vault & 3
+                    mark(String(format: "nudge: vault asks %02x", bits))
+                    DispatchQueue.main.async { ask(bits) }
+                }
+                return
+            }
             if timeCtr != 0, a.ctr == timeCtr {
                 if a.rsp == AppChannel.rErr, let f = KeySession.replayFloor(a.body), !timeRetried {
                     timeRetried = true

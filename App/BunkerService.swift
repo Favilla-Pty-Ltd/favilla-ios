@@ -47,12 +47,14 @@ final class BunkerService: ObservableObject {
     /// App launch (also a background relaunch by iOS for the Bluetooth link).
     func start() {
         guard nudgeObserver == nil else { return }
+        KeySession.onVaultAsk = { bits in MainActor.assumeIsolated { VaultService.shared.asked(bits) } }
         nudgeObserver = NotificationCenter.default.addObserver(forName: NostrLink.nudged, object: nil, queue: .main) { n in
             let w = n.userInfo?["waiting"] as? Int ?? 0
             let v = n.userInfo?["vault"] as? Int ?? 0
             Task { @MainActor in
                 BunkerService.shared.nudged(waiting: w)
-                if v & 3 != 0 { VaultService.shared.asked(UInt8(v & 3)) }
+                // The vault's asks (bits 0 and 1) are not taken here any more: backup and
+                // restore are in VAULT mode (firmware issue #131), where KeySession hears them.
                 // KEY 11bt: DAILY in CIPHER was opened without today's block; the KEY waits 8 s.
                 if UInt8(truncatingIfNeeded: v) & CipherDay.askBit != 0 { BunkerService.shared.cipherDay(fresh: true, why: "the KEY asked") }
             }

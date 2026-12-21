@@ -51,7 +51,8 @@ final class VaultService: ObservableObject {
     private var infoSession: ObjectIdentifier?
 
     /// One VAULT session for `work`: the Accounts page's, or one opened for this and closed after.
-    private func withKey<T>(_ label: String, wait: TimeInterval, _ work: @escaping (KeySession) async -> T) async throws -> T {
+    /// Also used by the browser link (firmware issue #136), so one thing talks to the KEY at a time.
+    func withKey<T>(_ label: String, wait: TimeInterval, _ work: @escaping (KeySession) async -> T) async throws -> T {
         if let h = host { return try await h.withKey(label, wait: wait, work) }
         guard let c = Credentials.load() else { throw Vault.Failure("Pair the app with the KEY first (PAIR THE APP on the home screen).") }
         let s = KeySession(c)       // open() sets the KEY's clock (TIME): the KEY signs the backup with it

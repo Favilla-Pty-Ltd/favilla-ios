@@ -115,7 +115,7 @@ enum SettingsStart {
 }
 
 enum SettingsDest: Hashable {
-    case route, bunker, accounts, keyboard, backup, lastRequest, bluetoothLog, bunkerLog, chatLog, pushTest
+    case route, bunker, accounts, keyboard, backup, browsers, lastRequest, bluetoothLog, bunkerLog, chatLog, pushTest
 }
 
 /// NOSTR > Route: how this iPhone reaches the KEY for the Nostr client.
@@ -545,6 +545,11 @@ struct ThisPhoneView: View {
                                 SettingsRow(icon: "externaldrive.badge.timemachine", title: "Vault backup", subtitle: backupSubtitle)
                             }
                         }
+                        SettingsGroup(title: "COMPUTERS") {
+                            NavigationLink(value: SettingsDest.browsers) {
+                                SettingsRow(icon: "desktopcomputer", title: "Paired browsers", subtitle: "Browsers whose QR this iPhone answers: sign up, change a password or sign in on a computer")
+                            }
+                        }
                         SettingsGroup(title: "AUTOFILL") {
                             Button {
                                 if let u = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(u) }
@@ -608,6 +613,7 @@ struct ThisPhoneView: View {
                 case .accounts: AccountsView(pushed: true)
                 case .keyboard: KeyboardListPage(link: link)
                 case .backup: VaultPage()
+                case .browsers: BrowsersPage()
                 case .lastRequest: LastRequestPage()
                 case .bluetoothLog: BluetoothLogPage()
                 case .bunkerLog: BunkerLogPage()

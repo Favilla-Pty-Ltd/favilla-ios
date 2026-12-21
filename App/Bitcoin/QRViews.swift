@@ -154,6 +154,7 @@ enum Scanned { case text(String), ur(type: String, cbor: Data) }
 struct QRScanner: View {
     var hint: String
     var more: String? = nil      // the longer words about what is being scanned, under the hint
+    var from = "the KEY's screen"       // where the code is shown
     var onResult: (Scanned) -> Void
     var onCancel: () -> Void
     @State private var decoder = URDecoder()
@@ -184,7 +185,7 @@ struct QRScanner: View {
                     Text("Reading an animated code: \(Int(decoder.progress * 100))%. Hold steady.").font(Brand.small).foregroundStyle(Brand.grey)
                 }
             } else {
-                Text("Hold the iPhone about a hand's width from the KEY's screen.").font(Brand.small).foregroundStyle(Brand.grey)
+                Text("Hold the iPhone about a hand's width from \(from).").font(Brand.small).foregroundStyle(Brand.grey)
             }
             if let more { Text(more).font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true) }
             Spacer()

@@ -1021,6 +1021,7 @@ struct AccountsView: View {
     @State private var dropNote = ""
     @State private var importing = false
     @State private var folder = Demo.mode?.hasPrefix("vault-folder") == true    // the sealed folder (3 Dec)
+    @State private var linking = Demo.mode?.hasPrefix("vault-link") == true     // the browser link (firmware issue #136)
     @State private var voice = false
     @State private var selecting = false
     @State private var selected: Set<String> = []
@@ -1160,6 +1161,7 @@ struct AccountsView: View {
                             Button { adding = true } label: { Label("Add an account", systemImage: "plus") }
                             Button { importing = true } label: { Label("Import from another manager", systemImage: "square.and.arrow.down") }
                             Button { qr = SetupKeyQR.Prefill(site: "", account: "") } label: { Label("Setup key to QR", systemImage: "qrcode") }
+                            Button { linking = true } label: { Label("Sign in on a computer", systemImage: "desktopcomputer") }
                             Divider()
                             if m.entries.contains(where: { $0.id != nil }) {
                                 Button { selecting = true; selected = []; selStatus = "" } label: { Label("Select accounts to delete", systemImage: "checkmark.circle") }
@@ -1177,6 +1179,7 @@ struct AccountsView: View {
             .sheet(isPresented: $adding) { EntryEditor(entry: nil, model: m) { adding = false } }
             .sheet(isPresented: $importing) { ImportSheet(model: m) }
             .fullScreenCover(isPresented: $folder) { SealedFolderView(model: m) { folder = false } }
+            .fullScreenCover(isPresented: $linking) { BrowserLinkView { linking = false; m.load() } }
             .sheet(item: $qr) { p in SetupKeyQR(prefill: p) }
             .onAppear { if m.entries.isEmpty { m.load() } }
             .onAppear { if !pushed, Demo.mode == nil { VaultService.shared.host = m } }

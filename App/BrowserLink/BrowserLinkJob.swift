@@ -142,7 +142,6 @@ final class BrowserLinkJob: ObservableObject {
             if let ev = session.hello(name: UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone", now: now) {
                 helloTook = await publish(ev) > 0
             } else { helloTook = false }
-            if helloTook == false, phase != .pairing { phase = .failed("None of the QR's relays could be reached, so the browser cannot be answered. Check this iPhone's internet, then make a new QR in the browser.") ; close(); return }
         }
         if trust == .known { Task { await run() } }
     }
@@ -167,6 +166,12 @@ final class BrowserLinkJob: ObservableObject {
     private func run() async {
         guard !closed else { return }
         if Date() > deadline { phase = .failed("The browser has stopped waiting for this QR. Make a new one in the browser and scan it."); close(); return }
+        // No relay, no way to tell the browser: stop before the KEY is asked to change anything.
+        for _ in 0..<100 where helloTook == nil { try? await Task.sleep(nanoseconds: 100_000_000) }
+        if helloTook == false {
+            phase = .failed("None of the QR's relays could be reached, so the browser cannot be answered. Nothing was asked of the KEY. Check this iPhone's internet, then make a new QR in the browser.")
+            close(); return
+        }
         let fields = self.fields
         let say: @Sendable (String) -> Void = { [weak self] s in Task { @MainActor in if let self, !self.closed { self.phase = .onKey(s) } } }
         NewPassword.holdKey(240)

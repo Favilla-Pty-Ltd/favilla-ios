@@ -808,7 +808,11 @@ final class AccountsModel: ObservableObject, VaultHost {
 
     /// PW_SAVE then PW_RESULT until the KEY is answered. nil = saved.
     /// `id` nil: a new entry.
+    /// PW_RESULT's reason when the last job failed (0x17: the KEY already holds an old copy for this login).
+    private(set) var lastFailReason: UInt8 = 0
+
     func save(id: Data?, site: String, user: String, pass: String, note text: String, flags: UInt8? = nil) async -> String? {
+        lastFailReason = 0
         let body: Data
         switch AppChannel.pwSaveBody(id: id, site: site, user: user, pass: pass, note: text, flags: flags) {
         case .success(let b): body = b
@@ -870,6 +874,7 @@ final class AccountsModel: ObservableObject, VaultHost {
             case 0x03: return "No answer on the KEY in time. Nothing was changed."
             case 0x04: return "That entry changed on the KEY meanwhile. The list has been read again."
             case 0x05:
+                lastFailReason = r.reason
                 if r.reason == 0x06 { return "A sign-in on a website took the KEY's screen. Nothing was changed; try again." }
                 if r.reason == 0x05 { return "The KEY locked while it was asking. Nothing was changed." }
                 return AppChannel.pwStatusText(r.reason)
@@ -1187,7 +1192,7 @@ struct AccountsView: View {
                 // Sample runs in the simulator: a sheet opened for its screenshot.
                 guard let d = Demo.mode else { return }
                 try? await Task.sleep(nanoseconds: 1_500_000_000)
-                if d == "vault-sheet" || d == "vault-websites", let e = m.entries.first { picked = PickedAccount(e: e) }
+                if d == "vault-sheet" || d == "vault-websites" || d == "vault-change", let e = m.entries.first { picked = PickedAccount(e: e) }
                 if d == "vault-add" { adding = true }
                 if d == "vault-import" { importing = true }
                 if d == "vault-voice" || d == "vault-voice-key" { voice = true }
@@ -1689,6 +1694,7 @@ private struct AccountSheet: View {
     @State private var codeNote = ""
     @State private var qr: SetupKeyQR.Prefill?
     @State private var editing = false
+    @State private var changing = Demo.mode == "vault-change"     // Change password (firmware issue #133)
     @State private var manageNote = ""
     @State private var checkNote = ""
     @State private var confirmOld = false
@@ -1807,9 +1813,19 @@ private struct AccountSheet: View {
                                 .padding(.horizontal, 14).frame(minHeight: 50).contentShape(Rectangle())
                             }
                             Divider().overlay(Brand.line)
+                            Button { changing = true } label: {
+                                HStack {
+                                    Text("Change password").font(Brand.body).foregroundStyle(Brand.ink)
+                                    Spacer()
+                                    Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(Brand.grey)
+                                }
+                                .padding(.horizontal, 14).frame(minHeight: 50).contentShape(Rectangle())
+                            }
+                            .disabled(!model.busy.isEmpty)
+                            Divider().overlay(Brand.line)
                             Button { editing = true } label: {
                                 HStack {
-                                    Text("Edit site, username, password or note").font(Brand.body).foregroundStyle(Brand.ink)
+                                    Text("Edit site, username or note").font(Brand.body).foregroundStyle(Brand.ink)
                                     Spacer()
                                     Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(Brand.grey)
                                 }
@@ -1842,6 +1858,7 @@ private struct AccountSheet: View {
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() }.font(Brand.button).foregroundStyle(Brand.brass) } }
             .sheet(item: $qr) { p in SetupKeyQR(prefill: p) }
             .sheet(isPresented: $editing) { EntryEditor(entry: e, model: model) { editing = false; dismiss() } }
+            .sheet(isPresented: $changing) { ChangePasswordView(entry: e, model: model) { changing = false; dismiss() } }
         }
         .onDisappear { code = "" }
     }
@@ -2099,6 +2116,7 @@ struct EntryEditor: View {
     @State private var status = ""
     @State private var working = false
     @State private var made = false           // the password in the box was made here
+    @State private var pastedAt: Int?         // the clipboard's change count when PASTE put its text in the box
 
     var body: some View {
         NavigationStack {
@@ -2111,34 +2129,16 @@ struct EntryEditor: View {
                         Text("The KEY listed no username for this entry. What you type here replaces it; leave it empty only if the entry has none.")
                             .font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
                     }
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("PASSWORD").font(Brand.label).tracking(2).foregroundStyle(Brand.brass)
-                        HStack {
-                            Group {
-                                if reveal { TextField(entry == nil ? "Required" : "Leave empty to keep it", text: $pass) }
-                                else { SecureField(entry == nil ? "Required" : "Leave empty to keep it", text: $pass) }
-                            }
-                            .textInputAutocapitalization(.never).autocorrectionDisabled()
-                            .font(Brand.body).foregroundStyle(Brand.ink)
-                            Button { reveal.toggle() } label: { Image(systemName: reveal ? "eye.slash" : "eye").foregroundStyle(Brand.grey) }
-                                .accessibilityLabel(reveal ? "Hide password" : "Show password")
-                        }
-                        .padding(12).background(Brand.card).clipShape(RoundedRectangle(cornerRadius: 10))
-                        Button {
-                            pass = NewPassword.make(NewPassword.Rules()); made = true; reveal = true
-                        } label: {
-                            Text(made ? "Make another" : "Make a strong password").font(Brand.button).foregroundStyle(Brand.brass).frame(minHeight: 44)
-                        }
-                        .disabled(working)
+                    if entry == nil {
+                        PasswordBox(pass: $pass, reveal: $reveal, pastedAt: $pastedAt, made: $made, hint: "Required", working: working)
                         if made {
-                            Text(entry == nil
-                                 ? "20 characters, made on this iPhone. When the KEY saves it, it is copied for 2 minutes (this iPhone only) to paste into the site's form."
-                                 : "20 characters, made on this iPhone. When the KEY saves it, it is copied for 2 minutes (this iPhone only) to paste into the site's form, and the KEY keeps the old password until you tap It works.")
-                                .font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
-                        } else if entry != nil {
-                            Text("The KEY never sends a password back, so this box starts empty. Type a new one only to change it.")
+                            Text("20 characters, made on this iPhone. When the KEY saves it, it is copied for 2 minutes (this iPhone only) to paste into the site's form.")
                                 .font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
                         }
+                    } else {
+                        // One way to change a password (firmware issue #133): its own page, which keeps the old one until the new one works.
+                        Text("To change this login's password, close this and choose Change password on the login's page.")
+                            .font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
                     }
                     field("NOTE", text: $note, hint: entry == nil ? "Optional" : "Leave empty to keep it", kind: .default)
                     Text(sizeLine).font(Brand.small).foregroundStyle(overLimit ? Brand.danger : Brand.faint)
@@ -2180,12 +2180,14 @@ struct EntryEditor: View {
         status = ""
         let s = site.trimmingCharacters(in: .whitespaces), u = user.trimmingCharacters(in: .whitespaces)
         Task {
-            // A password made here for an existing login: the KEY keeps the old one as "(old)".
-            let why = await model.save(id: entry?.id, site: s, user: u, pass: pass, note: note, flags: (made && entry != nil && !pass.isEmpty) ? 0x01 : nil)
+            // An edit never carries a password (firmware issue #133): Change password does that, keeping the old one.
+            let why = await model.save(id: entry?.id, site: s, user: u, pass: entry == nil ? pass : "", note: note, flags: nil)
             working = false
             if let why { status = why; return }
-            if made, !pass.isEmpty {
+            if entry == nil, made, !pass.isEmpty {
                 UIPasteboard.general.setItems([[UIPasteboard.typeAutomatic: pass]], options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(120)])
+            } else if entry == nil {
+                PasswordBox.clearIfStill(pastedAt)
             }
             pass = ""
             done()
@@ -2193,6 +2195,161 @@ struct EntryEditor: View {
     }
 }
 
+
+// MARK: - A password the owner brings (firmware issue #133, 21 Dec 2026)
+
+/// The password box of New account and Change password: typed, pasted with the system's Paste button
+/// (no "Allow Paste" question), or made here. Nothing in it is kept past the page.
+struct PasswordBox: View {
+    @Binding var pass: String
+    @Binding var reveal: Bool
+    @Binding var pastedAt: Int?
+    @Binding var made: Bool
+    var hint: String
+    var working: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("PASSWORD").font(Brand.label).tracking(2).foregroundStyle(Brand.brass)
+            HStack {
+                Group {
+                    if reveal { TextField(hint, text: $pass) } else { SecureField(hint, text: $pass) }
+                }
+                .textInputAutocapitalization(.never).autocorrectionDisabled()
+                .font(Brand.body).foregroundStyle(Brand.ink)
+                .onChange(of: pass) { _, _ in if typedSince { pastedAt = nil; made = false }; typedSince = true }
+                Button { reveal.toggle() } label: { Image(systemName: reveal ? "eye.slash" : "eye").foregroundStyle(Brand.grey).frame(minWidth: 44, minHeight: 44) }
+                    .accessibilityLabel(reveal ? "Hide password" : "Show password")
+            }
+            .padding(.leading, 12).background(Brand.card).clipShape(RoundedRectangle(cornerRadius: 10))
+            HStack(spacing: 12) {
+                PasteButton(payloadType: String.self) { got in
+                    let text = (got.first ?? "").trimmingCharacters(in: .newlines)
+                    DispatchQueue.main.async {
+                        guard !text.isEmpty else { return }
+                        typedSince = false
+                        pass = text; made = false
+                        pastedAt = UIPasteboard.general.changeCount
+                    }
+                }
+                .labelStyle(.titleAndIcon).buttonBorderShape(.capsule).tint(Brand.brassFill)
+                .disabled(working)
+                Button {
+                    typedSince = false
+                    pass = NewPassword.make(NewPassword.Rules()); made = true; reveal = true; pastedAt = nil
+                } label: {
+                    Text(made ? "Make another" : "Make a strong one").font(Brand.button).foregroundStyle(Brand.brass).frame(minHeight: 44)
+                }
+                .disabled(working)
+            }
+            if pastedAt != nil {
+                Text("Pasted. Once the KEY has saved it, it is cleared from this iPhone's clipboard.").font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+    /// false for the one change the buttons make themselves, so only typing clears "pasted" and "made".
+    @State private var typedSince = true
+
+    /// After a save: clear the clipboard if it still holds what PASTE took (nothing was copied since). true if cleared.
+    @discardableResult
+    static func clearIfStill(_ pastedAt: Int?) -> Bool {
+        guard let at = pastedAt, UIPasteboard.general.changeCount == at else { return false }
+        UIPasteboard.general.items = []
+        return true
+    }
+}
+
+/// A login's page > Change password: one box, the old password kept until the new one works.
+struct ChangePasswordView: View {
+    let entry: AppChannel.ListEntry
+    @ObservedObject var model: AccountsModel
+    let done: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var pass = ""
+    @State private var reveal = false
+    @State private var pastedAt: Int?
+    @State private var made = false
+    @State private var keepOld = true
+    @State private var working = false
+    @State private var status = ""
+    @State private var saved: String?
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    Text(saved == nil ? "Change password" : "Changed on the KEY").font(Brand.font(20, .semibold)).foregroundStyle(Brand.ink)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("LOGIN").font(Brand.label).tracking(2).foregroundStyle(Brand.grey)
+                        Text(entry.site).font(Brand.font(24, .bold)).foregroundStyle(Brand.ink).lineLimit(2).minimumScaleFactor(0.6)
+                        Text(entry.user.isEmpty ? "No username" : entry.user).font(Brand.body).foregroundStyle(Brand.grey).lineLimit(1)
+                    }
+                    .padding(16).frame(maxWidth: .infinity, alignment: .leading).background(Brand.card).clipShape(RoundedRectangle(cornerRadius: 14))
+
+                    if let saved {
+                        Text(saved).font(Brand.body).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true)
+                        BrandButton(title: "DONE", filled: true) { done() }
+                    } else {
+                        PasswordBox(pass: $pass, reveal: $reveal, pastedAt: $pastedAt, made: $made, hint: "Type or paste the new password", working: working)
+                        Toggle(isOn: $keepOld) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Keep the old password until the new one works").font(Brand.body).foregroundStyle(Brand.ink)
+                                Text("The KEY holds it as a spare copy. Tap It works on the Accounts page once the site has taken the new one.")
+                                    .font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        .tint(Brand.brass).disabled(working)
+                        Text(sizeLine).font(Brand.small).foregroundStyle(tooLong ? Brand.danger : Brand.faint)
+                        BrandButton(title: working ? "WAITING FOR THE KEY…" : "CHANGE ON THE KEY", filled: !working) { change() }
+                            .disabled(working || pass.isEmpty || tooLong)
+                        if working && !model.asking.isEmpty { WaitCard(title: "Check your KEY", detail: model.asking) }
+                        if !status.isEmpty { Text(status).font(Brand.small).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true) }
+                        Text("The KEY shows CHANGE ENTRY with this site and username, and saves the new password only when you hold ENTER there. BACK cancels and nothing changes. The password goes to the KEY over the app's locked channel and is not kept on this iPhone.")
+                            .font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(16)
+            }
+            .background(Brand.bg.ignoresSafeArea())
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button(saved == nil ? "Cancel" : "Close") { saved == nil ? dismiss() : done() }.font(Brand.button).foregroundStyle(Brand.brass).disabled(working) } }
+        }
+        .interactiveDismissDisabled(working)
+        .onDisappear { pass = "" }
+    }
+
+    private var bytes: Int { pass.utf8.count }
+    private var tooLong: Bool { bytes > 128 }
+    private var sizeLine: String { "\(bytes) of 128 bytes the KEY holds for a password" }
+
+    private func change() {
+        working = true
+        status = ""
+        Task {
+            // Keep-old is PW_SAVE's flag 0x01. If the KEY already holds an old copy for this login (0x17: an
+            // earlier change not yet confirmed), the change is asked again without a second copy.
+            var why = await model.save(id: entry.id, site: entry.site, user: entry.user, pass: pass, note: "", flags: keepOld ? 0x01 : nil)
+            var second = false
+            if why != nil, keepOld, model.lastFailReason == 0x17 {
+                second = true
+                status = "The KEY is already keeping an old copy for this login, so it asks once more to save this one without a second copy. Hold ENTER again."
+                why = await model.save(id: entry.id, site: entry.site, user: entry.user, pass: pass, note: "", flags: nil)
+            }
+            working = false
+            if let why { status = why; return }
+            var lines = "The KEY has the new password for \(entry.site)."
+            if keepOld { lines += second ? " The old copy it was already keeping is still there until you tap It works." : " It is keeping the old one until you tap It works on the Accounts page." }
+            if made {
+                UIPasteboard.general.setItems([[UIPasteboard.typeAutomatic: pass]], options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(120)])
+                lines += " The new password is copied for 2 minutes (this iPhone only) to paste into the site's form."
+            } else if PasswordBox.clearIfStill(pastedAt) {
+                lines += " The pasted password has been cleared from this iPhone's clipboard."
+            }
+            pass = ""
+            saved = lines
+        }
+    }
+}
 
 /// Pills that wrap onto the next line instead of squeezing (17 Nov).
 struct FlowRow: Layout {

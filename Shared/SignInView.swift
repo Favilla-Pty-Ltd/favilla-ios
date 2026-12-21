@@ -33,6 +33,12 @@ struct SignInView: View {
     var onNewPassword: (() -> Void)? = nil
     /// A passkey sign-in the KEY had no passkey for: ask for the site's password instead.
     var onPassword: (() -> Void)? = nil
+    /// A passkey sign-in where iOS named the account (firmware issue #135): send
+    /// it again with no account named, so the KEY shows every passkey it holds
+    /// for the site. iOS only knows the accounts in the app's list.
+    var onOtherAccount: (() -> Void)? = nil
+    /// Between the two requests: the first is being taken off the KEY.
+    var switching = false
     var onClose: () -> Void
 
     private var creating: Bool { if case .passkeyCreate = purpose { return true }; return false }
@@ -60,6 +66,7 @@ struct SignInView: View {
         if notice != nil { return "Not available yet" }
         if nameless { return "Which app is this?" }
         if link.pairing { return "Check the code on your KEY" }
+        if switching { return "Asking your KEY for its accounts" }
         switch link.outcome {
         case .otp?: return "Code sent"
         case .answer?, .ctap?: return creating ? "Passkey made" : "Signed in"
@@ -82,7 +89,7 @@ struct SignInView: View {
         switch purpose {
         case .password: return "It shows the login for this site. Press ENTER there."
         case .oneTimeCode: return "It shows the code for this site. Press ENTER there."
-        case .passkeySignIn: return "It shows the site. Press ENTER there to sign in."
+        case .passkeySignIn: return user.isEmpty ? "It shows the site, and its accounts if it holds more than one: UP and DOWN choose. Press ENTER there to sign in." : "It shows the site. Press ENTER there to sign in."
         case .passkeyCreate: return "It shows the site. Press ENTER there to make the passkey."
         }
     }
@@ -93,11 +100,19 @@ struct SignInView: View {
         let second: String
         switch purpose {
         case .password: second = "Pick the login on the KEY, press ENTER"
-        case .passkeySignIn: second = "Check the site on the KEY, press to sign in"
+        case .passkeySignIn: second = user.isEmpty ? "Check the site and account on the KEY, press to sign in" : "Check the site on the KEY, press to sign in"
         case .passkeyCreate: second = "Check the site on the KEY, press to make it"
         case .oneTimeCode: second = "Pick the code on the KEY, press ENTER"
         }
-        let third = creating ? "The site saves your passkey" : purpose == .oneTimeCode ? "iOS fills in the code" : "Safari signs you in"
+        // iOS does not say where the sign-in is for (Safari, an app, or a browser on
+        // another device that handed it to this iPhone), so the line names none of them.
+        let third: String
+        switch purpose {
+        case .passkeyCreate: third = "The site saves your passkey"
+        case .oneTimeCode: third = "iOS fills in the code"
+        case .passkeySignIn: third = "The site signs you in"
+        case .password: third = "iOS fills in your login"
+        }
         return [(connected ? "Connected to your KEY" : link.securing ? "Connecting securely to your KEY" : "Connecting to your KEY", connected ? 2 : 1),
                 (second, done ? 2 : (connected ? 1 : 0)),
                 (third, done ? 2 : 0)]
@@ -140,6 +155,8 @@ struct SignInView: View {
                     .font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
             } else if link.pairing {
                 WaitCard(title: "Check your KEY", detail: "This iPhone isn't paired with it yet. If the numbers in iOS's prompt match the KEY's screen, tap Pair, then press ENTER on the KEY. PAIR A PHONE must be open on the KEY.")
+            } else if switching {
+                WaitCard(title: "One moment", detail: "The request for \(place) is being sent again with no account named, so the KEY can show every passkey it holds for this site.")
             } else if let why = failed {
                 Text(why).font(Brand.body).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
                 LogBox(lines: link.lines, maxHeight: 160)
@@ -181,12 +198,32 @@ struct SignInView: View {
                 .padding(.top, 4)
             }
 
+            if case .passkeySignIn = purpose, notice == nil, !switching, !link.pairing, link.outcome?.isReply != true, let go = onOtherAccount {
+                Button(action: go) {
+                    HStack(spacing: 12) {
+                        Image(systemName: "person.2").font(.system(size: 18, weight: .semibold)).foregroundStyle(Brand.brass)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Use another account").font(Brand.font(15, .semibold)).foregroundStyle(Brand.ink)
+                            Text("Not \(user)? The KEY shows every passkey it holds for this site, and you choose there.")
+                                .font(Brand.small).foregroundStyle(Brand.grey).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: 4)
+                        Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(Brand.grey)
+                    }
+                    .padding(14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(Brand.brass.opacity(0.5), lineWidth: 1))
+                    .contentShape(Rectangle())
+                }
+                .padding(.top, 4)
+            }
+
             Spacer()
             if nameless {
                 BrandButton(title: "FIND ON KEY", filled: true, action: sendName)
                     .disabled(KeyLink.cleanAppName(typed) == nil)
                     .opacity(KeyLink.cleanAppName(typed) == nil ? 0.4 : 1)
-            } else if notice == nil {
+            } else if notice == nil, !switching {
                 if link.busy {
                     BrandButton(title: "CANCEL", filled: false) { link.cancel() }
                 } else if failed != nil, let onPassword {

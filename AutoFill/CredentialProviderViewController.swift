@@ -42,6 +42,10 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     /// password: the password route for the same page (issue #104).
     private var passwordRoute: (() -> Void)?
     private var offerPassword = false
+    /// A passkey sign-in iOS named the account for: the same request with no
+    /// account named, so the KEY shows its picker (firmware issue #135).
+    private var otherAccount: (() -> Void)?
+    private var switching = false
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -58,6 +62,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
             : AnyView(SignInView(link: link, purpose: purpose, user: user, notice: notice, onRetry: onRetry, onName: onName,
                                  onNewPassword: purpose == .password && notice == nil ? { [weak self] in self?.startNewPassword() } : nil,
                                  onPassword: offerPassword ? passwordRoute : nil,
+                                 onOtherAccount: otherAccount, switching: switching,
                                  onClose: onClose))
         let host = UIHostingController(rootView: root)
         host.view.backgroundColor = UIColor(Brand.bg)
@@ -144,6 +149,26 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
             return
         }
         if let p = credentialRequest as? ASPasskeyCredentialRequest, let id = p.credentialIdentity as? ASPasskeyCredentialIdentity {
+            // iOS offers only the accounts in the app's list, which can be behind
+            // the KEY (a passkey made over USB or from another phone). The sheet
+            // cannot ask the KEY how many it holds for a site, so the way to the
+            // KEY's own picker is always there when iOS named the account.
+            let rp = id.relyingPartyIdentifier, cdh = p.clientDataHash, uv = p.userVerificationPreference
+            otherAccount = { [weak self] in
+                guard let self, !self.closed, !self.switching else { return }
+                self.otherAccount = nil
+                self.watch = nil
+                self.retry = {}
+                self.link.note("Use another account: sending the request again with no account named")
+                self.link.cancel()                     // takes the first request off the KEY's screen
+                self.switching = true
+                self.show()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                    guard let self, !self.closed else { return }
+                    self.switching = false
+                    self.signInWithPasskey(rp: rp, user: "", clientDataHash: cdh, uv: uv, allow: [])
+                }
+            }
             signInWithPasskey(rp: id.relyingPartyIdentifier, user: id.userName, clientDataHash: p.clientDataHash,
                               uv: p.userVerificationPreference, allow: [id.credentialID], handle: id.userHandle)
         } else if let id = credentialRequest.credentialIdentity as? ASPasswordCredentialIdentity {
@@ -433,6 +458,16 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
                 self.link.note("Handed to iOS")
                 LastRequest.save(title, self.link.lines)
                 self.closed = true
+                // The owner chose this account on the KEY and the list does not have it
+                // (made over USB or from another phone): add it, so iOS offers it next
+                // time (firmware issue #135). Only with the KEY's own name for it.
+                let listed = AccountList.entries.contains { $0.passkey && $0.site == rp.lowercased() && $0.credentialID == a.credentialID }
+                if allow.isEmpty, !listed, !a.userHandle.isEmpty, !a.userName.isEmpty {
+                    AccountList.record(.init(passkey: true, site: rp.lowercased(), user: a.userName, credentialID: a.credentialID, userHandle: a.userHandle)) {
+                        self.extensionContext.completeAssertionRequest(using: cred)
+                    }
+                    return
+                }
                 self.extensionContext.completeAssertionRequest(using: cred)
             } catch {
                 // No passkey on the KEY for this site: offer its password, where iOS takes one.

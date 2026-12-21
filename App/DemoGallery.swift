@@ -41,6 +41,10 @@ struct DemoGallery: View {
             case "x-signin-name":
                 SignInView(link: link, purpose: .password, onName: { _ in }, onNewPassword: {}, onClose: {})
                     .onAppear { link.given = "nothing (no site, no app name)" }
+            case "x-passkey-other":
+                // iOS named the account: the way to the KEY's own picker (issue #135).
+                SignInView(link: link, purpose: .passkeySignIn(rp: "example.com"), user: "you@example.com", onOtherAccount: {}, onClose: {})
+                    .onAppear { link.site = "example.com"; link.demoWaiting() }
             case "x-passkey-none":
                 // A passkey sign-in the KEY has no passkey for (issue #104).
                 SignInView(link: link, purpose: .passkeySignIn(rp: "login.example.com"), onPassword: {}, onClose: {})

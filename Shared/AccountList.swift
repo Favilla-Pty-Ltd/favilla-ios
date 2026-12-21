@@ -61,9 +61,51 @@ enum AccountList {
         return p.joined(separator: ", ")
     }
 
+    /// When the list was last matched to the KEY's own (firmware issue #135).
+    private static let atKey = "accountListAt"
+    static var refreshedAt: Date? { store.object(forKey: atKey) as? Date }
+    static func refreshedText() -> String {
+        guard let d = refreshedAt else { return "Not matched to your KEY yet. Open VAULT in Favilla with the KEY unlocked." }
+        let f = DateFormatter(); f.dateStyle = .medium; f.timeStyle = .short
+        return "Last matched to your KEY: \(f.string(from: d))"
+    }
+
+    /// Every time the app has the KEY's accounts in hand (firmware issue #135):
+    /// make iOS's list the same, so a passkey or login made over USB, on the
+    /// KEY or from another phone is offered here too, and one deleted there is
+    /// not. Nothing is sent to iOS when the two already agree.
+    static func sync(with list: [AppChannel.ListEntry], done: @escaping (_ listed: Int, _ changed: Bool) -> Void) {
+        guard isOn else { done(0, false); return }
+        let want = wanted(list, count: false)
+        if want == entries {
+            store.set(Date(), forKey: atKey)
+            done(want.count, false)
+            return
+        }
+        replace(with: list) { n in done(n, true) }
+    }
+
+    private static func wanted(_ list: [AppChannel.ListEntry], count: Bool) -> [Entry] {
+        list.compactMap { x in
+            let site = x.site.lowercased()
+            guard site.contains("."), !site.contains(" ") else { if count { leftOut.name += 1 }; return nil }
+            let user = x.user.isEmpty && !x.passkey ? AccountList.unknownUser : x.user
+            guard !user.isEmpty else { if count { leftOut.noUser += 1 }; return nil }
+            if x.passkey {
+                guard let id = x.credentialID, !id.isEmpty, let h = x.userHandle else { if count { leftOut.passkey += 1 }; return nil }
+                return Entry(passkey: true, site: site, user: x.user, credentialID: id, userHandle: h)
+            }
+            return Entry(passkey: false, site: site, user: user, code: x.health?.hasCode == true)
+        }
+    }
+
+    /// How many passkeys the list holds for a site (what this iPhone knows; the KEY may hold more).
+    static func passkeys(for rp: String) -> Int { entries.filter { $0.passkey && $0.site == rp.lowercased() }.count }
+
     static func replace(with list: [AppChannel.ListEntry], done: @escaping (Int) -> Void) {
         guard isOn else { done(0); return }
         leftOut = (0, 0, 0)
+        store.set(Date(), forKey: atKey)
         let e: [Entry] = list.compactMap { x in
             let site = x.site.lowercased()
             guard site.contains("."), !site.contains(" ") else { leftOut.name += 1; return nil }

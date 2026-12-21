@@ -121,7 +121,7 @@ enum Ctap {
         case malformed(String)
     }
 
-    struct Assertion { let credentialID: Data; let authenticatorData: Data; let signature: Data; let userHandle: Data }
+    struct Assertion { let credentialID: Data; let authenticatorData: Data; let signature: Data; let userHandle: Data; var userName: String = "" }
     struct Registration { let credentialID: Data; let attestationObject: Data; let fmt: String; let authenticatorData: Data }
 
     private static func body(_ resp: Data) throws -> CBOR {
@@ -137,7 +137,8 @@ enum Ctap {
         // an assertion, so it must be there.
         guard let cred = m[1]?["id"]?.data else { throw Failure.malformed("no credential id") }
         let handle = m[4]?["id"]?.data ?? Data()
-        return Assertion(credentialID: cred, authenticatorData: auth, signature: sig, userHandle: handle)
+        // The KEY names the account when it chose among several (no allow list) and the PIN was checked.
+        return Assertion(credentialID: cred, authenticatorData: auth, signature: sig, userHandle: handle, userName: m[4]?["name"]?.string ?? "")
     }
 
     /// `passAttestation` false (the default) hands iOS "none" with an empty

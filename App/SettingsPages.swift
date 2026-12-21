@@ -275,7 +275,8 @@ struct KeyboardListPage: View {
                     BrandButton(title: link.busy && link.mode == .list ? "CANCEL" : "FILL THE LIST FROM MY KEY", filled: false) {
                         link.busy ? link.cancel() : link.list()
                     }
-                    Footnote(listNote ?? "Only site names and usernames come over, never passwords. The list also fills as you sign in through Favilla.")
+                    Footnote(listNote ?? "Only site names and usernames come over, never passwords. The list is matched to your KEY every time Favilla reads your accounts in VAULT, and also fills as you sign in through Favilla.")
+                    Footnote(AccountList.refreshedText() + ". iOS offers only what is in this list first: a passkey made since then (on a computer by USB, or from another phone) is under Use another account on the sign-in sheet until the list is matched again.")
                 }
                 Button {
                     AccountList.setOn(false) { _ in AccountList.setOn(true) { _ in count = AccountList.entries.count } }

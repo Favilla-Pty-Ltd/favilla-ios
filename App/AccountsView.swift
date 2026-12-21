@@ -364,7 +364,10 @@ final class AccountsModel: ObservableObject, VaultHost {
         // The list above the keyboard (when on) follows the KEY's: this is
         // where iOS learns which sites have a code, so Favilla shows on
         // their code fields.
-        if keyboard, AccountList.isOn { AccountList.replace(with: got) { n in Bunker.log("accounts: \(n) listed for the keyboard bar") } }
+        // Firmware issue #135: every read, also one served from this iPhone's copy,
+        // leaves iOS's list the same as the KEY's (nothing is sent when they agree).
+        _ = keyboard
+        if AccountList.isOn { AccountList.sync(with: got) { n, changed in if changed { Bunker.log("accounts: iOS's list matched to the KEY, \(n) listed") } } }
         listOff = !AccountList.isOn && got.contains { $0.health?.hasCode == true }
     }
 

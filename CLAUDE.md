@@ -11,6 +11,10 @@
 - Work the issues labelled `for-app`. Comment as you go, and close them when done (or relabel `bench` if Josh has to test first).
 - When the app needs something from the KEY, open an issue labelled `for-firmware` (plus `protocol` if it changes bytes) with the exact characteristic, bytes and behaviour.
 - `needs-josh` means wait for Josh. Never put secrets, passwords or personal bench logs in an issue.
+- The launch tracker (21 Dec 2026): the private repo `Favilla-Pty-Ltd/launch` has one issue per outcome, and Josh's dashboard at favillakey.io/launch reads it. Never edit that repo from here. The firmware chat keeps it up to date from the firmware repo's issues, so those issues have to tell the truth:
+  - A `for-app` issue finished in both apps: comment on it with both build numbers (TestFlight build, Android run number) and close it, or relabel it `bench` if Josh has to test first.
+  - A `for-app` issue that is blocked, or waiting on Josh: say so in a comment and label it `needs-josh`.
+  - Work started that has no issue yet: open one first, so it can be tracked.
 
 ## The twin app
 - `Favilla-Pty-Ltd/favilla-android` is the Android twin of this app (first build 2 Dec 2026). Its CLAUDE.md maps its files to this app's.

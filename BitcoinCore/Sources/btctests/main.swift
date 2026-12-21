@@ -596,6 +596,116 @@ func vaultSpendChecks() {
     refused("an answer for another payment", .doesNotOpen, on: VaultSpend(lock: lock, prev: prev, vout: sp.vout, amount: sp.amount, outputs: shifted)) { _ in }
 }
 
+/// The browser link (firmware issue #136): the extension's own vectors, Vectors/browser_link_vectors.json (the
+/// firmware's extension/link_vectors.json, made by extension/tests/link_test.mjs). Test keys only. The Android
+/// app's BrowserLinkTest is the same checks.
+func browserLinkChecks() {
+    let V = json(args[1] + "/browser_link_vectors.json")
+    guard let keys = V["keys"] as? [String: String], let qr = V["qr"] as? [String: Any], let uri = qr["uri"] as? String, let now = qr["now"] as? Int,
+          let want = qr["fields"] as? [String: Any], let phoneSk = Data(hex: keys["phone_sk"] ?? ""), let sessionSk = Data(hex: keys["session_sk"] ?? ""),
+          let browserSk = Data(hex: keys["browser_sk"] ?? ""), let phonePk = Data(hex: keys["phone_pk"] ?? "") else { check(false, "browser link: the vectors are there"); return }
+    func refusal(_ u: String, _ at: Int) -> String? { do { _ = try BrowserLink.readQr(u, now: at); return nil } catch { return (error as? BrowserLink.Refused)?.why ?? "?" } }
+    func event(_ k: String) -> LinkEvent? { ((V[k] as? [String: Any])?["event"]).flatMap { LinkEvent(object: $0) } }
+    func text(_ k: String, _ f: String) -> String { (V[k] as? [String: Any])?[f] as? String ?? "" }
+
+    for who in ["browser", "session", "phone"] {
+        check(Data(hex: keys[who + "_sk"] ?? "").flatMap { Secp256k1.xonly(secret: $0) }?.hex == keys[who + "_pk"], "browser link: the \(who) public key from its secret")
+    }
+
+    // 1. read and check the QR
+    guard let f = try? BrowserLink.readQr(uri, now: now) else { check(false, "browser link: the QR reads"); return }
+    check(f.op == want["op"] as? Int && f.b.hex == want["b"] as? String && f.e.hex == want["e"] as? String && f.t == want["t"] as? Int, "browser link: the QR's op, keys and time")
+    check(f.relays == (want["relays"] as? [String] ?? []) && f.name == want["name"] as? String && f.site == want["site"] as? String && f.user == want["user"] as? String, "browser link: the QR's relays, name, site and username")
+    check(BrowserLink.digest(f).hex == qr["digest"] as? String, "browser link: the digest the browser key signs")
+    check(f.relayURLs == ["wss://nos.lol", "wss://relay.damus.io"], "browser link: the relays as addresses")
+    if let g = uri.components(separatedBy: "&g=").last.flatMap({ BrowserLink.unb64url($0) }), let aux = Data(hex: qr["sign_aux"] as? String ?? "") {
+        check(Secp256k1.schnorrSign(secret: browserSk, message: BrowserLink.digest(f), aux: aux) == g, "browser link: the QR's signature is the browser key's, byte for byte")
+    } else { check(false, "browser link: the QR's signature reads") }
+    check(refusal(uri, f.t + 120) == nil && refusal(uri, f.t - 30) == nil && refusal(uri, f.t + 121) == "expired" && refusal(uri, f.t - 31) == "from the future", "browser link: a QR lasts 2 minutes and may be 30 s ahead")
+
+    // every bad QR in the vectors is refused, each for its own reason
+    let bad = V["qr_refused"] as? [[Any]] ?? []
+    check(bad.count >= 5, "browser link: the refused QRs are there")
+    var by: [String: String] = [:]
+    for row in bad {
+        guard row.count == 3, let name = row[0] as? String, let u = row[1] as? String, let at = row[2] as? Int else { check(false, "browser link: a refused QR reads"); continue }
+        let why = refusal(u, at)
+        check(why != nil, "browser link: refused: \(name)")
+        by[name] = why
+    }
+    check(by["expired"] == "expired" && by["changed site"] == "bad signature" && by["changed op"] == "bad signature" && by["field twice"] == "field twice" && by["unknown field"] == "unknown field", "browser link: each bad QR is refused for its own reason")
+
+    // what the forms forbid
+    func swap(_ a: String, _ b: String) -> String { let o = uri.replacingOccurrences(of: a, with: b); if o == uri { check(false, "browser link: the swap of \(a) changed nothing") }; return o }
+    let forbidden: [(String, String)] = [
+        ("another kind of code", "https://example.com/?v=1"), ("version 2", swap("v=1&", "v=2&")), ("op 4", swap("&o=1", "&o=4")),
+        ("a 9-digit time", swap("&t=1798000000", "&t=179800000")), ("a relay with wss://", swap("&r=nos.lol,relay.damus.io", "&r=wss://nos.lol")),
+        ("a relay in capitals", swap("&r=nos.lol,relay.damus.io", "&r=NOS.lol")), ("five relays", swap("&r=nos.lol,relay.damus.io", "&r=a,b,c,d,e")),
+        ("a line break in the site", swap("&s=eessplatform.eess.gov.au", "&s=%0Aevil")), ("a bad percent", swap("&s=eessplatform.eess.gov.au", "&s=%zz")),
+        ("a blank site", swap("&s=eessplatform.eess.gov.au", "&s=%20")), ("no site", swap("&s=eessplatform.eess.gov.au", "")),
+        ("another browser key", swap("&b=eb5m", "&b=eb5n")), ("a cut signature", String(uri.dropLast())), ("a trailing &", uri + "&"),
+        ("over 1,200 characters", uri + String(repeating: "x", count: 1200)),
+    ]
+    for (name, u) in forbidden { check(refusal(u, now) != nil, "browser link: refused: \(name)") }
+    check(refusal(swap("&u=accounts%40example.com", ""), now) == "bad signature", "browser link: a QR with its username taken out is not the one that was signed")
+
+    // the code
+    check(BrowserLink.code(b: f.b, e: f.e, p: phonePk) == V["code"] as? String, "browser link: the six digits")
+    guard let session = BrowserLink.Session(f, secret: phoneSk) else { check(false, "browser link: a session from the phone's key"); return }
+    check(session.code == V["code"] as? String && session.pub == phonePk, "browser link: a session reaches the same code")
+
+    // 2. the hello, byte for byte
+    let h = V["hello"] as? [String: Any] ?? [:]
+    check(BrowserLink.helloBody(name: "iPhone") == h["plaintext"] as? String, "browser link: the hello's body")
+    check(Nip44.conversationKey(secret: phoneSk, pub: f.e)?.hex == h["conversation_key"] as? String, "browser link: the conversation key")
+    if let at = h["created_at"] as? Int, let nonce = Data(hex: h["nonce"] as? String ?? ""), let ev = session.hello(name: "iPhone", now: at, nonce: nonce, aux: Data(repeating: 0, count: 32)), let w = event("hello") {
+        check(ev.content == h["content"] as? String, "browser link: the hello's content, byte for byte")
+        check(ev.id == h["event_id"] as? String, "browser link: the hello's event id")
+        check(ev.pubkey == w.pubkey && ev.kind == w.kind && ev.tags == w.tags && ev.createdAt == w.createdAt && ev.signatureHolds, "browser link: the hello's event, signed by the phone's key")
+    } else { check(false, "browser link: the hello is made") }
+
+    // 3. all three events open, for the right key only
+    for (name, sk, other, from) in [("hello", sessionSk, phoneSk, "phone_pk"), ("result", sessionSk, phoneSk, "phone_pk"), ("done", phoneSk, sessionSk, "session_pk")] {
+        guard let ev = event(name) else { check(false, "browser link: the \(name) event reads"); continue }
+        check(ev.signatureHolds, "browser link: \(name): its id and signature hold")
+        let o = BrowserLink.open(secret: sk, ev)
+        let wantBody = (try? JSONSerialization.jsonObject(with: Data(text(name, "plaintext").utf8))) as? NSDictionary
+        check(o != nil && o?.from == keys[from] && (o?.body as NSDictionary?) == wantBody, "browser link: \(name) opens to its body")
+        check(BrowserLink.open(secret: other, ev) == nil, "browser link: \(name) does not open for the other key")
+        var changed = ev; changed.createdAt += 1
+        check(BrowserLink.open(secret: sk, changed) == nil, "browser link: \(name) with a changed time is refused")
+    }
+    check(BrowserLink.resultBody(password: "Corr3ct-Horse!battery") == text("result", "plaintext"), "browser link: the result's body, as the extension writes it")
+    check(text("done", "plaintext") == "{\"t\":\"done\",\"filled\":2}", "browser link: the done's body")
+
+    // bodies
+    check(BrowserLink.resultBody(password: "a\"b\\c", user: "me", current: "old") == "{\"t\":\"result\",\"ok\":true,\"p\":\"a\\\"b\\\\c\",\"u\":\"me\",\"c\":\"old\"}", "browser link: a result with a username and the current password")
+    check(BrowserLink.resultBody(password: "p", current: "old") == "{\"t\":\"result\",\"ok\":true,\"p\":\"p\",\"c\":\"old\"}", "browser link: a result with the current password only")
+    check(BrowserLink.resultBody(password: "") == nil && BrowserLink.resultBody(password: String(repeating: "x", count: 201)) == nil && BrowserLink.resultBody(password: "p", user: String(repeating: "u", count: 101)) == nil && BrowserLink.resultBody(password: "p", current: "") == nil, "browser link: a result outside the sizes is not made")
+    check(BrowserLink.failedBody("no-login") == "{\"t\":\"result\",\"ok\":false,\"why\":\"no-login\"}" && BrowserLink.failedBody("something else") == "{\"t\":\"result\",\"ok\":false,\"why\":\"error\"}", "browser link: a failure names a reason the extension knows")
+    check(BrowserLink.helloBody(name: "  Pixel\u{e9} 9\n") == "{\"t\":\"hello\",\"v\":1,\"n\":\"Pixel 9\"}" && BrowserLink.phoneName(String(repeating: "x", count: 60)).count == 40, "browser link: the phone's name is printable ASCII, 40 at most")
+
+    // a session answers once and hears only its browser
+    if let done = event("done"), let ok = BrowserLink.resultBody(password: "pw"), let five = Data(hex: "0000000000000000000000000000000000000000000000000000000000000005") {
+        check(session.done(done, now: now + 21) == nil, "browser link: no done before the result went out")
+        check(session.result(ok, now: now + 20) != nil && session.result(ok, now: now + 21) == nil, "browser link: one result a session")
+        let stranger = BrowserLink.seal(secret: five, to: session.pub, body: "{\"t\":\"done\",\"filled\":2}", now: now + 21)
+        check(stranger != nil && session.done(stranger!, now: now + 21) == nil, "browser link: a done from another key is not the browser's")
+        let notDone = BrowserLink.seal(secret: sessionSk, to: session.pub, body: "{\"t\":\"hello\",\"v\":1}", now: now + 21)
+        check(notDone != nil && session.done(notDone!, now: now + 21) == nil, "browser link: another message from the browser is not a done")
+        if let late = BrowserLink.Session(f, secret: phoneSk) { _ = late.result(ok, now: now + 20); check(late.done(done, now: now + 361) == nil, "browser link: a done after the session's time is ignored") }
+        check(session.done(done, now: now + 21) == 2 && session.done(done, now: now + 22) == nil, "browser link: the done counts once")
+        check(session.filter() == "{\"kinds\":[28333],\"#p\":[\"" + (keys["phone_pk"] ?? "") + "\"],\"since\":" + String(now - 60) + "}", "browser link: what the phone asks a relay for")
+        check(BrowserLink.Session(f).map { $0.pub != session.pub } == true, "browser link: a fresh session has its own key")
+    } else { check(false, "browser link: the done event reads") }
+
+    // paired browsers and trust
+    let mine = BrowserLink.Browser(key: f.b.hex, name: f.name, pairedAt: 1798000000), other = BrowserLink.Browser(key: String(repeating: "11", count: 32), name: "Firefox on Linux", pairedAt: 1797000000)
+    check(BrowserLink.trust(f, paired: []) == .first && BrowserLink.trust(f, paired: [other, mine]) == .known && BrowserLink.trust(f, paired: [other]) == .unknown, "browser link: first pairing, a known browser, an unknown one")
+    var fill = f; fill.op = BrowserLink.opFill
+    check(BrowserLink.trust(fill, paired: []) == .unknown && BrowserLink.trust(fill, paired: [mine]) == .known, "browser link: a saved password never goes to an unpaired browser without the warning")
+}
+
 /// The vault's Nostr link (firmware issue #120): the vault page's own vectors, Vectors/link_vectors.json (firmware
 /// harness/pqsb_split/link_vectors.json, made with nostr-tools 2.26.0 by web/make_link_vectors.js). Test keys only.
 func vaultLinkChecks() {
@@ -790,6 +900,7 @@ func vaultTagChecks() {
 }
 vaultTagChecks()
 vaultLinkChecks()
+browserLinkChecks()
 
 func addressWallet() -> Descriptor? { (try? AddressSet(fvab: batch(single, 0))).map { Descriptor(addresses: $0) } }
 

@@ -46,6 +46,11 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     /// account named, so the KEY shows its picker (firmware issue #135).
     private var otherAccount: (() -> Void)?
     private var switching = false
+    /// A box iOS hands over as plain text (AutoFill > Passwords, or the key icon
+    /// on a code box iOS does not serve as a one-time code): the owner says what
+    /// goes in before the KEY is asked. Nothing is sent to the box unasked.
+    private var choosingText = false
+    private var lastForText: (site: String, user: String)?
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -59,6 +64,11 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         let onRetry: () -> Void = { [weak self] in self?.retry() }
         let root: AnyView = configuring
             ? AnyView(ProbeView(link: link, onClose: onClose))
+            : choosingText
+            ? AnyView(TextChoiceView(site: lastForText?.site, user: lastForText?.user ?? "",
+                                     onCode: { [weak self] in if #available(iOS 18.0, *) { self?.textCode() } },
+                                     onPassword: lastForText == nil ? nil : { [weak self] in self?.textPassword() },
+                                     onClose: onClose))
             : AnyView(SignInView(link: link, purpose: purpose, user: user, notice: notice, onRetry: onRetry, onName: onName,
                                  onNewPassword: purpose == .password && notice == nil ? { [weak self] in self?.startNewPassword() } : nil,
                                  onPassword: offerPassword ? passwordRoute : nil,
@@ -330,19 +340,34 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         Task { try? await Task.sleep(nanoseconds: 500_000_000); await job.load() }
     }
 
-    // A retype box (17 Nov bench): iOS fills a login into the form's first
-    // password box only, so the confirm box stays empty. AutoFill > Passwords >
-    // Favilla on that box asks for text instead: the KEY sends the login it
-    // just sent ("Send again?" within 60 s) and its password goes into the box.
+    // A box iOS hands over as plain text: AutoFill > Passwords > Favilla on any
+    // box, and (21 Dec 2026 bench, firmware issue #129) the key icon > Favilla on
+    // a code box in an app's own browser, which iOS does not send as a one-time
+    // code request. Favilla is not told which box it is, so it asks: the 2FA
+    // code, or the login just sent again (the retype box of 17 Nov). Until
+    // 21 Dec this sent the last password straight away, into a code box too.
     @available(iOS 18.0, *)
     override func prepareInterfaceForUserChoosingTextToInsert() {
-        LastRequest.save("Text for a box (AutoFill > Passwords)", [NewPassword.lastFill(within: 600) == nil ? "no login filled in the last 10 minutes" : "inserting the login just sent"])
-        guard let last = NewPassword.lastFill(within: 600) else {
-            purpose = .password
-            notice = "Fill a password from Favilla first. Then, within 10 minutes, come back to this box: AutoFill, Passwords, Favilla, and press ENTER on the KEY."
-            show()
-            return
-        }
+        lastForText = NewPassword.lastFill(within: 600)
+        LastRequest.save("Text for a box (AutoFill > Passwords)", [lastForText == nil ? "no login filled in the last 10 minutes: asking what goes in" : "asking what goes in: a one-time code, or the login just sent"])
+        choosingText = true
+        show()
+    }
+
+    /// The 2FA code as text: for the site just signed in to, else the owner types the name.
+    @available(iOS 18.0, *)
+    private func textCode() {
+        choosingText = false
+        let site = lastForText?.site ?? ""
+        // The last fill keeps a site or an app's name, not which: a name the KEY
+        // can't take as a site goes as an app name.
+        let isApp = !site.isEmpty && KeyLink.siteBytes(site: site, appName: false) == nil
+        oneTimeCode(site: site, isApp: isApp, insertText: true)
+    }
+
+    private func textPassword() {
+        guard let last = lastForText else { return }
+        choosingText = false
         fillPassword(site: last.site, user: last.user, insertText: true)
     }
 
@@ -402,14 +427,14 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     // MARK: - One-time codes
 
     @available(iOS 18.0, *)
-    private func oneTimeCode(site: String, isApp: Bool) {
+    private func oneTimeCode(site: String, isApp: Bool, insertText: Bool = false) {
         purpose = .oneTimeCode
         user = ""
         link.site = site
         link.siteIsAppName = isApp
         link.fillUser = ""
         let nameless = KeyLink.siteBytes(site: site, appName: isApp) == nil
-        onName = nameless ? { [weak self] name in self?.oneTimeCode(site: name, isApp: true) } : nil
+        onName = nameless ? { [weak self] name in self?.oneTimeCode(site: name, isApp: true, insertText: insertText) } : nil
         show()
         if nameless { return }
         let host = (isApp ? KeyLink.cleanAppName(site) : KeyLink.cleanSite(site)) ?? site
@@ -421,6 +446,11 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
             self.link.note("Code from the KEY (\(code.count) digits); handing it to iOS")
             LastRequest.save("One-time code for \(host)", self.link.lines)
             self.closed = true
+            if insertText {
+                // The box was handed over as plain text: the digits go in as text.
+                self.extensionContext.completeRequest(withTextToInsert: code, completionHandler: nil)
+                return
+            }
             self.extensionContext.completeOneTimeCodeRequest(using: ASOneTimeCodeCredential(code: code), completionHandler: nil)
         }
         retry = { [weak self] in self?.link.oneTimeCode() }

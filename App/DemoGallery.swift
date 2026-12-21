@@ -45,6 +45,9 @@ struct DemoGallery: View {
                 // iOS named the account: the way to the KEY's own picker (issue #135).
                 SignInView(link: link, purpose: .passkeySignIn(rp: "example.com"), user: "you@example.com", onOtherAccount: {}, onClose: {})
                     .onAppear { link.site = "example.com"; link.demoWaiting() }
+            case "x-text-choice":
+                // A box iOS hands over as plain text: a code, or the password again (issue #129).
+                TextChoiceView(site: "portal.example-exchange.com", user: "you@example.com", onCode: {}, onPassword: {}, onClose: {})
             case "x-passkey-none":
                 // A passkey sign-in the KEY has no passkey for (issue #104).
                 SignInView(link: link, purpose: .passkeySignIn(rp: "login.example.com"), onPassword: {}, onClose: {})

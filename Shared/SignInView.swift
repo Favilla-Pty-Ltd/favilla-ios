@@ -240,6 +240,73 @@ struct SignInView: View {
     }
 }
 
+/// A box iOS hands over as plain text: Favilla is not told which box it is, so
+/// the owner says what goes in before the KEY is asked (21 Dec 2026, firmware
+/// issue #129). A password is never sent to a box the owner did not choose it for.
+struct TextChoiceView: View {
+    /// The site signed in to from Favilla in the last ten minutes, if any.
+    var site: String?
+    var user: String = ""
+    var onCode: () -> Void
+    /// Nil when no login was filled lately: there is nothing to send again.
+    var onPassword: (() -> Void)?
+    var onClose: () -> Void
+
+    private func row(_ icon: String, _ title: String, _ detail: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                Image(systemName: icon).font(.system(size: 20, weight: .semibold)).foregroundStyle(Brand.brass).frame(width: 26)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(Brand.font(15, .semibold)).foregroundStyle(Brand.ink)
+                    Text(detail).font(Brand.small).foregroundStyle(Brand.grey).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(Brand.grey)
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .overlay(RoundedRectangle(cornerRadius: 12).stroke(Brand.brass.opacity(0.5), lineWidth: 1))
+            .contentShape(Rectangle())
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack {
+                Lockup(mark: 22, word: 15)
+                Spacer()
+                Button("Close", action: onClose).font(Brand.body).foregroundStyle(Brand.grey).frame(minHeight: 44)
+            }
+            Text("What goes in this box?").font(Brand.headline).foregroundStyle(Brand.ink)
+
+            if let site {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("LAST SIGN-IN FROM YOUR KEY").font(Brand.label).tracking(2).foregroundStyle(Brand.grey)
+                    Text(site).font(Brand.font(30, .bold)).foregroundStyle(Brand.ink).lineLimit(2).minimumScaleFactor(0.6)
+                    if !user.isEmpty { Text("as \(user)").font(Brand.body).foregroundStyle(Brand.grey) }
+                }
+                .padding(20)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Brand.card)
+                .clipShape(RoundedRectangle(cornerRadius: 14))
+            }
+
+            Text("iOS doesn't tell Favilla which box you tapped, so choose. Nothing is sent until you press ENTER on the KEY.")
+                .font(Brand.body).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
+
+            row("number.square", "One-time code",
+                site == nil ? "The 2FA code from your KEY. You type the site's name next." : "The 2FA code for this site, from your KEY.", onCode)
+            if let onPassword {
+                row("key", "Password again", "The password just sent, for a box that asks you to type it twice.", onPassword)
+            }
+            Spacer()
+        }
+        .padding(20)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(Brand.bg)
+    }
+}
+
 struct StepRow: View {
     let text: String
     let state: Int   // 0 to do, 1 now, 2 done

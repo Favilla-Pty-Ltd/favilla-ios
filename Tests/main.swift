@@ -639,6 +639,22 @@ do {
     // No relay at 127.0.0.1:1: the fetch fails before the KEY is asked for the copy.
     if case .failed(let why) = ob.o { check(why.contains("relay"), "vault: a relay that can't be reached stops the backup before VAULT_PUT: \(why)") } else { check(false, "vault: unreachable relay must fail") }
     check(fk2.sent.map { $0.0 } == [Vault.cInfo], "vault: nothing sent to the KEY after the relay failed")
+
+    // Firmware issue #137: Bluetooth turned off with a request in flight. iOS
+    // sends no disconnect, so the session itself must end the request.
+    let offSession = KeySession(chCreds)
+    final class WhyBox: @unchecked Sendable { var why = ""; var after = 0.0 }
+    let wb = WhyBox(), offDone = DispatchSemaphore(value: 0), offStart = Date()
+    Task {
+        do { _ = try await offSession.testInFlight(timeout: 30); wb.why = "answered" } catch { wb.why = "\(error)" }
+        wb.after = Date().timeIntervalSince(offStart)
+        offDone.signal()
+    }
+    Thread.sleep(forTimeInterval: 0.3)
+    offSession.testBluetoothOff()
+    let ended = offDone.wait(timeout: .now() + 5) == .success
+    check(ended && wb.why == KeySession.bluetoothOff && wb.after < 3, "session: Bluetooth off with a request in flight ends the request (\(ended ? wb.why : "still waiting after 5 s"))")
+    check(Vault.cutShort(KeySession.bluetoothOff, backup: true) == "Bluetooth was turned off before the backup finished. Nothing was lost; back up again." && Vault.cutShort("The KEY didn't answer.", backup: true) == "The KEY didn't answer.", "vault: a backup cut short by Bluetooth going off says so plainly, other failures keep their words")
     check(Vault.objectText(in: #"["EVENT","v",{"id":"a","tags":[["d","x"]],"content":"{"n":1}"}]"#) == #"{"id":"a","tags":[["d","x"]],"content":"{"n":1}"}"#, "vault: the event object is taken out of the frame verbatim")
 
     // 11s vectors (ctr 13 to 16): SHOW, LIST with health, HEALTH.

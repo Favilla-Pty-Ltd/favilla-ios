@@ -176,6 +176,14 @@ enum Vault {
         why == vaultModeLine && life == 2 ? olderFirmware : why
     }
 
+    /// A run that Bluetooth going off cut short (firmware issue #137): a plain
+    /// line for the page. A backup left unfinished stays pending on the KEY.
+    static func cutShort(_ why: String, backup: Bool) -> String {
+        guard why.contains(KeySession.bluetoothOff) else { return why }
+        return backup ? "Bluetooth was turned off before the backup finished. Nothing was lost; back up again."
+                      : "Bluetooth was turned off before the restore finished. Turn it on and restore again."
+    }
+
     static func info(_ k: ChannelCaller) async throws -> Info {
         let a = try await k.request(cInfo, Data(), timeout: 6)
         if let why = refusal(a) { throw Failure(why) }

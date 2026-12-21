@@ -168,7 +168,7 @@ final class VaultService: ObservableObject {
                 note("restored: result \(result), \(added) added, \(removed) removed")
                 refresh()
             case .failed(let why):
-                status = why
+                status = Vault.cutShort(why, backup: backup)
                 note("failed: \(why)")
             }
         }

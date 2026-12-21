@@ -15,6 +15,9 @@ import Foundation
 final class KeySession: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, @unchecked Sendable {
     struct Failure: Error, CustomStringConvertible { let description: String; init(_ s: String) { description = s } }
     static let linkClosed = "The link to the KEY closed."
+    /// What a request in flight ends with when iOS turns Bluetooth off under it
+    /// (firmware issue #137).
+    static let bluetoothOff = "Bluetooth was turned off."
     /// True for the failure thrown before a request went out: the link had
     /// already gone (a sheet left waiting on the owner). Nothing reached the
     /// KEY, so the same request can go again on a new session.
@@ -160,13 +163,46 @@ final class KeySession: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
         q.asyncAfter(deadline: .now() + s, execute: t)
     }
 
-    private func failOpen(_ why: String) {
+    /// The link is given up: end whatever was waiting on it. The one timer
+    /// serves the open and each request, so cancelling it here must also end a
+    /// request in flight: a cancelled limit never leaves a continuation
+    /// unresumed (firmware issue #137: Bluetooth turned off during a backup
+    /// brings no disconnect from iOS, and the backup waited for ever).
+    private func failOpen(_ why: String, request: String? = nil) {
         mark(why)
         timer?.cancel()
         if let p = peripheral { central?.cancelPeripheralConnection(p) }
         central?.stopScan()
         opened?.resume(throwing: Failure(why)); opened = nil
+        if let w = waiting {
+            waiting = nil
+            writes = []
+            chanIn = nil
+            mark(String(format: "request %02x ctr %u ended: %@", w.cmd, w.ctr, request ?? why))
+            w.k.resume(throwing: Failure(request ?? why))
+        }
     }
+
+    /// iOS says Bluetooth is off (or is restarting it) and it stayed so.
+    private func bluetoothWentOff() {
+        failOpen("iOS is telling apps Bluetooth is off. If Settings shows it on, it is paused: open Control Centre and tap the Bluetooth button so it turns blue (or Settings > Bluetooth > Allow New Connections), then try again.",
+                 request: KeySession.bluetoothOff)
+    }
+
+    #if FAVILLA_TESTS
+    /// Tests/main.swift only (firmware issue #137; compiled with -D FAVILLA_TESTS,
+    /// never in the app): a request in flight with no KEY, and Bluetooth going
+    /// off under it, through the same ending the app uses.
+    func testInFlight(timeout: TimeInterval) async throws -> AppChannel.Answer {
+        try await withCheckedThrowingContinuation { (k: CheckedContinuation<AppChannel.Answer, Error>) in
+            q.async {
+                self.waiting = (0x40, 1, k)
+                self.arm(timeout) { self.noAnswer(0x40, 1) }
+            }
+        }
+    }
+    func testBluetoothOff() { q.async { self.bluetoothWentOff() } }
+    #endif
 
     private var pendingLimit: TimeInterval = 0
     private var writeStarted = Date()
@@ -232,11 +268,13 @@ final class KeySession: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
                 }
             }
         case .unauthorized: failOpen("Bluetooth isn't allowed for Favilla. iPhone Settings > Favilla > Bluetooth.")
-        case .poweredOff:
+        case .poweredOff, .resetting:
             // As KeyLink (29 Nov): "off" can come first and "on" straight after.
+            // iOS sends no disconnect for either state, so a request in flight
+            // is ended here too (firmware issue #137).
             q.asyncAfter(deadline: .now() + 2.5) { [weak self] in
                 guard let self, !self.closed, c === self.central, c.state != .poweredOn, self.peripheral?.state != .connected else { return }
-                self.failOpen("iOS is telling apps Bluetooth is off. If Settings shows it on, it is paused: open Control Centre and tap the Bluetooth button so it turns blue (or Settings > Bluetooth > Allow New Connections), then try again.")
+                self.bluetoothWentOff()
             }
         case .unsupported: failOpen("Bluetooth unsupported.")
         default: break

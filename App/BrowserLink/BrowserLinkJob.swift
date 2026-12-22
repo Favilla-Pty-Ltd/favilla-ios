@@ -67,6 +67,9 @@ final class BrowserLinkJob: ObservableObject {
     private let pages: BrowserLink.Pages?
     var paged: Bool { pages != nil }
     /// Op 4: what the page being answered asked for ("user", "login", ...), and how many pages were answered.
+    /// It ended well, or the owner stopped it: the page closes by itself after a moment (the owner,
+    /// 22 Dec 2026). A failure, or the five minutes running out, stays until it is read.
+    @Published private(set) var autoClose = false
     @Published private(set) var asking: String?
     @Published private(set) var answered = 0
     private var queued: [BrowserLink.Ask] = []
@@ -153,6 +156,7 @@ final class BrowserLinkJob: ObservableObject {
         if let pages { if let step = pages.feed(ev, now: now) { pageStep(step) }; return }
         guard let n = session.done(ev, now: now) else { return }      // anything but this browser's done is ignored without a word
         phase = .filled(n)
+        if n > 0 { autoClose = true }
         stopListening()
     }
     private func stopListening() {
@@ -210,6 +214,7 @@ final class BrowserLinkJob: ObservableObject {
             }
         case .end:
             phase = .ended("The browser has finished. Nothing is kept on this iPhone or in the browser.")
+            autoClose = true
             close()
         }
     }
@@ -224,6 +229,7 @@ final class BrowserLinkJob: ObservableObject {
     func stop() {
         guard pages != nil, !closed else { return }
         phase = .ended("Stopped. The browser was told, and nothing more will be sent.")
+        autoClose = true
         Task { await sendEnd(); close() }
     }
 

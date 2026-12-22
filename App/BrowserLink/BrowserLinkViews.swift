@@ -250,7 +250,9 @@ struct BrowserLinkRun: View {
 
                 switch job.phase {
                 case .pairing: EmptyView()
-                case .filled, .notHeard: BrandButton(title: "DONE", filled: true, action: onClose)
+                case .filled, .notHeard:
+                    if job.autoClose { Text("This page closes by itself.").font(Brand.small).foregroundStyle(Brand.grey) }
+                    BrandButton(title: "DONE", filled: true, action: onClose)
                 case .failed: BrandButton(title: "SCAN A NEW QR", filled: true, action: onAgain)
                 default: EmptyView()
                 }
@@ -259,6 +261,12 @@ struct BrowserLinkRun: View {
         }
         .background(Brand.bg.ignoresSafeArea())
         .interactiveDismissDisabled()
+        // Finished or stopped: the page goes by itself, after long enough to read the line.
+        .task(id: job.autoClose) {
+            guard job.autoClose, Demo.mode == nil else { return }
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            if !Task.isCancelled { onClose() }
+        }
     }
 
     private var pagesOver: Bool { if case .ended = job.phase { return true }; return false }
@@ -271,6 +279,7 @@ struct BrowserLinkRun: View {
             WaitCard(title: "Check your KEY", detail: ask + " The browser is waiting.")
         case .ended(let why):
             Text(why).font(Brand.body).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true)
+            if job.autoClose { Text("This page closes by itself.").font(Brand.small).foregroundStyle(Brand.grey) }
             BrandButton(title: "DONE", filled: true, action: onClose)
         default:
             WaitCard(title: job.answered == 0 && pagesNote.isEmpty ? "Waiting for the browser to ask" : "Waiting for the next page",

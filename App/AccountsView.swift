@@ -52,7 +52,7 @@ final class AccountsModel: ObservableObject, VaultHost {
         return s
     }
 
-    func close() { session?.close(); session = nil }
+    func close() { session?.close(); session = nil; healthShort = true }
 
     // MARK: The vault backup courier (firmware issue #131, 19 Dec 2026)
 
@@ -548,17 +548,29 @@ final class AccountsModel: ObservableObject, VaultHost {
             if page.pending == lastPending, page.prefixes.isEmpty { return (buckets, page.pending) }
             lastPending = page.pending
             let doneBefore = buckets
-            for prefix in page.prefixes {
+            // Issue #143: the next few lists are fetched while one is being
+            // sent. A fetch that failed is met only at its own turn, so a list
+            // in the middle of being sent is always finished first.
+            var fetches: [Int: Task<[String], Error>] = [:]
+            func ahead(_ i: Int) {
+                let end = min(i + AppChannel.healthAhead, page.prefixes.count)
+                guard i < end else { return }
+                for j in i..<end where fetches[j] == nil {
+                    let p = page.prefixes[j]
+                    fetches[j] = Task { try await AccountsModel.hibp(p) }
+                }
+            }
+            defer { for t in fetches.values { t.cancel() } }
+            for (i, prefix) in page.prefixes.enumerated() {
                 if checkStop { return (buckets, page.pending) }
-                let suffixes = try await hibp(prefix)
-                // 11bc (issue #32): parts of up to 1,000, bit 15 on all but the last.
-                // Issue #73: a bucket that could not be fetched is never sent.
-                guard let parts = AppChannel.healthParts(prefix: prefix, suffixes: suffixes) else { throw KeySession.Failure(AppChannel.hibpUnreached) }
-                var left = page.pending
-                for body in parts { left = try await health(s, body: body).pending }
+                ahead(i)
+                let suffixes = try await fetches[i]!.value
+                fetches[i] = nil
+                ahead(i + 1)
+                let (left, parts) = try await sendBucket(s, prefix: prefix, suffixes: suffixes)
                 buckets += 1
                 progress(left, done: buckets - doneBefore)
-                note("bucket \(prefix): \(suffixes.count) hashes to the KEY in \(parts.count) part\(parts.count == 1 ? "" : "s")")
+                note("bucket \(prefix): \(suffixes.count) hashes to the KEY in \(parts) part\(parts == 1 ? "" : "s")\(healthShort ? ", 5 bytes a line" : "")")
             }
         }
         return (buckets, lastPending)
@@ -936,9 +948,9 @@ final class AccountsModel: ObservableObject, VaultHost {
                 case 2:
                     let suffixes = try await AccountsModel.hibp(one.prefix)
                     // Issue #73: a bucket that could not be fetched is never sent.
-                    guard let parts = AppChannel.healthParts(prefix: one.prefix, suffixes: suffixes) else { return (AppChannel.hibpUnreached, false) }
-                    for body in parts { _ = try await self.health(s, body: body) }
-                    self.note("check one \(e.site): one bucket, \(suffixes.count) hashes to the KEY in \(parts.count) part\(parts.count == 1 ? "" : "s")")
+                    guard suffixes.count >= AppChannel.healthMin else { return (AppChannel.hibpUnreached, false) }
+                    let (_, parts) = try await self.sendBucket(s, prefix: one.prefix, suffixes: suffixes)
+                    self.note("check one \(e.site): one bucket, \(suffixes.count) hashes to the KEY in \(parts) part\(parts == 1 ? "" : "s")")
                     return (nil, true)
                 case 3:
                     self.note("check one \(e.site): the KEY already has the verdict")
@@ -957,10 +969,37 @@ final class AccountsModel: ObservableObject, VaultHost {
         return h.breached ? "Seen in a breach. Change this password." : "Not in any known breach."
     }
 
+    /// 11il (issue #143): lines go as their first 5 bytes until a KEY refuses
+    /// that form; then 18 bytes for the rest of the session (`close()` resets).
+    private var healthShort = true
+    private struct HealthNotTaken: Error {}
+
+    /// One whole list to the KEY: (still pending, parts sent). 11bc (issue
+    /// #32): parts of up to 1,000, bit 15 on all but the last. Issue #73: a
+    /// list that could not be fetched is never sent.
+    private func sendBucket(_ s: KeySession, prefix: String, suffixes: [String]) async throws -> (Int, Int) {
+        let notTaken = KeySession.Failure("The KEY didn't accept the breach list, nothing was checked.")
+        while true {
+            let short = healthShort
+            guard let parts = AppChannel.healthParts(prefix: prefix, suffixes: suffixes, short: short) else { throw KeySession.Failure(AppChannel.hibpUnreached) }
+            var left = 0, again = false
+            for (i, body) in parts.enumerated() {
+                do { left = try await health(s, body: body).pending }
+                catch is HealthNotTaken {
+                    guard AppChannel.healthFallsBack(short: short, part: i, refused07: true) else { throw notTaken }
+                    note("the KEY doesn't take short breach lines (before 11il): 18 bytes a line from here")
+                    healthShort = false; again = true
+                    break
+                }
+            }
+            if !again { return (left, parts.count) }
+        }
+    }
+
     private func health(_ s: KeySession, body: Data) async throws -> AppChannel.HealthPage {
         let a = try await s.request(AppChannel.cHealth, body, timeout: 20)
         // 11eb (issue #73): 0x07 to a bucket means the KEY took no verdict from it. Not a pass.
-        if a.rsp == AppChannel.rErr, a.body.first == 0x07, !body.isEmpty { throw KeySession.Failure("The KEY didn't accept the breach list, nothing was checked.") }
+        if a.rsp == AppChannel.rErr, a.body.first == 0x07, !body.isEmpty { throw HealthNotTaken() }
         if a.rsp == AppChannel.rErr { throw KeySession.Failure(AccountsModel.refusal(a.body.first ?? 0xFF)) }
         guard a.rsp == AppChannel.rHealth else { throw KeySession.Failure("This KEY doesn't have the breach check yet (firmware 11s).") }
         do { return try AppChannel.parseHealth(a.body) } catch AppChannel.BodyFailure.status(let st) { throw KeySession.Failure(AccountsModel.refusal(st)) }

@@ -764,6 +764,13 @@ do {
     // 11bc (issue #32): a part with more to follow sets bit 15 of n.
     check(AppChannel.healthBody(prefix: "5BAA6", suffixes: ["1E4C9B93F3F0682250B6CF8331B7EE68FD8"], more: true).map(hx) == "5baa6001801e4c9b93f3f0682250b6cf8331b7ee68fd80", "11bc: a HEALTH part with more to follow sets bit 15")
     check(AppChannel.healthBody(prefix: "5BAA6", suffixes: Array(repeating: "1E4C9B93F3F0682250B6CF8331B7EE68FD8", count: 1001)) == nil, "11bc: over 1,000 lines must go as parts")
+    // 11il (firmware issue #143): short lines, bit 14 of n, the first 5 bytes of each.
+    check(AppChannel.healthBody(prefix: "5BAA6", suffixes: ["1E4C9B93F3F0682250B6CF8331B7EE68FD8"], short: true).map(hx) == "5baa6001401e4c9b93f3", "11il: a short HEALTH line is its first 5 bytes, bit 14 set")
+    check(AppChannel.healthBody(prefix: "5BAA6", suffixes: ["1E4C9B93F3F0682250B6CF8331B7EE68FD8"], more: true, short: true).map(hx) == "5baa6001c01e4c9b93f3", "11il: a short part with more to follow sets bits 14 and 15")
+    let shortBig = AppChannel.healthParts(prefix: "5BAA6", suffixes: Array(repeating: "1E4C9B93F3F0682250B6CF8331B7EE68FD8", count: 2100), short: true)
+    check(shortBig?.map(\.count) == [3 + 2 + 5000, 3 + 2 + 5000, 3 + 2 + 500] && shortBig?.allSatisfy { $0[4] & 0x40 != 0 } == true && shortBig?.last.map { $0[4] & 0x80 } == 0, "11il: every part of a short bucket is short, bit 15 on all but the last")
+    check(AppChannel.healthParts(prefix: "5BAA6", suffixes: Array(repeating: "1E4C9B93F3F0682250B6CF8331B7EE68FD8", count: 99), short: true) == nil, "11il: under 100 lines is never sent, short or not")
+    check(AppChannel.healthFallsBack(short: true, part: 0, refused07: true) && !AppChannel.healthFallsBack(short: true, part: 1, refused07: true) && !AppChannel.healthFallsBack(short: false, part: 0, refused07: true), "11il: only 0x07 to the first short part means send it again long")
     check(hx(AppChannel.request(AppChannel.cHealth, chCreds, ctr: 16, body: bucket ?? Data())) == "440102030405060708100000005baa6001001e4c9b93f3f0682250b6cf8331b7ee68fd80ec9607279f59cb15e70810f133159e4e", "health: HEALTH with one bucket matches")
 
     let refused = DispatchSemaphore(value: 0)

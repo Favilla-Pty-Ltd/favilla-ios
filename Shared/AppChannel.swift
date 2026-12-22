@@ -496,24 +496,41 @@ enum AppChannel {
     /// for a bucket under `healthMin` suffixes (or one that will not pack):
     /// nothing is sent for a fetch that failed, so the KEY never records
     /// "clean" from an empty list.
-    static func healthParts(prefix: String, suffixes: [String]) -> [Data]? {
+    ///
+    /// `short` (KEY 11il, firmware issue #143): each line is only its first 5
+    /// bytes (10 of the 35 hex digits), bit 14 of n set on every part. About a
+    /// quarter of the bytes; a KEY that does not take it answers 0x07 to the
+    /// first part and the whole bucket is sent again in the long form.
+    static func healthParts(prefix: String, suffixes: [String], short: Bool = false) -> [Data]? {
         guard suffixes.count >= healthMin else { return nil }
         var out: [Data] = [], sent = 0
         while sent < suffixes.count {
             let end = min(sent + healthPart, suffixes.count)
-            guard let body = healthBody(prefix: prefix, suffixes: Array(suffixes[sent..<end]), more: end < suffixes.count) else { return nil }
+            guard let body = healthBody(prefix: prefix, suffixes: Array(suffixes[sent..<end]), more: end < suffixes.count, short: short) else { return nil }
             out.append(body); sent = end
         }
         return out
     }
-    static func healthBody(prefix: String, suffixes: [String], more: Bool = false) -> Data? {
+    static func healthBody(prefix: String, suffixes: [String], more: Bool = false, short: Bool = false) -> Data? {
         guard prefix.count == 5, let p = packHex(prefix + "0"), suffixes.count <= healthPart else { return nil }
         var d = Data(p)
-        let n = suffixes.count | (more ? 0x8000 : 0)
+        let n = suffixes.count | (more ? 0x8000 : 0) | (short ? 0x4000 : 0)
         d.append(UInt8(n & 0xFF)); d.append(UInt8(n >> 8))
-        for s in suffixes { guard s.count == 35, let x = packHex(s + "0") else { return nil }; d.append(contentsOf: x) }
+        for s in suffixes {
+            guard s.count == 35, let x = packHex(s + "0") else { return nil }
+            d.append(contentsOf: short ? Array(x.prefix(5)) : x)
+        }
         return d
     }
+
+    /// What to do after the KEY's answer to the FIRST part of a bucket sent
+    /// short: 0x07 there means a KEY before 11il (the app never sends under
+    /// `healthMin` lines, so it is not "too small"): send the bucket again in
+    /// the long form and keep to it for the session.
+    static func healthFallsBack(short: Bool, part: Int, refused07: Bool) -> Bool { short && part == 0 && refused07 }
+
+    /// How many buckets are fetched ahead of the one being sent (issue #143).
+    static let healthAhead = 4
 
     // MARK: 11ax: vault edits (issue #30)
 

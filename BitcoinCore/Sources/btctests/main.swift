@@ -599,6 +599,88 @@ func vaultSpendChecks() {
 /// The browser link (firmware issue #136): the extension's own vectors, Vectors/browser_link_vectors.json (the
 /// firmware's extension/link_vectors.json, made by extension/tests/link_test.mjs). Test keys only. The Android
 /// app's BrowserLinkTest is the same checks.
+/// Page by page (op 4, firmware issue #145): browser_link_pages_vectors.json is the firmware's
+/// extension/link_pages_vectors.json, ten steps in order. Never change it to fit the code.
+func browserPagesChecks() {
+    let P = json(args[1] + "/browser_link_pages_vectors.json")
+    guard let keys = P["keys"] as? [String: String], let qr = P["qr"] as? [String: Any], let uri = qr["uri"] as? String, let now = qr["now"] as? Int,
+          let st = P["steps"] as? [[String: Any]], st.count == 10,
+          let phoneSk = Data(hex: keys["phone"] ?? ""), let sessionSk = Data(hex: keys["session"] ?? ""), let phonePk = Secp256k1.xonly(secret: phoneSk),
+          let f = try? BrowserLink.readQr(uri, now: now) else { check(false, "browser pages: the vectors are there and the op 4 QR reads"); return }
+    check(f.op == BrowserLink.opPages && f.site == "shop.example" && f.user == "", "browser pages: an op 4 QR reads")
+    func ev(_ k: Int) -> LinkEvent? { st[k]["event"].flatMap { LinkEvent(object: $0) } }
+    func at(_ k: Int) -> Int { st[k]["created_at"] as? Int ?? 0 }
+    func nonce(_ k: Int) -> Data { Data(hex: st[k]["nonce"] as? String ?? "") ?? Data() }
+    func same(_ e: LinkEvent?, _ k: Int) -> Bool { e != nil && e?.content == st[k]["content"] as? String && e?.id == st[k]["event_id"] as? String }
+    func fromBrowser(_ body: String, _ t: Int, secret: Data? = nil) -> LinkEvent? { BrowserLink.seal(secret: secret ?? sessionSk, to: phonePk, body: body, now: t) }
+    func fresh() -> BrowserLink.Pages? { BrowserLink.Pages(f, secret: phoneSk) }
+
+    // every kept step opens to its plaintext with the key it is for
+    check((0..<10).allSatisfy { k in
+        guard let e = ev(k), let o = BrowserLink.open(secret: st[k]["from"] as? String == "phone" ? sessionSk : phoneSk, e) else { return false }
+        return (o.body as NSDictionary) == ((try? JSONSerialization.jsonObject(with: Data((st[k]["plaintext"] as? String ?? "").utf8))) as? NSDictionary)
+    }, "browser pages: every kept step opens to its plaintext")
+
+    guard let s = fresh(), let e1 = ev(1), let e3 = ev(3), let e4 = ev(4), let e6 = ev(6), let e7 = ev(7), let e9 = ev(9) else { check(false, "browser pages: a session and the kept events"); return }
+    check(s.code == P["code"] as? String, "browser pages: the six digits")
+    check(same(s.hello(name: "iPhone", now: at(0), nonce: nonce(0)), 0), "browser pages: the hello, byte for byte")
+    // page one: the username, and only the username
+    check(s.feed(e1, now: at(1)) == .asked(BrowserLink.Ask(i: 1, what: "user", user: nil)), "browser pages: page one asks for the username")
+    check(s.feed(e1, now: at(1)) == nil, "browser pages: the same ask again is not taken")
+    check(BrowserLink.gotBody(i: 1, what: "user", user: "me@example.com") == st[2]["plaintext"] as? String, "browser pages: the username answer's body")
+    check(same(s.got(1, BrowserLink.gotBody(i: 1, what: "user", user: "me@example.com") ?? "", now: at(2), nonce: nonce(2)), 2), "browser pages: the username answer, byte for byte")
+    check(s.got(1, BrowserLink.gotBody(i: 1, what: "user", user: "me@example.com") ?? "", now: at(2)) == nil, "browser pages: an ask is answered once")
+    check(s.feed(e3, now: at(3)) == .done(i: 1, filled: 1) && s.feed(e3, now: at(3)) == nil, "browser pages: the browser says it filled page one, once")
+    // page two: the password, for the username the page shows
+    check(s.feed(e4, now: at(4)) == .asked(BrowserLink.Ask(i: 2, what: "login", user: "me@example.com")), "browser pages: page two asks for the login, with the username it shows")
+    check(same(s.got(2, BrowserLink.gotBody(i: 2, what: "login", password: "Corr3ct-Horse!battery") ?? "", now: at(5), nonce: nonce(5)), 5), "browser pages: the password answer, byte for byte")
+    check(s.feed(e6, now: at(6)) == .done(i: 2, filled: 1), "browser pages: page two filled")
+    // page three: a code the KEY does not have; the session stays open
+    check(s.feed(e7, now: at(7)) == .asked(BrowserLink.Ask(i: 3, what: "code", user: nil)), "browser pages: page three asks for a code")
+    check(same(s.got(3, BrowserLink.gotFailed(i: 3, "no-login"), now: at(8), nonce: nonce(8)), 8), "browser pages: a refusal, byte for byte")
+    check(!s.over, "browser pages: a refusal leaves the session open")
+    check(s.feed(e9, now: at(9)) == .end && s.over, "browser pages: the browser ends it")
+    check(fromBrowser("{\"t\":\"ask\",\"i\":4,\"w\":\"user\"}", f.t + 50).flatMap { s.feed($0, now: f.t + 50) } == nil && s.end(now: f.t + 51) == nil, "browser pages: nothing after end")
+
+    // each ask once, in order, one at a time
+    let t = f.t
+    func ask(_ i: Int, _ w: String = "user", _ extra: String = "") -> LinkEvent? { fromBrowser("{\"t\":\"ask\",\"i\":\(i),\"w\":\"\(w)\"\(extra)}", t + 10) }
+    func fed(_ p: BrowserLink.Pages, _ e: LinkEvent?, _ now: Int) -> BrowserLink.Pages.Step? { e.flatMap { p.feed($0, now: now) } }
+    if let p = fresh() {
+        check(fed(p, ask(2), t + 10) == nil && fed(p, ask(0), t + 10) == nil, "browser pages: an ask out of order is not taken")
+        check(fed(p, ask(1, "other"), t + 10) == nil && fed(p, ask(1, "new"), t + 10) == nil, "browser pages: an unknown ask, and a new login with no username, are not taken")
+        check(fed(p, ask(1, "login", ",\"u\":\"" + String(repeating: "x", count: 101) + "\""), t + 10) == nil, "browser pages: an over-long username is not taken")
+        check(fed(p, fromBrowser("{\"t\":\"ask\",\"i\":1,\"w\":\"user\"}", t + 10, secret: Data(repeating: 0, count: 31) + Data([8])), t + 10) == nil, "browser pages: an ask from another key is not taken")
+        check(fed(p, ask(1, "new", ",\"u\":\"me@example.com\""), t + 10) == .asked(BrowserLink.Ask(i: 1, what: "new", user: "me@example.com")), "browser pages: a new login with its username is taken")
+        check(fed(p, ask(2), t + 11) == nil, "browser pages: one ask at a time")
+        check(p.got(2, BrowserLink.gotFailed(i: 2, "timeout"), now: t + 12) == nil && p.got(1, BrowserLink.gotFailed(i: 1, "timeout"), now: t + 12) != nil, "browser pages: only the open ask is answered")
+        check(fed(p, fromBrowser("{\"t\":\"done\",\"i\":2,\"filled\":1}", t + 13), t + 13) == nil, "browser pages: a done for an ask not answered is ignored")
+        check(fed(p, ask(2), t + 14) != nil, "browser pages: after a refusal the next ask is taken")
+    }
+    if let p = fresh() {
+        var n = 0
+        for i in 1...12 where fed(p, ask(i), t + 10) != nil { n += 1; _ = p.got(i, BrowserLink.gotFailed(i: i, "timeout"), now: t + 11) }
+        check(n == BrowserLink.maxAsks, "browser pages: 8 asks at most (\(n))")
+    }
+    if let p = fresh() {
+        check(fed(p, ask(1), t + 301) == nil && p.late(t + 301) && !p.late(t + 300), "browser pages: nothing after 5 minutes")
+        let end = p.end(now: t + 20)
+        check(end.flatMap { BrowserLink.open(secret: sessionSk, $0) }?.body["t"] as? String == "end" && p.over && fed(p, ask(1), t + 21) == nil && p.end(now: t + 22) == nil, "browser pages: the phone's own end, once, and nothing after it")
+    }
+
+    // an answer carries what its page asked for and nothing more
+    check(BrowserLink.gotBody(i: 1, what: "user", user: "me@example.com", password: "secret") == nil && BrowserLink.gotBody(i: 1, what: "user") == nil, "browser pages: never a password on a username page")
+    check(BrowserLink.gotBody(i: 2, what: "login", user: "me", password: "pw") == "{\"t\":\"got\",\"i\":2,\"ok\":true,\"p\":\"pw\",\"u\":\"me\"}", "browser pages: a login answer with its username")
+    check(BrowserLink.gotBody(i: 2, what: "login", password: String(repeating: "x", count: 201)) == nil && BrowserLink.gotBody(i: 2, what: "login", password: "pw", current: "old") == nil, "browser pages: a login answer's limits")
+    check(BrowserLink.gotBody(i: 3, what: "code", code: "492039") == "{\"t\":\"got\",\"i\":3,\"ok\":true,\"o\":\"492039\"}", "browser pages: a code answer")
+    check(BrowserLink.gotBody(i: 3, what: "code", code: "12a456") == nil && BrowserLink.gotBody(i: 3, what: "code", code: "12345") == nil && BrowserLink.gotBody(i: 3, what: "code", password: "pw", code: "492039") == nil, "browser pages: a code is 6 to 8 digits and nothing else")
+    check(BrowserLink.gotBody(i: 4, what: "new", password: "pw") == "{\"t\":\"got\",\"i\":4,\"ok\":true,\"p\":\"pw\"}" && BrowserLink.gotBody(i: 4, what: "new", user: "me", password: "pw") == nil, "browser pages: a new password answer")
+    check(BrowserLink.gotBody(i: 5, what: "change", user: "me", password: "new", current: "old") == "{\"t\":\"got\",\"i\":5,\"ok\":true,\"p\":\"new\",\"c\":\"old\",\"u\":\"me\"}" && BrowserLink.gotBody(i: 5, what: "change", password: "new") == nil, "browser pages: a change answer")
+    check(BrowserLink.gotFailed(i: 6, "something else") == "{\"t\":\"got\",\"i\":6,\"ok\":false,\"why\":\"error\"}", "browser pages: an unknown reason goes as error")
+    // op 4 can ask for a saved login, so its trust is op 3's: never the easy pairing page
+    check(BrowserLink.trust(f, paired: []) == .unknown && BrowserLink.trust(f, paired: [BrowserLink.Browser(key: f.b.hex, name: "Chrome", pairedAt: 1)]) == .known, "browser pages: trust as op 3")
+}
+
 func browserLinkChecks() {
     let V = json(args[1] + "/browser_link_vectors.json")
     guard let keys = V["keys"] as? [String: String], let qr = V["qr"] as? [String: Any], let uri = qr["uri"] as? String, let now = qr["now"] as? Int,
@@ -648,7 +730,7 @@ func browserLinkChecks() {
     // what the forms forbid
     func swap(_ a: String, _ b: String) -> String { let o = uri.replacingOccurrences(of: a, with: b); if o == uri { check(false, "browser link: the swap of \(a) changed nothing") }; return o }
     let forbidden: [(String, String)] = [
-        ("another kind of code", "https://example.com/?v=1"), ("version 2", swap("v=1&", "v=2&")), ("op 4", swap("&o=1", "&o=4")),
+        ("another kind of code", "https://example.com/?v=1"), ("version 2", swap("v=1&", "v=2&")), ("op 5", swap("&o=1", "&o=5")),
         ("a 9-digit time", swap("&t=1798000000", "&t=179800000")), ("a relay with wss://", swap("&r=nos.lol,relay.damus.io", "&r=wss://nos.lol")),
         ("a relay in capitals", swap("&r=nos.lol,relay.damus.io", "&r=NOS.lol")), ("five relays", swap("&r=nos.lol,relay.damus.io", "&r=a,b,c,d,e")),
         ("a line break in the site", swap("&s=eessplatform.eess.gov.au", "&s=%0Aevil")), ("a bad percent", swap("&s=eessplatform.eess.gov.au", "&s=%zz")),
@@ -911,6 +993,7 @@ func vaultTagChecks() {
 vaultTagChecks()
 vaultLinkChecks()
 browserLinkChecks()
+browserPagesChecks()
 
 func addressWallet() -> Descriptor? { (try? AddressSet(fvab: batch(single, 0))).map { Descriptor(addresses: $0) } }
 

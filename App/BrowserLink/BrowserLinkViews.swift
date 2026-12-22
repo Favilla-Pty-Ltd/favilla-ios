@@ -25,7 +25,7 @@ struct BrowserLinkView: View {
     var body: some View {
         Group {
             if let job {
-                BrowserLinkRun(job: job, onClose: { job.close(); onClose() }, onAgain: { job.close(); self.job = nil })
+                BrowserLinkRun(job: job, onClose: { job.leave(); onClose() }, onAgain: { job.leave(); self.job = nil })
             } else if let refused {
                 notTaken(refused)
             } else if showBrowsers {
@@ -116,6 +116,8 @@ struct BrowserLinkView: View {
         case "vault-link-warn": f.op = 3; job = BrowserLinkJob(sample: f, trust: .unknown, phase: .pairing)
         case "vault-link-filled": job = BrowserLinkJob(sample: f, trust: .known, phase: .filled(2))
         case "vault-link-refused": refused = BrowserLinkView.words("bad signature")
+        case "vault-link-pages": f.op = 4; job = BrowserLinkJob(sample: f, trust: .known, phase: .onKey("The page asks for your password. The KEY shows eessplatform.eess.gov.au. Press ENTER there."))
+        case "vault-link-pages-wait": f.op = 4; job = BrowserLinkJob(sample: f, trust: .known, phase: .waiting("The browser filled 1 box on the page."))
         case "vault-link-browsers": showBrowsers = true
         default: job = BrowserLinkJob(sample: f, trust: .known, phase: .onKey("The KEY shows NEW ENTRY for eess.gov.au. Hold ENTER there to save it."))
         }
@@ -134,7 +136,7 @@ struct BrowserLinkRun: View {
     private var what: String {
         switch job.op {
         case BrowserLink.opChange: return "CHANGING THE PASSWORD ON"
-        case BrowserLink.opFill: return "SIGNING IN ON"
+        case BrowserLink.opFill, BrowserLink.opPages: return "SIGNING IN ON"
         default: return "NEW LOGIN ON"
         }
     }
@@ -144,13 +146,27 @@ struct BrowserLinkRun: View {
     private var headline: String {
         switch job.phase {
         case .pairing: return job.trust == .first ? "Pair this browser?" : "Not a browser you have paired"
-        case .connecting: return "Connecting to your KEY"
-        case .onKey: return "Check your KEY"
+        case .connecting: return job.paged ? "Waiting for the page" : "Connecting to your KEY"
+        case .onKey: return job.paged ? BrowserLinkRun.asks(job.asking) : "Check your KEY"
         case .sending: return "Sending to the browser"
         case .sent: return "Sent to the browser"
         case .filled: return "Filled"
         case .notHeard: return "Sent"
         case .failed: return "Not done"
+        case .waiting(let note): return job.answered == 0 && note.isEmpty ? "Waiting for the page" : "Waiting for the next page"
+        case .ended: return "Finished"
+        }
+    }
+
+    /// Page by page (op 4): what the page in front of the owner asks for, in the owner's words.
+    static func asks(_ what: String?) -> String {
+        switch what {
+        case "user": return "The page asks for your username"
+        case "login": return "The page asks for your password"
+        case "code": return "The page asks for a one-time code"
+        case "new": return "The page asks for a new password"
+        case "change": return "The page asks to change the password"
+        default: return "Check your KEY"
         }
     }
 
@@ -163,7 +179,7 @@ struct BrowserLinkRun: View {
         case .sending: return 3
         case .sent, .notHeard: return 4
         case .filled: return 5
-        case .failed: return -1
+        case .failed, .waiting, .ended: return -1
         }
     }
     private var steps: [(String, Int)] {     // 0 to do, 1 now, 2 done
@@ -208,6 +224,8 @@ struct BrowserLinkRun: View {
                     if case .failed(let why) = job.phase {
                         Text(why).font(Brand.body).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true)
                         Text("The browser was told, if a relay could be reached. Nothing is kept on this iPhone.").font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
+                    } else if job.paged {
+                        paging
                     } else {
                         VStack(alignment: .leading, spacing: 14) {
                             ForEach(Array(steps.enumerated()), id: \.offset) { _, s in StepRow(text: s.0, state: s.1) }
@@ -243,6 +261,28 @@ struct BrowserLinkRun: View {
         .interactiveDismissDisabled()
     }
 
+    private var pagesOver: Bool { if case .ended = job.phase { return true }; return false }
+    private var pagesNote: String { if case .waiting(let n) = job.phase { return n }; return "" }
+
+    /// Page by page (op 4): what is asked now, waiting for the next page in between, and Stop all the time.
+    @ViewBuilder private var paging: some View {
+        switch job.phase {
+        case .onKey(let ask):
+            WaitCard(title: "Check your KEY", detail: ask + " The browser is waiting.")
+        case .ended(let why):
+            Text(why).font(Brand.body).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true)
+            BrandButton(title: "DONE", filled: true, action: onClose)
+        default:
+            WaitCard(title: job.answered == 0 && pagesNote.isEmpty ? "Waiting for the browser to ask" : "Waiting for the next page",
+                     detail: (pagesNote.isEmpty ? "" : pagesNote + " ") + "Go on in the browser. Each page asks your KEY again, one ENTER a page, so no password waits in the browser between pages.")
+        }
+        if !pagesOver {
+            Text("Keep Favilla open on this page until you are signed in. If you leave it, a page the browser asks for meanwhile can be missed: come back, press STOP and make a new QR. The session ends by itself five minutes after the QR was made.")
+                .font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
+            BrandButton(title: "STOP", filled: false) { job.stop() }
+        }
+    }
+
     /// The six digits, as large as the site's name: the popup shows the same.
     private var codeCard: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -271,7 +311,7 @@ struct BrowserLinkRun: View {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 10) {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Brand.danger)
-                    Text(job.op == BrowserLink.opFill ? "It is asking for a saved password" : "This QR is not from a paired browser").font(Brand.font(16, .semibold)).foregroundStyle(Brand.ink)
+                    Text(job.op == BrowserLink.opFill ? "It is asking for a saved password" : job.paged ? "It can ask for a saved password" : "This QR is not from a paired browser").font(Brand.font(16, .semibold)).foregroundStyle(Brand.ink)
                 }
                 Text("A web page can draw a QR that looks like Favilla's, but it cannot sign one as a browser you have paired. If you did not just open this QR from the Favilla button in the toolbar of a browser you are setting up, stop.")
                     .font(Brand.body).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true)

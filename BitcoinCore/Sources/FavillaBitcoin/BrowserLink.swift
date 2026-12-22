@@ -23,6 +23,11 @@ public enum BrowserLink {
     /// and no other (no `www.`, no `http:`, no query).
     public static let webPrefix = "https://favillakey.io/link/#"
     public static let opNew = 1, opChange = 2, opFill = 3
+    /// Page by page (firmware issue #145): one scan, then the browser asks for each page's boxes in turn.
+    public static let opPages = 4
+    /// What a page can ask for, and how many asks one session takes.
+    public static let asks = ["user", "login", "code", "new", "change"]
+    public static let maxAsks = 8
 
     /// The reasons the extension knows; anything else it shows as "error".
     public static let why = ["declined", "locked", "busy", "timeout", "no-login", "not-vault", "error"]
@@ -125,7 +130,7 @@ public enum BrowserLink {
         }
         guard q["v"] == "1" else { throw Refused("unknown version") }
         let o = q["o"] ?? "", ts = q["t"] ?? ""
-        guard o == "1" || o == "2" || o == "3" else { throw Refused("bad field") }
+        guard o == "1" || o == "2" || o == "3" || o == "4" else { throw Refused("bad field") }
         guard ts.utf8.count == 10, ts.utf8.allSatisfy({ $0 >= 0x30 && $0 <= 0x39 }), let t = Int(ts), let op = Int(o) else { throw Refused("bad field") }
         guard let b = unb64url(q["b"] ?? ""), let e = unb64url(q["e"] ?? ""), let g = unb64url(q["g"] ?? "") else { throw Refused("bad base64") }
         guard b.count == 32, e.count == 32, g.count == 64 else { throw Refused("bad key") }
@@ -265,10 +270,143 @@ public enum BrowserLink {
         case unknown     // browsers are paired and this is not one of them: the warning, hard to tap through
     }
 
-    /// A saved password (op 3) never goes to a browser that is not already paired without the warning.
+    /// A saved password (op 3, and op 4, which can ask for one) never goes to a browser that is not already
+    /// paired without the warning.
     public static func trust(_ f: Fields, paired: [Browser]) -> Trust {
         let key = f.b.hex
         if paired.contains(where: { $0.key == key }) { return .known }
-        return paired.isEmpty && f.op != opFill ? .first : .unknown
+        return paired.isEmpty && f.op != opFill && f.op != opPages ? .first : .unknown
+    }
+
+    // MARK: Page by page (op 4, firmware issue #145): the phone's side
+
+    /// What the browser asks for the page in front of the owner. `user` is nil when the ask gave none.
+    public struct Ask: Equatable {
+        public let i: Int
+        public let what: String
+        public let user: String?
+        public init(i: Int, what: String, user: String?) { self.i = i; self.what = what; self.user = user }
+    }
+
+    /// The answer to one ask, carrying what its page asked for and nothing more (the browser refuses any
+    /// other field). nil when a field is missing, too long, or not this page's. For `user` the answer is the
+    /// username alone: the password the KEY sent with it is never given to this function.
+    public static func gotBody(i: Int, what: String, user: String? = nil, password: String? = nil, current: String? = nil, code: String? = nil) -> String? {
+        func ok(_ s: String?, _ max: Int) -> Bool { guard let s else { return false }; return !s.isEmpty && s.utf16.count <= max }
+        let head = "{\"t\":\"got\",\"i\":\(i),\"ok\":true"
+        let u = user.map { ",\"u\":" + LinkEvent.quote($0) } ?? ""
+        if user != nil, !ok(user, 100) { return nil }
+        switch what {
+        case "user":
+            guard ok(user, 100), password == nil, current == nil, code == nil else { return nil }
+            return head + u + "}"
+        case "login":
+            guard let password, ok(password, 200), current == nil, code == nil else { return nil }
+            return head + ",\"p\":" + LinkEvent.quote(password) + u + "}"
+        case "code":
+            guard let code, (6...8).contains(code.utf8.count), code.utf8.allSatisfy({ $0 >= 0x30 && $0 <= 0x39 }), user == nil, password == nil, current == nil else { return nil }
+            return head + ",\"o\":" + LinkEvent.quote(code) + "}"
+        case "new":
+            guard let password, ok(password, 200), user == nil, current == nil, code == nil else { return nil }
+            return head + ",\"p\":" + LinkEvent.quote(password) + "}"
+        case "change":
+            guard let password, ok(password, 200), let current, ok(current, 200), code == nil else { return nil }
+            return head + ",\"p\":" + LinkEvent.quote(password) + ",\"c\":" + LinkEvent.quote(current) + u + "}"
+        default: return nil
+        }
+    }
+
+    /// It will not happen for this page. The session stays open.
+    public static func gotFailed(i: Int, _ reason: String) -> String {
+        "{\"t\":\"got\",\"i\":\(i),\"ok\":false,\"why\":" + LinkEvent.quote(why.contains(reason) ? reason : "error") + "}"
+    }
+
+    public static let endBody = "{\"t\":\"end\"}"
+
+    /// The phone's side of a page-by-page session: one key made for it, the hello, then each ask taken once
+    /// and in order, one at a time, 8 at most, until `end` or 5 minutes after the QR was made. Only this
+    /// session's browser key counts. Anything that does not open, verify and fit is ignored without a word.
+    public final class Pages {
+        public enum Step: Equatable {
+            case asked(Ask)
+            case done(i: Int, filled: Int)
+            case end
+        }
+        public let fields: Fields
+        private let secret: Data
+        public let pub: Data
+        public let code: String
+        public private(set) var over = false
+        /// The ask that is open (taken, not yet answered), or nil.
+        public private(set) var waiting: Ask?
+        private var taken = 0        // the highest i taken
+        private var answered = 0     // the highest i answered
+        private var filledFor = 0    // the highest i the browser said it filled
+
+        /// nil only if the given secret is not a key (the default is a fresh one).
+        public init?(_ fields: Fields, secret: Data? = nil) {
+            guard let s = secret ?? Session.freshSecret(), let p = Secp256k1.xonly(secret: s) else { return nil }
+            self.fields = fields; self.secret = s; pub = p
+            code = BrowserLink.code(b: fields.b, e: fields.e, p: p)
+        }
+
+        public func late(_ now: Int) -> Bool { now > fields.t + BrowserLink.sessionTTL }
+
+        public func hello(name: String, now: Int, nonce: Data = GiftWrap.systemRandom(32), aux: Data = GiftWrap.systemRandom(32)) -> LinkEvent? {
+            BrowserLink.seal(secret: secret, to: fields.e, body: BrowserLink.helloBody(name: name), now: now, nonce: nonce, aux: aux)
+        }
+
+        public func filter() -> String {
+            "{\"kinds\":[\(BrowserLink.kind)],\"#p\":[" + LinkEvent.quote(pub.hex) + "],\"since\":" + String(fields.t - 60) + "}"
+        }
+
+        private func whole(_ v: Any?) -> Int? {
+            if let n = v as? Int { return n >= 0 && n <= 1000 ? n : nil }       // a whole JSON number reads as Int on Linux
+            guard let d = v as? Double, d == d.rounded(), d >= 0, d <= 1000 else { return nil }
+            return Int(d)
+        }
+
+        /// One event from a relay. nil for anything that is not this session's next step.
+        public func feed(_ ev: LinkEvent, now: Int) -> Step? {
+            guard !over, !late(now), let m = BrowserLink.open(secret: secret, ev), m.from == fields.e.hex,
+                  m.at >= fields.t - 60, m.at <= fields.t + BrowserLink.sessionTTL + 60 else { return nil }
+            switch m.body["t"] as? String {
+            case "end":
+                over = true; waiting = nil
+                return .end
+            case "ask":
+                guard waiting == nil, let i = whole(m.body["i"]), i == taken + 1, i <= BrowserLink.maxAsks,        // one at a time, once, in order
+                      let w = m.body["w"] as? String, BrowserLink.asks.contains(w) else { return nil }
+                var user: String? = nil
+                if let raw = m.body["u"] {
+                    guard let u = raw as? String, !u.isEmpty, u.unicodeScalars.count <= 100, BrowserLink.plain(u) else { return nil }
+                    user = u
+                }
+                if w == "new", user == nil { return nil }
+                taken = i
+                let ask = Ask(i: i, what: w, user: user)
+                waiting = ask
+                return .asked(ask)
+            case "done":
+                guard let i = whole(m.body["i"]), let n = whole(m.body["filled"]), i == answered, i > filledFor, n <= 100 else { return nil }
+                filledFor = i
+                return .done(i: i, filled: n)
+            default: return nil
+            }
+        }
+
+        /// The answer to the open ask, once. `body` is gotBody's or gotFailed's for the same i.
+        public func got(_ i: Int, _ body: String, now: Int, nonce: Data = GiftWrap.systemRandom(32), aux: Data = GiftWrap.systemRandom(32)) -> LinkEvent? {
+            guard !over, waiting?.i == i, let ev = BrowserLink.seal(secret: secret, to: fields.e, body: body, now: now, nonce: nonce, aux: aux) else { return nil }
+            waiting = nil; answered = i
+            return ev
+        }
+
+        /// The owner's Stop, or the phone giving up: once, and nothing after it counts.
+        public func end(now: Int, nonce: Data = GiftWrap.systemRandom(32), aux: Data = GiftWrap.systemRandom(32)) -> LinkEvent? {
+            guard !over else { return nil }
+            over = true; waiting = nil
+            return BrowserLink.seal(secret: secret, to: fields.e, body: BrowserLink.endBody, now: now, nonce: nonce, aux: aux)
+        }
     }
 }

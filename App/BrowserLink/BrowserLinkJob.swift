@@ -52,6 +52,9 @@ final class BrowserLinkJob: ObservableObject {
         case filled(Int)             // the browser said so
         case notHeard                // sent, but the browser did not say it filled in time
         case failed(String)          // it did not happen; the browser was told why if it could be
+        // Page by page (op 4, firmware issue #145):
+        case waiting(String)         // nothing is asked now: waiting for the browser's next page. What came of the last one
+        case ended(String)           // the session is over: the browser finished, the owner stopped it, or its five minutes ran out
     }
     @Published private(set) var phase: Phase
     /// The hello reached a relay, so the browser's popup can show the code.
@@ -60,6 +63,15 @@ final class BrowserLinkJob: ObservableObject {
     let trust: BrowserLink.Trust
     let code: String
     private let session: BrowserLink.Session
+    /// Op 4: the phone's side of the page-by-page session. nil for ops 1 to 3.
+    private let pages: BrowserLink.Pages?
+    var paged: Bool { pages != nil }
+    /// Op 4: what the page being answered asked for ("user", "login", ...), and how many pages were answered.
+    @Published private(set) var asking: String?
+    @Published private(set) var answered = 0
+    private var queued: [BrowserLink.Ask] = []
+    private var askWaiter: CheckedContinuation<BrowserLink.Ask?, Never>?
+    private var pagesTask: Task<Void, Never>?
     private var sockets: [URLSessionWebSocketTask] = []
     private var closed = false
     private var seen = Set<String>()
@@ -73,7 +85,10 @@ final class BrowserLinkJob: ObservableObject {
         guard let s = BrowserLink.Session(fields) else { return nil }
         self.fields = fields
         session = s
-        code = s.code
+        if fields.op == BrowserLink.opPages {
+            guard let p = BrowserLink.Pages(fields) else { return nil }
+            pages = p; code = p.code
+        } else { pages = nil; code = s.code }
         trust = BrowserLink.trust(fields, paired: paired)
         phase = trust == .known ? .connecting : .pairing
     }
@@ -82,7 +97,11 @@ final class BrowserLinkJob: ObservableObject {
     /// Sample pages only (no KEY, no relay).
     init?(sample fields: BrowserLink.Fields, trust: BrowserLink.Trust, phase: Phase) {
         guard let s = BrowserLink.Session(fields, secret: Data(hex: "0000000000000000000000000000000000000000000000000000000000000003")) else { return nil }
-        self.fields = fields; session = s; code = s.code; self.trust = trust; self.phase = phase; helloTook = true
+        self.fields = fields; session = s; code = s.code; self.trust = trust; self.phase = phase
+        pages = fields.op == BrowserLink.opPages ? BrowserLink.Pages(fields, secret: Data(hex: "0000000000000000000000000000000000000000000000000000000000000003")) : nil
+        helloTook = true
+        if case .onKey = phase, pages != nil { asking = "login"; answered = 1 }
+        if case .waiting = phase { answered = 1 }
     }
     #endif
 
@@ -99,23 +118,31 @@ final class BrowserLinkJob: ObservableObject {
     }
 
     /// One line to every relay in the QR, asking for messages to this session's key: the browser's "done".
-    private func listen() {
-        let req = "[\"REQ\",\"bl\"," + session.filter() + "]"
-        for r in fields.relayURLs {
-            guard let u = URL(string: r) else { continue }
-            let ws = URLSession.shared.webSocketTask(with: u)
-            sockets.append(ws)
-            ws.resume()
-            ws.send(.string(req)) { _ in }
-            receive(ws)
-        }
+    private func listen() { for r in fields.relayURLs { if let u = URL(string: r) { dial(u) } } }
+    private func dial(_ u: URL) {
+        guard !closed else { return }
+        let req = "[\"REQ\",\"bl\"," + (pages?.filter() ?? session.filter()) + "]"
+        let ws = URLSession.shared.webSocketTask(with: u)
+        sockets.append(ws)
+        ws.resume()
+        ws.send(.string(req)) { _ in }
+        receive(ws, u)
     }
-    private func receive(_ ws: URLSessionWebSocketTask) {
+    private func receive(_ ws: URLSessionWebSocketTask, _ u: URL) {
         ws.receive { [weak self] result in
             Task { @MainActor in
-                guard let self, !self.closed, case .success(let m) = result else { return }
+                guard let self, !self.closed else { return }
+                guard case .success(let m) = result else {
+                    // A page-by-page session listens for minutes (and the app may have been out of
+                    // sight): a line that drops is dialled again while the session lasts.
+                    self.sockets.removeAll { $0 === ws }
+                    guard self.pages != nil, Date() < self.deadline else { return }
+                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                    self.dial(u)
+                    return
+                }
                 if case .string(let s) = m { self.frame(s) }
-                self.receive(ws)
+                self.receive(ws, u)
             }
         }
     }
@@ -123,6 +150,7 @@ final class BrowserLinkJob: ObservableObject {
         guard let j = try? JSONSerialization.jsonObject(with: Data(s.utf8)) as? [Any], j.count >= 3, j[0] as? String == "EVENT",
               let ev = LinkEvent(object: j[2]), !seen.contains(ev.id) else { return }
         seen.insert(ev.id)
+        if let pages { if let step = pages.feed(ev, now: now) { pageStep(step) }; return }
         guard let n = session.done(ev, now: now) else { return }      // anything but this browser's done is ignored without a word
         phase = .filled(n)
         stopListening()
@@ -139,11 +167,16 @@ final class BrowserLinkJob: ObservableObject {
         guard Demo.mode == nil else { return }
         listen()
         Task {
-            if let ev = session.hello(name: UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone", now: now) {
+            let name = UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone"
+            if let ev = pages?.hello(name: name, now: now) ?? session.hello(name: name, now: now) {
                 helloTook = await publish(ev) > 0
             } else { helloTook = false }
         }
-        if trust == .known { Task { await run() } }
+        if trust == .known { go() }
+    }
+
+    private func go() {
+        if pages != nil { pagesTask = Task { await pagesRun() } } else { Task { await run() } }
     }
 
     /// The owner says this is their browser: remember it, then go on.
@@ -151,14 +184,201 @@ final class BrowserLinkJob: ObservableObject {
         guard phase == .pairing else { return }
         BrowserStore.shared.pair(fields)
         phase = .connecting
-        Task { await run() }
+        go()
     }
 
     /// The owner says no (the codes differ, or this is not their browser): the browser is told, nothing is asked of the KEY.
     func refuse() {
         guard phase == .pairing else { return }
         phase = .failed("Stopped. Nothing was asked of the KEY and nothing was sent.")
+        if pages != nil { Task { await sendEnd(); close() }; return }
         Task { await answer(BrowserLink.failedBody("declined")); close() }
+    }
+
+    // MARK: Page by page (op 4, firmware issue #145): one scan, then one ENTER on the KEY for each page
+
+    /// One step from the browser, already checked by Pages (its key, its time, once, in order).
+    private func pageStep(_ step: BrowserLink.Pages.Step) {
+        switch step {
+        case .asked(let ask):
+            // Answered once the owner has passed the pairing page.
+            if let w = askWaiter { askWaiter = nil; w.resume(returning: ask) } else { queued.append(ask) }
+        case .done(_, let filled):
+            if case .waiting = phase {
+                phase = .waiting(filled == 0 ? "The browser got the answer but found no box to fill on the page."
+                                             : "The browser filled \(filled) box\(filled == 1 ? "" : "es") on the page.")
+            }
+        case .end:
+            phase = .ended("The browser has finished. Nothing is kept on this iPhone or in the browser.")
+            close()
+        }
+    }
+
+    private func nextAsk() async -> BrowserLink.Ask? {
+        if closed { return nil }
+        if !queued.isEmpty { return queued.removeFirst() }
+        return await withCheckedContinuation { askWaiter = $0 }
+    }
+
+    /// The owner's Stop, or the page being closed: the browser is told, and nothing after it counts.
+    func stop() {
+        guard pages != nil, !closed else { return }
+        phase = .ended("Stopped. The browser was told, and nothing more will be sent.")
+        Task { await sendEnd(); close() }
+    }
+
+    private func sendEnd() async {
+        guard let ev = pages?.end(now: now) else { return }
+        _ = await publish(ev)
+    }
+
+    private func show(asking a: BrowserLink.Ask) { guard !closed else { return }; asking = a.what; phase = .onKey("Reaching your KEY for this page.") }
+
+    /// One page's answer to the browser. `failed` is the sentence for the iPhone when it did not happen.
+    private func sendGot(_ a: BrowserLink.Ask, _ body: String, _ failed: String) async {
+        guard let pages else { return }
+        var took = false
+        if let ev = pages.got(a.i, body, now: now) { took = await publish(ev) > 0 }
+        guard !closed else { return }
+        asking = nil
+        if failed.isEmpty, took { answered += 1 }
+        phase = .waiting(!failed.isEmpty ? failed + " The browser was told."
+                         : !took ? "The KEY answered, but no relay took the answer, so the browser has nothing to fill. Check this iPhone's internet."
+                         : "Sent to the browser, encrypted for it alone.")
+    }
+
+    /// Nothing is asked of the KEY before the browser asks. The KEY's link is opened at the first ask and
+    /// kept up between asks, so the next page is quick; it is given back at `end`, at Stop, or five minutes
+    /// after the QR was made. An ask that fails is answered with its reason and the session stays open.
+    private func pagesRun() async {
+        guard let pages else { return }
+        for _ in 0..<100 where helloTook == nil { try? await Task.sleep(nanoseconds: 100_000_000) }
+        if helloTook == false {
+            phase = .failed("None of the QR's relays could be reached, so the browser cannot be answered. Nothing was asked of the KEY. Check this iPhone's internet, then make a new QR in the browser.")
+            close(); return
+        }
+        guard !closed else { return }
+        phase = .waiting("")
+        Task { [weak self] in
+            guard let self else { return }
+            let left = self.deadline.timeIntervalSinceNow
+            if left > 0 { try? await Task.sleep(nanoseconds: UInt64(left * 1_000_000_000)) }
+            guard !self.closed else { return }
+            self.phase = .ended("The browser stops listening five minutes after it makes a QR, and that time is up. Make a new QR to go on.")
+            await self.sendEnd(); self.close()
+        }
+        let fields = self.fields
+        let say: @Sendable (String) -> Void = { [weak self] s in Task { @MainActor in if let self, !self.closed { self.phase = .onKey(s) } } }
+        var pending: BrowserLink.Ask?
+        while !closed {
+            let first: BrowserLink.Ask
+            if let p = pending { first = p; pending = nil } else { guard let a = await nextAsk() else { return }; first = a }
+            NewPassword.holdKey(300)
+            defer { NewPassword.releaseKey() }
+            do {
+                // The closure's answer: an ask to try once more on a new link, or nil.
+                pending = try await VaultService.shared.withKey("Signing in on a computer…", wait: 30) { [weak self] s -> BrowserLink.Ask? in
+                    let life = await BrowserLinkJob.life(s)
+                    var ask: BrowserLink.Ask? = first
+                    var fresh = true                 // nothing has been answered on this link yet
+                    while let a = ask {
+                        guard let me = self, await !me.closed else { return nil }
+                        await me.show(asking: a)
+                        do {
+                            let body = try await BrowserLinkJob.page(s, fields, a, life: life, say: say)
+                            await me.sendGot(a, body, "")
+                        } catch let e as Stop {
+                            await me.sendGot(a, BrowserLink.gotFailed(i: a.i, e.reason), e.text)
+                            // The KEY's mode or lock may change before the next page: ask it afresh then.
+                            if ["locked", "not-vault", "busy"].contains(e.reason) { return nil }
+                        } catch {
+                            // A link that went quiet between pages: the same ask once more on a new link.
+                            if !fresh { return a }
+                            await me.sendGot(a, BrowserLink.gotFailed(i: a.i, "error"), "\(error)")
+                            return nil
+                        }
+                        fresh = false
+                        ask = await me.nextAsk()
+                    }
+                    return nil
+                }
+            } catch {
+                // The KEY could not be reached at all: this page is answered with the reason, the session stays open.
+                if pages.waiting?.i == first.i { await sendGot(first, BrowserLink.gotFailed(i: first.i, "busy"), "\(error)") }
+            }
+        }
+    }
+
+    /// HELLO on the session: the KEY's life (1 VAULT, PIN not in; 2 VAULT; 3 and 4 not VAULT).
+    nonisolated private static func life(_ s: KeySession) async -> UInt8? {
+        guard let a = try? await s.request(AppChannel.cHello, Data(), timeout: 6), a.rsp == AppChannel.rHello, a.body.count >= 2 else { return nil }
+        KeyLife.heard(helloBody: a.body, from: "browser link")
+        return a.body[a.body.startIndex + 1]
+    }
+
+    /// One page of op 4 on an open VAULT session: the `got` body for the browser. A Stop here answers this
+    /// page with its reason and leaves the session open. For `user` the KEY's answer has the password in
+    /// it: it is dropped here and goes nowhere.
+    nonisolated private static func page(_ s: KeySession, _ f: BrowserLink.Fields, _ ask: BrowserLink.Ask, life: UInt8?, say: @escaping @Sendable (String) -> Void) async throws -> String {
+        do {
+            switch life {
+            case 1: throw Stop(reason: "locked", text: "The KEY is locked. Enter the VAULT PIN on the KEY, then make a new QR in the browser.")
+            case 3, 4: throw Stop(reason: "not-vault", text: "The KEY is not in VAULT mode. Restart the KEY and choose VAULT, then make a new QR in the browser.")
+            default: break
+            }
+            var g = f
+            g.user = ask.user ?? f.user
+            func other(_ u: String) -> String? { !u.isEmpty && (ask.user == nil || u != ask.user) ? u : nil }
+            let tooLong = Stop(reason: "error", text: "That login is too long to send to the browser.")
+            switch ask.what {
+            case "user":
+                let login = try await fill(s, g, say: say, ask: "The page asks for your username. The KEY shows \(f.site). Press ENTER there.")
+                guard let body = BrowserLink.gotBody(i: ask.i, what: "user", user: login.user) else { throw Stop(reason: "no-login", text: "The KEY's login for \(f.site) has no username to send.") }
+                return body
+            case "login":
+                let login = try await fill(s, g, say: say, ask: "The page asks for your password. The KEY shows \(f.site). Press ENTER there.")
+                guard let body = BrowserLink.gotBody(i: ask.i, what: "login", user: other(login.user), password: login.password) else { throw tooLong }
+                return body
+            case "code":
+                guard let site = KeyLink.siteBytes(site: f.site, appName: false) else { throw Stop(reason: "error", text: "The KEY cannot take this site's name.") }
+                say("The page asks for a one-time code. The KEY shows the code for \(f.site). Press ENTER there.")
+                let a = try await s.request(AppChannel.cOtp, AppChannel.otpBody(site: site), timeout: 35)
+                guard a.rsp == AppChannel.rOtp else { throw refusal(a.body.first ?? 0xFF, "The KEY refused.") }
+                let code: String
+                do { code = try AppChannel.parseOtp(a.body) }
+                catch AppChannel.BodyFailure.status(let st) {
+                    switch st {
+                    case 0x02: throw Stop(reason: "declined", text: "Cancelled on the KEY, or nobody pressed ENTER in time. Nothing was sent.")
+                    case 0x03: throw Stop(reason: "no-login", text: "The KEY has no one-time code saved for \(f.site).")
+                    default: throw refusal(st, "The KEY refused.")
+                    }
+                }
+                catch { throw Stop(reason: "error", text: "The KEY's answer couldn't be read.") }
+                guard let body = BrowserLink.gotBody(i: ask.i, what: "code", code: code) else { throw Stop(reason: "error", text: "The KEY's code is not one this page can take.") }
+                return body
+            case "new":
+                let hits = try await logins(s, f.site)
+                let entry = hits.first { $0.user.lowercased() == g.user.lowercased() }
+                let site = entry?.site ?? NewPassword.family(NewPassword.name(f.site, isApp: false))
+                let new = try await makeAndSave(s, entry: entry, site: site, user: entry?.user ?? g.user, say: say,
+                                                ask: entry == nil ? "The page asks for a new password. The KEY shows NEW ENTRY for \(site). Hold ENTER there to save it."
+                                                                  : "The KEY already has this login, so it shows CHANGE ENTRY for \(site). Hold ENTER there to save the new password.")
+                guard let body = BrowserLink.gotBody(i: ask.i, what: "new", password: new) else { throw Stop(reason: "error", text: "The new password could not be sent to the browser.") }
+                return body
+            case "change":
+                let login = try await fill(s, g, say: say, ask: "Step 1 of 2. The KEY shows \(f.site). Press ENTER there to send the current password to the browser's form.")
+                let hits = try await logins(s, f.site)
+                guard let entry = hits.first(where: { $0.user.lowercased() == login.user.lowercased() }) else { throw Stop(reason: "no-login", text: "The KEY has no login for \(f.site) to change.") }
+                let new = try await makeAndSave(s, entry: entry, site: entry.site, user: entry.user, say: say, ask: "Step 2 of 2. The KEY shows CHANGE ENTRY for \(f.site). Hold ENTER there to save the new password.")
+                guard let body = BrowserLink.gotBody(i: ask.i, what: "change", user: other(login.user), password: new, current: login.password) else { throw tooLong }
+                return body
+            default:
+                throw Stop(reason: "error", text: "The browser asked for something this app does not know.")
+            }
+        } catch let e as Stop {
+            // The session stays open: the browser can ask again, so no new QR is needed.
+            throw Stop(reason: e.reason, text: e.text.replacingOccurrences(of: "then make a new QR in the browser.", with: "then ask again from the browser."))
+        }
     }
 
     private struct Stop: Error { let reason: String; let text: String }
@@ -215,8 +435,14 @@ final class BrowserLinkJob: ObservableObject {
 
     func close() {
         closed = true
+        if let w = askWaiter { askWaiter = nil; w.resume(returning: nil) }
+        queued = []
+        pagesTask?.cancel()
         stopListening()
     }
+
+    /// The page is being left: a page-by-page session is told it is over (`end`); the others just close.
+    func leave() { if pages != nil, !closed { stop() } else { close() } }
 
     // MARK: What is asked of the KEY (nothing new: HELLO, FIND, FILL, GEN_PW, PW_SAVE, PW_RESULT)
 

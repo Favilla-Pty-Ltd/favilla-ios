@@ -17,6 +17,11 @@ public enum BrowserLink {
     public static let skew = 30            // and may be at most 30 s ahead of the phone's clock
     public static let sessionTTL = 300     // the browser stops listening 5 minutes after the QR
     public static let prefix = "favilla:link?"
+    /// The camera form (22 Dec 2026, firmware issue #144): the same QR as a web
+    /// link, so the phone's own camera opens the app. Everything after `#` is
+    /// exactly what follows `favilla:link?`. Either prefix, exactly as written,
+    /// and no other (no `www.`, no `http:`, no query).
+    public static let webPrefix = "https://favillakey.io/link/#"
     public static let opNew = 1, opChange = 2, opFill = 3
 
     /// The reasons the extension knows; anything else it shows as "error".
@@ -109,9 +114,9 @@ public enum BrowserLink {
 
     /// Read and check a scanned QR. Throws Refused unless every check passes. `now` is the phone's clock, Unix seconds.
     public static func readQr(_ uri: String, now: Int) throws -> Fields {
-        guard uri.utf16.count <= 1200, uri.hasPrefix(prefix) else { throw Refused("not a link QR") }
+        guard uri.utf16.count <= 1200, let lead = [prefix, webPrefix].first(where: { uri.hasPrefix($0) }) else { throw Refused("not a link QR") }
         var q: [String: String] = [:]
-        for kv in String(uri.dropFirst(prefix.count)).components(separatedBy: "&") {
+        for kv in String(uri.dropFirst(lead.count)).components(separatedBy: "&") {
             guard let eq = kv.firstIndex(of: "="), eq != kv.startIndex else { throw Refused("bad field") }
             let k = String(kv[..<eq])
             if q[k] != nil { throw Refused("field twice") }

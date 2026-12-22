@@ -8,11 +8,19 @@ import SwiftUI
 
 /// VAULT > the plus > Sign in on a computer.
 struct BrowserLinkView: View {
+    /// A link that came from outside the app (the phone's camera, firmware
+    /// issue #144): read at once, by the same checks as a scan.
+    var initial: String? = nil
     let onClose: () -> Void
     @ObservedObject private var store = BrowserStore.shared
+    @ObservedObject private var outside = LinkOpener.shared
     @State private var job: BrowserLinkJob?
     @State private var refused: String?
     @State private var showBrowsers = false
+    @State private var tookInitial = false
+    @State private var kept = false
+
+    init(initial: String? = nil, onClose: @escaping () -> Void) { self.initial = initial; self.onClose = onClose }
 
     var body: some View {
         Group {
@@ -40,7 +48,23 @@ struct BrowserLinkView: View {
             }
         }
         .background(Brand.bg.ignoresSafeArea())
-        .onAppear { sample() }
+        .onAppear {
+            sample()
+            outside.pagesOpen += 1
+            if let initial, !tookInitial { tookInitial = true; scanned(.text(initial)) }
+        }
+        .onDisappear { outside.pagesOpen -= 1 }
+        // Another link arrives while this page is open: a run that is going is
+        // kept, and said to be; a page with no run takes the new one.
+        .onChange(of: outside.arrived) { _, n in
+            guard n > 0, let uri = outside.take() else { return }
+            if job != nil { kept = true } else { showBrowsers = false; refused = nil; scanned(.text(uri)) }
+        }
+        .alert("A browser link is already open", isPresented: $kept) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("This one is kept and the new QR was not taken. Finish or close this one, then scan the new QR.")
+        }
     }
 
     private func scanned(_ s: Scanned) {

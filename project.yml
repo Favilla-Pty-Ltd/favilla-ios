@@ -68,6 +68,8 @@ targets:
       properties:
         com.apple.developer.authentication-services.autofill-credential-provider: true
         com.apple.security.application-groups: [group.io.favillakey.app]
+        # The browser link from the phone's own camera (firmware issue #144): favillakey.io/link/ opens the app.
+        com.apple.developer.associated-domains: ["applinks:favillakey.io"]
         aps-environment: development   # push test (9 Nov 2026); the App Store export signs it as production
     dependencies:
       - target: FavillaAutoFill

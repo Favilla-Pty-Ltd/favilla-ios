@@ -177,8 +177,15 @@ struct RootView: View {
         // A file handed over by another app (an email attachment, a download, Files):
         // it is sealed for the folder as it arrives (FolderStore.receive).
         .onOpenURL { url in
+            // The browser link from the phone's own camera (firmware issue #144).
+            if LinkOpener.shared.open(url) { return }
             guard url.isFileURL else { return }
             Task { arrived = await FolderStore.shared.receive(url) }
+        }
+        // The same link as a web activity: links from the camera do not always
+        // reach onOpenURL.
+        .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { activity in
+            LinkOpener.shared.open(activity.webpageURL)
         }
         .alert(arrived?.ok == true ? "Sealed" : "Not sealed", isPresented: Binding(get: { arrived != nil }, set: { if !$0 { arrived = nil } })) {
             Button("OK", role: .cancel) { arrived = nil }

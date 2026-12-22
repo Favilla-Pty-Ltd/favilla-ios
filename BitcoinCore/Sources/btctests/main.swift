@@ -623,6 +623,16 @@ func browserLinkChecks() {
     } else { check(false, "browser link: the QR's signature reads") }
     check(refusal(uri, f.t + 120) == nil && refusal(uri, f.t - 30) == nil && refusal(uri, f.t + 121) == "expired" && refusal(uri, f.t - 31) == "from the future", "browser link: a QR lasts 2 minutes and may be 30 s ahead")
 
+    // The camera form (firmware issue #144): the same fields behind the web prefix, and no other address.
+    let web = BrowserLink.webPrefix + uri.dropFirst(BrowserLink.prefix.count)
+    check((try? BrowserLink.readQr(web, now: now)) == f, "browser link: the camera form reads to the same fields")
+    let others = ["http://favillakey.io/link/#", "https://www.favillakey.io/link/#", "https://favillakey.io.evil.example/link/#", "https://favillakey.io/link/?", "https://favillakey.io/link#", " https://favillakey.io/link/#", "HTTPS://favillakey.io/link/#", "https://favillakey.io/link/?x=1#"]
+    check(others.allSatisfy { refusal($0 + uri.dropFirst(BrowserLink.prefix.count), now) == "not a link QR" }, "browser link: no other address is taken as the camera form")
+    check((V["qr_refused"] as? [[Any]] ?? []).allSatisfy { row in
+        guard let u = row[1] as? String, let at = row[2] as? Int, u.hasPrefix(BrowserLink.prefix) else { return true }
+        return refusal(BrowserLink.webPrefix + u.dropFirst(BrowserLink.prefix.count), at) == refusal(u, at) && refusal(u, at) != nil
+    }, "browser link: every kept bad QR is refused in the camera form too, for the same reason")
+
     // every bad QR in the vectors is refused, each for its own reason
     let bad = V["qr_refused"] as? [[Any]] ?? []
     check(bad.count >= 5, "browser link: the refused QRs are there")

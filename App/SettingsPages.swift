@@ -347,21 +347,31 @@ struct VaultSteps: View {
     let step: Vault.Step?
     let backup: Bool
 
-    /// (index of the running row, its fraction when there is one)
+    /// (index of the running row, its fraction when there is one). A fraction
+    /// is shown only once something has come across: while the KEY is still
+    /// sealing and signing there is nothing to count, and a bar that sits on
+    /// 0% and then jumps to done says nothing (the owner, 22 Dec 2026).
     private var at: (Int, Double?) {
         guard let step else { return (99, nil) }
+        func moving(_ f: Double) -> Double? { f > 0 ? f : nil }
         if backup {
             switch step {
-            case .checking(let f): return (0, f)
+            case .checking(let f): return (0, moving(f))
             case .merging: return (0, nil)
-            case .sealing(let f): return (1, f)
+            case .sealing(let f): return (1, moving(f))
             case .relay: return (2, nil)
             }
         }
         switch step {
-        case .checking(let f): return (0, f)
+        case .checking(let f): return (0, moving(f))
         default: return (1, nil)
         }
+    }
+
+    /// What the running row is waiting on when there is no fraction to show.
+    private var waitingOn: String? {
+        guard backup, case .sealing(let f)? = step, f <= 0 else { return nil }
+        return "The KEY is sealing and signing it. A few seconds."
     }
 
     private var rows: [String] {
@@ -377,6 +387,9 @@ struct VaultSteps: View {
                         StepRow(text: i == now && part != nil ? "\(text) \(Int((part! * 100).rounded()))%" : text,
                                 state: i < now ? 2 : (i == now ? 1 : 0))
                         if i == now, let part { WaitBar(fraction: part).padding(.leading, 34) }
+                        if i == now, part == nil, let waitingOn {
+                            Text(waitingOn).font(Brand.small).foregroundStyle(Brand.grey).padding(.leading, 34)
+                        }
                     }
                 }
             }

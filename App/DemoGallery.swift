@@ -78,6 +78,7 @@ struct DemoGallery: View {
                     WaitCard(title: "Reading the KEY's list", detail: "48 of 131")
                     WaitBar(fraction: 48.0 / 131)
                     WaitCard(title: "Check your KEY", detail: "It shows DELETE ENTRY for example-shop.com as you@example.com. Hold ENTER there to delete it, or BACK to keep it.")
+                    VaultSteps(step: .sealing(0), backup: true)
                     VaultSteps(step: .sealing(0.4), backup: true)
                     VaultSteps(step: .merging, backup: false)
                     VaultSteps(step: nil, backup: true)

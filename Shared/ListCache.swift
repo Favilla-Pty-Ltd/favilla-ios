@@ -198,7 +198,7 @@ enum ListCache {
 }
 
 /// When to read the KEY's list again after the KEY says it changed (22 Dec
-/// 2026, firmware issue #139). A restore or an import changes the list many
+/// 2026, firmware issue #141). A restore or an import changes the list many
 /// times over half a minute, and reading at every change read the whole list
 /// again and again, with "Sharing list" on the KEY each time. The list is read
 /// once the KEY's state has stopped changing: the same changed state seen

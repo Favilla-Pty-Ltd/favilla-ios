@@ -654,7 +654,7 @@ do {
     offSession.testBluetoothOff()
     let ended = offDone.wait(timeout: .now() + 5) == .success
     check(ended && wb.why == KeySession.bluetoothOff && wb.after < 3, "session: Bluetooth off with a request in flight ends the request (\(ended ? wb.why : "still waiting after 5 s"))")
-    // Firmware issue #139: a restore changes the KEY's list many times; the
+    // Firmware issue #141: a restore changes the KEY's list many times; the
     // list is read once it has stopped, not at every change.
     var ls = ListSettle()
     let t0 = Date(timeIntervalSince1970: 1_000), sA = Data([1]), sB = Data([2]), sC = Data([3]), sD = Data([4])

@@ -189,7 +189,7 @@ final class AccountsModel: ObservableObject, VaultHost {
 
     private var peeking = false
     /// The KEY's list is changing (a restore or an import being merged): it is
-    /// read once it has stopped (firmware issue #139).
+    /// read once it has stopped (firmware issue #141).
     private var settle = ListSettle()
     @Published private(set) var changing = false
     /// After an import, a save, a delete or a check the KEY can take a few

@@ -196,3 +196,31 @@ enum ListCache {
         return seen
     }
 }
+
+/// When to read the KEY's list again after the KEY says it changed (22 Dec
+/// 2026, firmware issue #139). A restore or an import changes the list many
+/// times over half a minute, and reading at every change read the whole list
+/// again and again, with "Sharing list" on the KEY each time. The list is read
+/// once the KEY's state has stopped changing: the same changed state seen
+/// twice running, or after `limit` of steady change.
+struct ListSettle {
+    static let limit: TimeInterval = 40
+    private var last: Data?
+    private var since: Date?
+
+    /// A changed state was seen and the read is being held back.
+    var waiting: Bool { last != nil }
+
+    /// `state` is the KEY's now, `known` the state of the list on the page.
+    /// True = read the list now.
+    mutating func read(_ state: Data, known: Data?, now: Date = Date()) -> Bool {
+        if state == known { clear(); return false }
+        if state == last { clear(); return true }
+        if since == nil { since = now }
+        last = state
+        if let since, now.timeIntervalSince(since) >= ListSettle.limit { clear(); return true }
+        return false
+    }
+
+    mutating func clear() { last = nil; since = nil }
+}

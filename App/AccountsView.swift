@@ -188,6 +188,10 @@ final class AccountsModel: ObservableObject, VaultHost {
     // MARK: Keeping the list fresh (30 Nov)
 
     private var peeking = false
+    /// The KEY's list is changing (a restore or an import being merged): it is
+    /// read once it has stopped (firmware issue #139).
+    private var settle = ListSettle()
+    @Published private(set) var changing = false
     /// After an import, a save, a delete or a check the KEY can take a few
     /// seconds to settle (names loading, scoring): until then the quiet check
     /// may open the link again if it dropped.
@@ -208,7 +212,7 @@ final class AccountsModel: ObservableObject, VaultHost {
         guard session != nil || Date() < settleUntil else { return }
         peeking = true
         Task {
-            var reload = false
+            var reload = false, again = false
             do {
                 let s: KeySession
                 if let have = session { s = have } else {
@@ -217,16 +221,30 @@ final class AccountsModel: ObservableObject, VaultHost {
                 }
                 let a = try await s.request(AppChannel.cListState, Data(), timeout: 6)
                 if a.rsp == AppChannel.rListState, let st = a.body.first {
-                    if st == 0x00, a.body.count >= 17 { reload = Data([UInt8](a.body)[1..<17]) != memState }
-                    else if st == 0x05 { reload = memState != nil || !entries.isEmpty }
+                    if st == 0x00, a.body.count >= 17 {
+                        // Read once the KEY's state has stopped changing, not at every change.
+                        reload = settle.read(Data([UInt8](a.body)[1..<17]), known: memState)
+                        again = settle.waiting
+                    }
+                    else if st == 0x05 { settle.clear(); reload = memState != nil || !entries.isEmpty }
                 } else if a.rsp == AppChannel.rErr, a.body.first == 0x05 {
+                    settle.clear()
                     reload = memState != nil || !entries.isEmpty
                 }
             } catch {
+                settle.clear()
                 close()
             }
             peeking = false
+            changing = again
             if reload, busy.isEmpty { note("the KEY's list changed: reading it again"); load() }
+            else if again {
+                // A change was seen: look again soon, so one change is read
+                // within a few seconds and a run of them is read once.
+                note("the KEY's list is changing: waiting for it to settle")
+                try? await Task.sleep(nanoseconds: 2_500_000_000)
+                peek()
+            }
         }
     }
 
@@ -1447,6 +1465,8 @@ struct AccountsView: View {
             if let r = m.reading {
                 WaitCard(title: "Reading the KEY's list", detail: r.total > 0 ? "\(r.got) of \(r.total)" : "Connecting to your KEY")
                 if r.total > 0 { WaitBar(fraction: Double(r.got) / Double(r.total)) }
+            } else if m.changing {
+                WaitCard(title: "The KEY's list is changing", detail: "It is read once the KEY has finished.")
             }
         }
         .padding(.horizontal, 16)

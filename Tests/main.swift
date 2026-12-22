@@ -654,6 +654,20 @@ do {
     offSession.testBluetoothOff()
     let ended = offDone.wait(timeout: .now() + 5) == .success
     check(ended && wb.why == KeySession.bluetoothOff && wb.after < 3, "session: Bluetooth off with a request in flight ends the request (\(ended ? wb.why : "still waiting after 5 s"))")
+    // Firmware issue #139: a restore changes the KEY's list many times; the
+    // list is read once it has stopped, not at every change.
+    var ls = ListSettle()
+    let t0 = Date(timeIntervalSince1970: 1_000), sA = Data([1]), sB = Data([2]), sC = Data([3]), sD = Data([4])
+    check(!ls.read(sA, known: sA, now: t0) && !ls.waiting, "settle: an unchanged list is not read")
+    check(!ls.read(sB, known: sA, now: t0) && ls.waiting, "settle: a first change waits")
+    check(!ls.read(sC, known: sA, now: t0 + 3) && !ls.read(sD, known: sA, now: t0 + 6) && ls.waiting, "settle: a list still changing is not read")
+    check(ls.read(sD, known: sA, now: t0 + 9) && !ls.waiting, "settle: the same changed state twice running is read, once")
+    var ls2 = ListSettle(); var reads = 0
+    for i in 0..<20 { if ls2.read(Data([UInt8(10 + i)]), known: sA, now: t0 + Double(i) * 2.5) { reads += 1 } }
+    check(reads == 1, "settle: steady change is read once at the limit, not at every change (\(reads))")
+    var ls3 = ListSettle()
+    _ = ls3.read(sB, known: sA, now: t0)
+    check(!ls3.read(sA, known: sA, now: t0 + 3) && !ls3.waiting, "settle: a change that went back needs no read")
     check(Vault.cutShort(KeySession.bluetoothOff, backup: true) == "Bluetooth was turned off before the backup finished. Nothing was lost; back up again." && Vault.cutShort("The KEY didn't answer.", backup: true) == "The KEY didn't answer.", "vault: a backup cut short by Bluetooth going off says so plainly, other failures keep their words")
     check(Vault.objectText(in: #"["EVENT","v",{"id":"a","tags":[["d","x"]],"content":"{"n":1}"}]"#) == #"{"id":"a","tags":[["d","x"]],"content":"{"n":1}"}"#, "vault: the event object is taken out of the frame verbatim")
 

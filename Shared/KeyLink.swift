@@ -1113,7 +1113,16 @@ extension KeyLink: CBCentralManagerDelegate {
             // longer ends the request: the manager is kept, iOS is asked again with a
             // new one now and then, and the request carries on the moment any of
             // them says "on". Only the request's own time limit ends it.
-            guard busy, c === central, mode != .pairApp else { return }
+            guard busy, c === central else { return }
+            if mode == .pairApp {
+                // A pairing search in the app, in front: off for 5 s there is off.
+                let gen = searchGen
+                DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+                    guard let self, self.busy, self.mode == .pairApp, self.searchGen == gen, c === self.central, c.state == .poweredOff else { return }
+                    self.finish(.failed("Bluetooth is off on this iPhone. Turn it on in Control Centre, then tap PAIR again."), "Bluetooth still off")
+                }
+                return
+            }
             bluetoothHeld = true
             add("Bluetooth reports off; waiting for iOS to say on")
             let gen = linkGen

@@ -130,6 +130,38 @@ final class KeyLink: NSObject, ObservableObject {
     /// What iOS handed the AutoFill sheet to say where the sign-in is, as text
     /// for the log and the sheet (27 Nov: an app iOS names nothing for).
     @Published var given = ""
+    /// How the request came in (the sheet's entry point, the iOS version, when the sheet was on the
+    /// screen): logged at the start of each request (firmware issue #151).
+    var context = ""
+    /// iOS has not said Bluetooth is on for this request yet (firmware issue #151): the page says so
+    /// while it waits, and the request carries on the moment iOS says "on".
+    @Published private(set) var bluetoothHeld = false
+    /// What a request that ends with Bluetooth never on is told. Not "paused": a password fill can be
+    /// reaching the KEY at the same moment (firmware issue #151, 23 Dec 2026).
+    static var noBluetooth: String {
+        Bundle.main.bundlePath.hasSuffix(".appex")
+            ? "iOS isn't letting this sheet use Bluetooth. Tap TRY AGAIN. If it keeps happening, check Bluetooth is on in Control Centre."
+            : "iOS isn't letting Favilla use Bluetooth. Tap TRY AGAIN. If it keeps happening, check Bluetooth is on in Control Centre."
+    }
+
+    /// The sheet's host app came to the front, or the sheet came on screen (firmware issue #151).
+    /// Logged; and while iOS has not said "on", iOS is asked again with a new manager.
+    func hostEvent(_ what: String) {
+        guard busy, mode != .pairApp else { return }
+        add(what)
+        if bluetoothHeld, peripheral == nil { renewManager("after that") }
+    }
+
+    /// A new Bluetooth manager while the state is not on. The earlier ones are kept: if one of them
+    /// says "on" later, the request carries on with it.
+    private func renewManager(_ why: String) {
+        guard busy, mode != .pairApp else { return }
+        if let c = central, c.state == .poweredOn { return }
+        if let c = central { earlier.append(c) }
+        if earlier.count > 8 { earlier.removeFirst() }
+        add("Asking iOS again with a new Bluetooth manager (\(why))")
+        central = CBCentralManager(delegate: self, queue: .main)
+    }
 
     /// Send one CTAP2 request (command byte + CBOR) to the KEY's passkey service.
     func ctap(_ request: Data) {
@@ -382,6 +414,7 @@ final class KeyLink: NSObject, ObservableObject {
         // (11dp), so the identity remembered from before points at nothing. A
         // pairing starts by finding the KEY afresh, by its service.
         if m == .pairApp { afterPair = 0 }      // a pairing run looks for any KEY (bonded is false)
+        if m != .pairApp, !context.isEmpty { add(context) }
         if (m == .fill || m == .otp), !given.isEmpty { add("iOS gave: \(given)") }
         if !site.isEmpty, m != .probe, m != .list, m != .pairApp { add("Asked for: \(site)") }
         if m == .fill || m == .otp, KeyLink.fillBody(site: site, appName: siteIsAppName, user: fillUser) == nil {
@@ -396,7 +429,7 @@ final class KeyLink: NSObject, ObservableObject {
             return
         }
         add("Starting Bluetooth")
-        secondManager = false
+        bluetoothHeld = false; earlier = []
         armTimeout(m == .probe ? 60 : 30, "Your KEY didn't answer. Check it's on its home screen in VAULT mode with Bluetooth on. If its Bluetooth is set to App and keyboard, press a button on it first.")
         if let c = central, c.state == .poweredOn { go(c) } else { central = CBCentralManager(delegate: self, queue: .main) }
     }
@@ -410,6 +443,12 @@ final class KeyLink: NSObject, ObservableObject {
 
     private func go(_ c: CBCentralManager) {
         if mode == .pairApp { if searching { beginPairingScan(c) }; return }
+        earlier = []
+        if bluetoothHeld {
+            // Bluetooth came on late: the KEY gets its full time from here.
+            bluetoothHeld = false
+            if !timeoutWhy.isEmpty { armTimeout(30, timeoutWhy) }
+        }
         // Issue #81: a paired iPhone stays with the KEY that has proved it holds
         // the pairing (KeyTrust). Another KEY nearby is not taken in its place.
         // 1. A KEY the system is already connected to: this iPhone's own first.
@@ -452,7 +491,8 @@ final class KeyLink: NSObject, ObservableObject {
 
     private var rejected: Set<UUID> = []      // KEYs let go in this request: not this iPhone's
     private var toldOther = false
-    private var secondManager = false    // one new Bluetooth manager per request, if the first says off
+    private var earlier: [CBCentralManager] = []   // managers this request made before the one in use (issue #151)
+    private var timeoutWhy = ""
     private var pendingMine: CBPeripheral?    // the paired KEY's connect, still waiting while another is tried
 
     private func verdict(_ id: UUID) -> KeyTrust.Verdict {
@@ -500,7 +540,16 @@ final class KeyLink: NSObject, ObservableObject {
 
     private func armTimeout(_ seconds: Double, _ why: String) {
         timeout?.cancel()
-        let t = DispatchWorkItem { [weak self] in self?.finish(.failed(why), "Timed out (\(Int(seconds)) s)") }
+        timeoutWhy = why
+        let t = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            // Bluetooth never came on: that is what failed, not the KEY.
+            if self.bluetoothHeld, self.mode != .pairApp {
+                self.finish(.failed(KeyLink.noBluetooth), "Bluetooth never turned on in \(Int(seconds)) s (state \(self.central.map { KeyLink.stateName($0.state) } ?? "none"))")
+            } else {
+                self.finish(.failed(why), "Timed out (\(Int(seconds)) s)")
+            }
+        }
         timeout = t
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: t)
     }
@@ -548,6 +597,7 @@ final class KeyLink: NSObject, ObservableObject {
             }
         }
         timeout?.cancel(); timeout = nil
+        bluetoothHeld = false; earlier = []
         central?.stopScan()
         if let p = peripheral { central?.cancelPeripheralConnection(p) }
         peripheral = nil
@@ -1042,32 +1092,38 @@ extension KeyLink: CBCentralManagerDelegate {
 
     func centralManagerDidUpdateState(_ c: CBCentralManager) {
         // 29 Nov: every state iOS reports goes in the log, with the permission.
-        if busy, c === central, mode != .pairApp { add("Bluetooth state from iOS: \(KeyLink.stateName(c.state)) (permission \(KeyLink.allowedName))") }
+        let old = earlier.contains { $0 === c }
+        if busy, c === central || old, mode != .pairApp { add("Bluetooth state from iOS: \(KeyLink.stateName(c.state)) (permission \(KeyLink.allowedName))\(old ? ", from an earlier manager" : "")") }
         switch c.state {
-        case .poweredOn: if busy, c === central { go(c) }
+        case .poweredOn:
+            if busy, c === central { go(c) }
+            else if busy, old, mode != .pairApp, peripheral == nil, central?.state != .poweredOn {
+                // An earlier manager of this request was told "on" after all: carry on with it.
+                add("Carrying on with the earlier manager")
+                central?.delegate = nil
+                central = c
+                go(c)
+            }
         case .unauthorized: finish(.failed("Bluetooth permission is off for Favilla. Turn it on in Settings > Favilla."), "Bluetooth permission off")
         case .poweredOff:
-            // Bench 29 Nov: a manager made a moment ago said "off" 21 ms in,
-            // with Bluetooth on. iOS can report off first and on straight
-            // after. So "off" is believed only if it still says so in 2.5 s,
-            // and only from the manager this request is using.
-            guard busy, c === central else { return }
-            add("Bluetooth reports off; checking again in a moment")
+            // Bench 29 Nov: a manager made a moment ago said "off" 21 ms in, with
+            // Bluetooth on. Bench 23 Dec (firmware issue #151): making a passkey, a
+            // second manager 2.6 s later was still told "off" while a password fill
+            // reached the KEY, and the request gave up at about 5 s. So "off" no
+            // longer ends the request: the manager is kept, iOS is asked again with a
+            // new one now and then, and the request carries on the moment any of
+            // them says "on". Only the request's own time limit ends it.
+            guard busy, c === central, mode != .pairApp else { return }
+            bluetoothHeld = true
+            add("Bluetooth reports off; waiting for iOS to say on")
             let gen = linkGen
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
-                guard let self, self.busy, self.linkGen == gen, c === self.central else { return }
-                if c.state == .poweredOn { return }          // its own update has started the request
-                if !self.secondManager {
-                    // Once: a manager made afresh, in case this one was handed a stale state.
-                    self.secondManager = true
-                    self.add("Still \(KeyLink.stateName(c.state)): asking iOS again with a new Bluetooth manager")
-                    self.central = CBCentralManager(delegate: self, queue: .main)
-                    return
+            func again(_ after: Double) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + after) { [weak self] in
+                    guard let self, self.busy, self.linkGen == gen, self.bluetoothHeld, self.peripheral == nil else { return }
+                    self.renewManager("still \(self.central.map { KeyLink.stateName($0.state) } ?? "none") at \(self.ms) ms")
                 }
-                self.finish(.failed(c.state == .poweredOff
-                    ? "iOS is telling apps Bluetooth is off. If Settings shows it on, it is paused: open Control Centre and tap the Bluetooth button so it turns blue (or Settings > Bluetooth > Allow New Connections), then tap TRY AGAIN."
-                    : "Bluetooth isn't ready on this iPhone yet. Tap TRY AGAIN."), "Bluetooth still not on (state \(c.state.rawValue))")
             }
+            if earlier.isEmpty { again(2.5); again(9); again(16); again(23) }
         case .unsupported: finish(.failed("This device has no Bluetooth LE."), "No Bluetooth LE")
         default: break
         }

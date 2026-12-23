@@ -52,9 +52,70 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     private var choosingText = false
     private var lastForText: (site: String, user: String)?
 
+    // Firmware issue #151 (23 Dec 2026): making a passkey was always told "Bluetooth is off" while a
+    // password fill reached the KEY. The registration sheet sits on top of iOS's own passkey sheet, and
+    // the best guess is that iOS does not count this extension as in front when its Bluetooth manager
+    // is made in prepareInterface. So that request waits for viewDidAppear, the host's notifications
+    // are passed to the link (which asks iOS again while Bluetooth is not on), and each request's log
+    // starts with how it came in.
+    private let loaded = Date()
+    private var appeared: Date?
+    private var entry = "none yet"
+    private var pending: (() -> Void)?
+    private var hostWatch: [NSObjectProtocol] = []
+
+    private func came(_ how: String) {
+        entry = how
+        context()
+    }
+
+    private func context() {
+        let v = ProcessInfo.processInfo.operatingSystemVersion
+        let shown = appeared.map { "viewDidAppear at \(Int($0.timeIntervalSince(loaded) * 1000)) ms" } ?? "viewDidAppear not yet"
+        link.context = "Entry: \(entry). iOS \(v.majorVersion).\(v.minorVersion).\(v.patchVersion). Sheet loaded \(Int(Date().timeIntervalSince(loaded) * 1000)) ms ago, \(shown)"
+    }
+
+    /// Run once the sheet is on the screen (or after 2 s, so a sheet iOS never reports as shown still runs).
+    private func whenAppeared(_ run: @escaping () -> Void) {
+        if appeared != nil { context(); run(); return }
+        pending = run
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+            guard let self, !self.closed, let p = self.pending else { return }
+            self.pending = nil
+            self.context()
+            p()
+            self.link.note("Started without viewDidAppear (2 s passed)")
+        }
+    }
+
     override func viewDidLoad() {
         super.viewDidLoad()
         show()
+        let names: [(NSNotification.Name, String)] = [
+            (.NSExtensionHostDidBecomeActive, "Host: did become active"),
+            (.NSExtensionHostWillEnterForeground, "Host: will enter foreground"),
+            (.NSExtensionHostWillResignActive, "Host: will resign active"),
+            (.NSExtensionHostDidEnterBackground, "Host: did enter background"),
+        ]
+        for (n, text) in names {
+            hostWatch.append(NotificationCenter.default.addObserver(forName: n, object: nil, queue: .main) { [weak self] _ in
+                self?.link.hostEvent(text)
+            })
+        }
+    }
+
+    deinit { hostWatch.forEach { NotificationCenter.default.removeObserver($0) } }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        if appeared == nil { appeared = Date() }
+        context()
+        if let p = pending, !closed {
+            pending = nil
+            p()
+        } else {
+            link.hostEvent("viewDidAppear")
+        }
     }
 
     private func show() {
@@ -87,6 +148,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
 
     // Passwords, the generic entry: only the site (or app) is known.
     override func prepareCredentialList(for serviceIdentifiers: [ASCredentialServiceIdentifier]) {
+        came("prepareCredentialList")
         let (site, isApp) = Self.pick(serviceIdentifiers)
         link.given = Self.describe(serviceIdentifiers)
         fillPassword(site: site, user: "", isApp: isApp)
@@ -152,6 +214,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
 
     // An account iOS listed, with the sheet.
     override func prepareInterfaceToProvideCredential(for credentialRequest: ASCredentialRequest) {
+        came("prepareInterfaceToProvideCredential")
         if #available(iOS 18.0, *), credentialRequest.type == .oneTimeCode {
             let (site, isApp) = Self.pick([credentialRequest.credentialIdentity.serviceIdentifier])
             link.given = Self.describe([credentialRequest.credentialIdentity.serviceIdentifier])
@@ -199,6 +262,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
             show()
             return
         }
+        came("prepareInterface(forPasskeyRegistration:)")
         makePasskey(rp: id.relyingPartyIdentifier, user: id.userName, userHandle: id.userHandle,
                     clientDataHash: req.clientDataHash, uv: req.userVerificationPreference,
                     algorithms: req.supportedAlgorithms.map { $0.rawValue })
@@ -537,8 +601,9 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
                 LastRequest.save(title, self.link.lines)
             }
         }
-        retry = { [weak self] in self?.link.ctap(request) }
-        link.ctap(request)
+        retry = { [weak self] in self?.context(); self?.link.ctap(request) }
+        // Bluetooth is started once the sheet is on the screen, not from prepareInterface (issue #151).
+        whenAppeared { [weak self] in self?.link.ctap(request) }
     }
 
     // MARK: -
@@ -574,6 +639,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     private func close() {
         guard !closed else { return }
         closed = true
+        pending = nil
         link.cancel()
         if configuring { extensionContext.completeExtensionConfigurationRequest(); return }
         LastRequest.save("Request closed on the sheet", link.lines)

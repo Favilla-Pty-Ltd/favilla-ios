@@ -80,6 +80,7 @@ struct SignInView: View {
                 default: return "Approve on your KEY"
                 }
             }
+            if link.bluetoothHeld { return "Waiting for Bluetooth" }
             return link.securing ? "Connecting securely" : "Connecting to your KEY"
         }
     }

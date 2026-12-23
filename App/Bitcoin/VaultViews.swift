@@ -303,7 +303,9 @@ struct VaultSend: View {
 
     /// The job for the owner's computer, and its answer. The payment is the kept one; nothing the computer says is trusted.
     @ViewBuilder private func computer(_ save: VaultSearchSave, _ sp: VaultSpend) -> some View {
-        if save.via == nil { remoteChoice(save, sp) }
+        // While the vault is parked the Nostr link does not connect: the job goes by QR code.
+        if !Parked.quantumVault { remoteQR(save, sp) }
+        else if save.via == nil { remoteChoice(save, sp) }
         else if save.via == "nostr" { remoteNostr(save, sp) }
         else { remoteQR(save, sp) }
     }
@@ -399,7 +401,7 @@ struct VaultSend: View {
             .fullScreenCover(isPresented: $scanningComputer) {
                 QRScanner(hint: "Hold the iPhone on the computer's answer code.", onResult: { s in scanningComputer = false; computerAnswer(s, sp) }, onCancel: { scanningComputer = false })
             }
-        link("Send it over Nostr instead") { via(save, "nostr", sp) }
+        if Parked.quantumVault { link("Send it over Nostr instead") { via(save, "nostr", sp) } }
         remoteExits(save)
     }
 

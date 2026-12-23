@@ -96,6 +96,7 @@ final class VaultNostr: ObservableObject {
     /// Send this vault's job to the linked computer and listen for its answer. How many relays took it.
     @discardableResult
     func send(job: Data, wallet: UUID) async -> Int {
+        guard Parked.quantumVault else { trouble[wallet] = "Send it by QR code instead."; return 0 }
         guard let secret, let to = computer else { trouble[wallet] = "Link the computer first."; return 0 }
         let id = VaultLink.newId()
         guard let wrap = VaultLink.jobWrap(id: id, job: job, secret: secret, computer: to, now: Int(Date().timeIntervalSince1970)) else {
@@ -138,6 +139,7 @@ final class VaultNostr: ObservableObject {
 
     /// One line to every relay while a job is waiting, asking for wraps to this iPhone's key.
     private func listen() {
+        guard Parked.quantumVault else { return }           // parked: no line to any relay (firmware issue #149)
         guard pending != nil, let req = request() else { return }
         stop()
         let g = generation

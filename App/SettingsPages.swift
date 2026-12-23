@@ -6,7 +6,7 @@
 //   YOUR KEY      the pairing state (KeyCard)
 //   NOSTR         Route (Bluetooth or Wi-Fi), Sign for other apps (the bunker)
 //   VAULT         Accounts, Keyboard bar, Backup
-//   DIAGNOSTICS   Last sign-in, Bluetooth log, Bunker and calls log, Push test
+//   DIAGNOSTICS   Last sign-in, Bluetooth log, Bunker and calls log
 //
 // Type scale as Brand.swift: rows at body 15 with a 13 subtitle, section
 // labels 11 tracked brass, page titles in the navigation bar.
@@ -115,7 +115,7 @@ enum SettingsStart {
 }
 
 enum SettingsDest: Hashable {
-    case route, bunker, accounts, keyboard, backup, browsers, lastRequest, bluetoothLog, bunkerLog, chatLog, pushTest
+    case route, bunker, accounts, keyboard, backup, browsers, lastRequest, bluetoothLog, bunkerLog, chatLog
 }
 
 /// NOSTR > Route: how this iPhone reaches the KEY for the Nostr client.
@@ -481,12 +481,6 @@ struct ChatLogPage: View {
     }
 }
 
-/// DIAGNOSTICS > Push test.
-struct PushTestPage: View {
-    var body: some View {
-        SettingsPage(title: "Push test") { PushTestSection(titled: false) }
-    }
-}
 
 // MARK: - The screen
 
@@ -521,7 +515,7 @@ struct ThisPhoneView: View {
                         let other: Door = door == .nostr ? .vault : .nostr
                         SettingsGroup(title: "MODE") {
                             Button { dismiss(); go(nil) } label: {
-                                SettingsRow(icon: "square.grid.2x2", title: "Home", subtitle: "Choose NOSTR or VAULT")
+                                SettingsRow(icon: "square.grid.2x2", title: "Home", subtitle: "Choose NOSTR, VAULT or BITCOIN")
                             }
                             RowLine()
                             Button { dismiss(); go(other) } label: {
@@ -595,10 +589,6 @@ struct ThisPhoneView: View {
                             NavigationLink(value: SettingsDest.chatLog) {
                                 SettingsRow(icon: "lock.doc", title: "Secure chat log", subtitle: "The client's own secure-chat lines, last 120", tint: Brand.grey)
                             }
-                            RowLine()
-                            NavigationLink(value: SettingsDest.pushTest) {
-                                SettingsRow(icon: "bell.badge", title: "Push test", subtitle: "Can a notification reach the KEY with Favilla closed?", tint: Brand.grey)
-                            }
                         }
                     }
 
@@ -631,7 +621,6 @@ struct ThisPhoneView: View {
                 case .bluetoothLog: BluetoothLogPage()
                 case .bunkerLog: BunkerLogPage()
                 case .chatLog: ChatLogPage()
-                case .pushTest: PushTestPage()
                 }
             }
             .toolbar {

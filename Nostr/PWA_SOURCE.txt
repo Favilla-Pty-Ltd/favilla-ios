@@ -1,5 +1,5 @@
 Copied from Favilla-Pty-Ltd/favilla-key-firmware src/pwa.html
-commit dde34e55bf8beb2a24bfa65bcbb211ee6b532bb6
-pwa build 8b69d5572794
-copied 2026-12-07
+commit 0d8677bc6a73679b9fa459aa71fac299f923f9ff
+pwa build c536eb1d62d1
+copied 2026-12-23
 Refresh with scripts/sync_pwa.sh

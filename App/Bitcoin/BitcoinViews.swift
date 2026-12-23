@@ -175,7 +175,7 @@ struct BitcoinHome: View {
                         }.tint(Brand.brassFill)
                         note("Best effort: iOS decides when a closed app may check, often hours apart, so a notification can be late. This iPhone asks your Electrum server itself; no other server watches your addresses. The notification names the wallet, never an amount.")
                     }
-                    ComputerPanel()
+                    if Parked.quantumVault { ComputerPanel() }
                     CurrencyPanel()
                 }
                 .padding(20)
@@ -419,9 +419,11 @@ struct AddWallet: View {
         option("BtcKeyShield", "Single sig (private)", "Your KEY sends addresses, never a key. Quantum hygiene: no public key leaves the KEY until a coin is spent.", tag: "RECOMMENDED") { problem = nil; step = .scanBatch }
         option("BtcKey", "Single sig (xpub)", "Your KEY sends its full account key. Shows every address. What Sparrow uses.") { problem = nil; step = .scanSingle }
         option("BtcKeyRing", "Multisig", "Several signers, any m of n to spend.") { problem = nil; step = .multisig }
-        option("BtcVault", "Quantum vault", "An address locked by hashes, not by a key. One deposit, opened once. Not reviewed yet: small amounts only.", tag: "TEST") { problem = nil; step = .scanVault }
+        if Parked.quantumVault {
+            option("BtcVault", "Quantum vault", "An address locked by hashes, not by a key. One deposit, opened once. Not reviewed yet: small amounts only.", tag: "TEST") { problem = nil; step = .scanVault }
+        }
         option("square.and.arrow.down", system: true, "Made elsewhere", "Scan a wallet from Sparrow or another app.") { problem = nil; step = .scanImport }
-        option("doc.on.clipboard", system: true, "Paste a descriptor", "wpkh(...), wsh(sortedmulti(...)), or a vault's UR:BYTES lines.") { problem = nil; step = .paste }
+        option("doc.on.clipboard", system: true, "Paste a descriptor", Parked.quantumVault ? "wpkh(...), wsh(sortedmulti(...)), or a vault's UR:BYTES lines." : "wpkh(...) or wsh(sortedmulti(...)).") { problem = nil; step = .paste }
     }
 
     @ViewBuilder private var multisig: some View {
@@ -463,19 +465,20 @@ struct AddWallet: View {
             label("Descriptor")
             TextField("wpkh([73c5da0a/84h/0h/0h]xpub...)", text: $pasted, axis: .vertical).font(Brand.small).foregroundStyle(Brand.ink)
                 .lineLimit(3...8).textInputAutocapitalization(.never).autocorrectionDisabled()
-            note("Also takes a quantum vault's lock as text: every UR:BYTES line, pasted together.")
+            if Parked.quantumVault { note("Also takes a quantum vault's lock as text: every UR:BYTES line, pasted together.") }
         }
         BrandButton(title: "ADD") {
-            if let got = BitcoinStore.vault(pasted: pasted) {
+            // While the vault is parked its lines are not read: they get the ordinary answer below.
+            if Parked.quantumVault, let got = BitcoinStore.vault(pasted: pasted) {
                 // A vault's lock as text (the "UR:BYTES/..." lines): checked exactly as a scanned one.
                 if let lock = got.lock { onDone(store.addVault(lock)) } else { problem = got.problem }
             }
-            else if pasted.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("fvpl(") {
+            else if Parked.quantumVault, pasted.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("fvpl(") {
                 problem = "A vault is added from the KEY's code: scan it (Quantum vault), or paste its UR:BYTES lines here."
             }
             else if let d = Descriptor(parse: pasted) { onDone(store.add(name: name, d)) }
             else if let c = Exchange.descriptor(multisigConfig: pasted) { onDone(store.add(name: c.name, c.descriptor)) }
-            else { problem = "That isn't a descriptor this wallet reads. It takes wpkh(...) and wsh(sortedmulti(...)), with the fingerprint and path in square brackets, or a vault's UR:BYTES lines." }
+            else { problem = "That isn't a descriptor this wallet reads. It takes wpkh(...) and wsh(sortedmulti(...)), with the fingerprint and path in square brackets" + (Parked.quantumVault ? ", or a vault's UR:BYTES lines." : ".") }
         }
         .disabled(pasted.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
@@ -914,6 +917,7 @@ struct WalletPage: View {
         Panel {
             label("Test")
             note("Quantum vaults are a test and have not been reviewed yet. Keep amounts small.")
+            if !Parked.quantumVault { note("Quantum vaults are not in this release. This one stays here so you can see it. Spending it needs a KEY whose firmware has the quantum vault.") }
         }
         if vaultDeposits(v) > 1 {
             Panel {

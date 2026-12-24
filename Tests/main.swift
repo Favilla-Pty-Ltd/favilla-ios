@@ -1000,5 +1000,25 @@ do {
     try? FileManager.default.removeItem(at: dir)
 }
 
+// What is registered with the push bridge (firmware issue #157): nothing for calls while
+// "Ring for calls when Favilla is closed" is off, nothing for the bunker unless on and paired.
+do {
+    let me = String(repeating: "a", count: 64), app1 = String(repeating: "b", count: 64), other = String(repeating: "c", count: 64)
+    let client = Bunker.ClientInfo(pubkey: me, relays: ["wss://calls.example"])
+    let info = Bunker.Info(pubkey: me, relays: ["wss://bunker.example"], keys: [app1])
+    typealias E = Bunker.PushEntry
+    check(Bunker.pushPlan(bunkerOn: false, paired: true, calls: true, info: nil, client: client) == [E(pubkey: me, relays: ["wss://calls.example"], ring: true)], "push plan: calls on, no bunker: the client's key with the ring")
+    check(Bunker.pushPlan(bunkerOn: false, paired: true, calls: false, info: info, client: client).isEmpty, "push plan: calls off, bunker off: nothing is registered")
+    check(Bunker.pushPlan(bunkerOn: false, paired: false, calls: false, info: nil, client: nil).isEmpty && Bunker.pushPlan(bunkerOn: false, paired: true, calls: true, info: info, client: nil).isEmpty, "push plan: nobody known: nothing is registered")
+    check(Bunker.pushPlan(bunkerOn: true, paired: true, calls: true, info: info, client: client) == [E(pubkey: me, relays: ["wss://calls.example", "wss://bunker.example"], ring: true), E(pubkey: app1, relays: ["wss://bunker.example"], ring: false)], "push plan: bunker and calls: one entry with the ring, the app keys without")
+    let quiet = Bunker.pushPlan(bunkerOn: true, paired: true, calls: false, info: info, client: client)
+    check(quiet == [E(pubkey: me, relays: ["wss://bunker.example"], ring: false), E(pubkey: app1, relays: ["wss://bunker.example"], ring: false)], "push plan: calls off, bunker on: the bunker's keys only, no ring token and no call relays")
+    check(Bunker.pushPlan(bunkerOn: true, paired: false, calls: true, info: info, client: client) == [E(pubkey: me, relays: ["wss://calls.example"], ring: true)], "push plan: pairing forgotten: the bunker's keys are not registered")
+    check(Bunker.pushPlan(bunkerOn: true, paired: false, calls: false, info: info, client: client).isEmpty, "push plan: pairing forgotten and calls off: nothing")
+    let two = Bunker.pushPlan(bunkerOn: true, paired: true, calls: true, info: info, client: Bunker.ClientInfo(pubkey: other, relays: []))
+    check(two.count == 3 && two[0].ring == false && two[2] == E(pubkey: other, relays: ["wss://relay.favillakey.io"], ring: true), "push plan: a client key that is not the bunker's gets its own entry with the ring")
+    check(Bunker.pushPlan(bunkerOn: true, paired: true, calls: false, info: info, client: Bunker.ClientInfo(pubkey: other, relays: [])).allSatisfy { !$0.ring && $0.pubkey != other }, "push plan: calls off: the client's own key is never registered")
+}
+
 print(failures == 0 ? "ALL PASSED" : "\(failures) FAILED")
 exit(failures == 0 ? 0 : 1)

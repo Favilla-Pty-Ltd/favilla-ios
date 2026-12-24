@@ -268,7 +268,9 @@ final class BunkerService: ObservableObject {
         NostrLink.shared.setNudges(false)   // the KEY stops nudging; on again in the same connection sends it again (#102)
         let tok = PushTest.shared.token
         bridgeHas = [:]; bridgeRetry?.cancel(); bridgeRetry = nil
-        if let i = info, !tok.isEmpty { Task { for pk in i.all { await Bunker.unregister(token: tok, pubkey: pk) } } }
+        // The bunker's keys are taken back. Its Nostr key is also the one calls ring for, so
+        // the call registration goes again afterwards (if the owner has calls ringing).
+        if let i = info, !tok.isEmpty { Task { for pk in i.all { await Bunker.unregister(token: tok, pubkey: pk) }; await registerPush() } }
         Bunker.on = false; on = false
         Bunker.log("turned off")
         stop()
@@ -298,12 +300,12 @@ final class BunkerService: ObservableObject {
     }
 
     func registerPush() async {
-        let client = Bunker.ClientInfo.load()
-        let pk = (on ? info?.pubkey : nil) ?? client?.pubkey
-        guard let pk else { return }
-        var relays = client?.relays ?? []
-        if on, let i = info { for r in i.relays where !relays.contains(r) { relays.append(r) } }
-        if relays.isEmpty { relays = ["wss://relay.favillakey.io"] }
+        // What to register is worked out in one place (Bunker.pushPlan, tested): nothing for
+        // calls while "Ring for calls when Favilla is closed" is off, nothing for the bunker
+        // unless it is on and the app is paired (firmware issue #157).
+        let plan = Bunker.pushPlan(bunkerOn: on, paired: Credentials.isPaired, calls: ringClosed,
+                                   info: info, client: Bunker.ClientInfo.load())
+        guard !plan.isEmpty else { return }
         let tok = PushTest.shared.token
         guard !tok.isEmpty else {
             if on {
@@ -314,16 +316,14 @@ final class BunkerService: ObservableObject {
         }
         let voip = CallRing.shared.voipToken
         do {
-            try await registerOnce(token: tok, pubkey: pk, relays: relays, voip: voip)
-            // 11hf: one registration per bunker key, on the KEY's bunker relays (no call ring: calls go to the Nostr key).
-            if on, let i = info {
-                for key in i.all where key != pk {
-                    try await registerOnce(token: tok, pubkey: key, relays: i.relays)
-                }
+            for e in plan {
+                try await registerOnce(token: tok, pubkey: e.pubkey, relays: e.relays, voip: e.ring ? voip : nil)
+                Bunker.unregisterDue.removeAll { $0 == tok + "|" + e.pubkey }     // registered again: nothing to take back
             }
+            let rings = plan.contains { $0.ring }
             if on { status = "On. Other apps can reach your KEY through this iPhone, even with Favilla closed." }
             bridgeTries = 0; bridgeRetry?.cancel(); bridgeRetry = nil
-            Bunker.log("push bridge: registered" + (voip.isEmpty ? " (no call ring token yet)" : ", calls ring"))
+            Bunker.log("push bridge: registered" + (!rings ? ", no call ring" : voip.isEmpty ? " (no call ring token yet)" : ", calls ring"))
         } catch let e as NSError where e.domain == "bunker" && e.code == 429 && bridgeTries < 4 {
             // The bridge's "slow down": what it took stays taken; the rest goes again once its minute has passed.
             bridgeTries += 1
@@ -344,6 +344,67 @@ final class BunkerService: ObservableObject {
         reloadLog()
     }
 
+    // MARK: - Call alerts off, and forgetting (firmware issue #157)
+
+    /// "Ring for calls when Favilla is closed". On by default.
+    @Published private(set) var ringClosed = Bunker.ringClosed
+    /// The bridge has not confirmed forgetting this iPhone yet (no connection): tried again when the app opens.
+    @Published private(set) var forgetDue = !Bunker.unregisterDue.isEmpty
+
+    func setRingClosed(_ yes: Bool) {
+        guard yes != ringClosed else { return }
+        Bunker.ringClosed = yes; ringClosed = yes
+        Bunker.log(yes ? "calls: ring when Favilla is closed, on" : "calls: ring when Favilla is closed, off")
+        Task {
+            if !yes, let pk = Bunker.ClientInfo.load()?.pubkey {
+                // Take the call registration back. If the bunker uses the same key it is
+                // registered again straight after, without the call-ring token.
+                await takeBack([pk])
+            }
+            await registerPush()
+            reloadLog()
+        }
+    }
+
+    /// Forget the app's pairing: every key this iPhone registered is taken back, and the
+    /// client's identity is dropped, so nothing is registered again until the Nostr
+    /// client next says who the owner is (and then only if the switch is on).
+    func pairingForgotten() {
+        var keys = info?.all ?? []
+        if let pk = Bunker.ClientInfo.load()?.pubkey, !keys.contains(pk) { keys.append(pk) }
+        Bunker.store.removeObject(forKey: Bunker.ClientInfo.key)
+        bridgeRetry?.cancel(); bridgeRetry = nil
+        Bunker.log("pairing forgotten: taking back \(keys.count) registration\(keys.count == 1 ? "" : "s") at the push bridge")
+        Task { await takeBack(keys); reloadLog() }
+    }
+
+    private func takeBack(_ keys: [String]) async {
+        let tok = PushTest.shared.token
+        guard !tok.isEmpty else { return }       // no token: nothing was ever registered from this install
+        for pk in keys {
+            bridgeHas[pk] = nil
+            let item = tok + "|" + pk
+            if !Bunker.unregisterDue.contains(item) { Bunker.unregisterDue.append(item) }
+            if await Bunker.unregister(token: tok, pubkey: pk) { Bunker.unregisterDue.removeAll { $0 == item } }
+        }
+        forgetDue = !Bunker.unregisterDue.isEmpty
+        Bunker.log(forgetDue ? "push bridge: not reached, will be told again to forget this iPhone" : "push bridge: told to forget this iPhone for \(keys.count) key\(keys.count == 1 ? "" : "s")")
+    }
+
+    /// The app opened: unregistrations the bridge never confirmed go again.
+    private func retryTakeBack() {
+        let due = Bunker.unregisterDue
+        guard !due.isEmpty else { return }
+        Task {
+            for item in due {
+                let p = item.split(separator: "|").map(String.init)
+                guard p.count == 2 else { Bunker.unregisterDue.removeAll { $0 == item }; continue }
+                if await Bunker.unregister(token: p[0], pubkey: p[1]) { Bunker.unregisterDue.removeAll { $0 == item } }
+            }
+            forgetDue = !Bunker.unregisterDue.isEmpty
+        }
+    }
+
     /// The Nostr client said who you are and which relays it takes calls on.
     func clientInfo(pubkey: String, relays: [String]) {
         let c = Bunker.ClientInfo(pubkey: pubkey, relays: relays)
@@ -359,6 +420,7 @@ final class BunkerService: ObservableObject {
 
     func appActive(_ yes: Bool) {
         if yes {
+            retryTakeBack()
             NostrLink.shared.stayUp()
             // The quiet bunker notes in Notification Centre are history once you're here.
             let nc = UNUserNotificationCenter.current()

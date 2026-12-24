@@ -348,6 +348,42 @@ enum Bunker {
 
     // MARK: - The push bridge
 
+    /// "Ring for calls when Favilla is closed" (Settings; 24 Dec 2026, firmware issue #157).
+    /// On unless the owner turned it off. Off: this iPhone is not registered with the
+    /// push bridge for calls, and what was registered for calls is taken back.
+    static var ringClosed: Bool {
+        get { store.object(forKey: "ringClosed") as? Bool ?? true }
+        set { store.set(newValue, forKey: "ringClosed") }
+    }
+
+    /// What goes to the push bridge: one registration per entry (pubkey, relays, and
+    /// whether the call-ring token goes with it). Nothing for calls while `calls` is
+    /// off; nothing for the bunker unless it is on and the app is paired with a KEY.
+    struct PushEntry: Equatable { var pubkey: String; var relays: [String]; var ring: Bool }
+    static func pushPlan(bunkerOn: Bool, paired: Bool, calls: Bool, info: Info?, client: ClientInfo?) -> [PushEntry] {
+        let bunker = bunkerOn && paired ? info : nil
+        let caller = calls ? client : nil
+        guard let pk = bunker?.pubkey ?? caller?.pubkey else { return [] }
+        // The call relays only when calls are on, and only for the key calls come to.
+        let ring = caller != nil && (bunker == nil || caller?.pubkey == pk)
+        var relays = ring ? caller?.relays ?? [] : []
+        if let b = bunker { for r in b.relays where !relays.contains(r) { relays.append(r) } }
+        if relays.isEmpty { relays = ["wss://relay.favillakey.io"] }
+        var out = [PushEntry(pubkey: pk, relays: relays, ring: ring)]
+        if let b = bunker { for k in b.all where k != pk { out.append(PushEntry(pubkey: k, relays: b.relays, ring: false)) } }
+        // Calls come to the client's own key: if that is not the bunker's, it has its own entry.
+        if let c = caller, !ring, !out.contains(where: { $0.pubkey == c.pubkey }) {
+            out.append(PushEntry(pubkey: c.pubkey, relays: c.relays.isEmpty ? ["wss://relay.favillakey.io"] : c.relays, ring: true))
+        }
+        return out
+    }
+
+    /// Unregistrations the bridge has not confirmed yet ("token|pubkey"): tried again when the app opens.
+    static var unregisterDue: [String] {
+        get { store.stringArray(forKey: "unregisterDue") ?? [] }
+        set { store.set(Array(newValue.suffix(40)), forKey: "unregisterDue") }
+    }
+
     /// The identity and call relays the Nostr client reported (bridge.js, from the
     /// PWA): calls ring for this pubkey, on these relays, with or without the bunker.
     struct ClientInfo: Codable, Equatable {
@@ -410,12 +446,15 @@ enum Bunker {
         return j["ok"] as? Bool == true
     }
 
-    static func unregister(token: String, pubkey: String) async {
+    /// True when the bridge answered 200: it has forgotten this token for this pubkey.
+    @discardableResult
+    static func unregister(token: String, pubkey: String) async -> Bool {
         var q = URLRequest(url: bridge.appendingPathComponent("unregister"), timeoutInterval: 10)
         q.httpMethod = "POST"
         q.setValue("application/json", forHTTPHeaderField: "Content-Type")
         q.httpBody = try? JSONSerialization.data(withJSONObject: ["pubkey": pubkey, "token": token])
-        _ = try? await URLSession.shared.data(for: q)
+        guard let (_, r) = try? await URLSession.shared.data(for: q) else { return false }
+        return (r as? HTTPURLResponse)?.statusCode == 200
     }
 
     /// The requests waiting at the bridge that haven't been handled here yet: (id, event JSON).

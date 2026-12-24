@@ -333,6 +333,7 @@ struct KeyCard: View {
         Button {
             link.cancel()
             link.forgetApp(); appPaired = false
+            BunkerService.shared.pairingForgotten()     // every registration at the push bridge is taken back (issue #157)
             forgot = true
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) { forgot = false }
         } label: {

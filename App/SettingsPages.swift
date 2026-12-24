@@ -505,6 +505,16 @@ struct ThisPhoneView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var path: [SettingsDest] = []
 
+    /// What the calls switch does, in plain words.
+    private var ringText: String {
+        if bunker.ringClosed {
+            return "On: Favilla's push service keeps your Nostr public key, your call relays and this iPhone's alert tokens, so a call can ring."
+        }
+        return bunker.forgetDue
+            ? "Off: calls ring only while Favilla is open. The push service could not be reached to forget this iPhone; Favilla tells it again when next opened."
+            : "Off: calls ring only while Favilla is open, and the push service has been told to forget this iPhone for calls."
+    }
+
     var body: some View {
         NavigationStack(path: $path) {
             ScrollView {
@@ -570,6 +580,14 @@ struct ThisPhoneView: View {
                         }
                     }
 
+                    // Firmware issue #157: what leaves this iPhone for calls, and a way to stop it.
+                    // Always here, whichever mode the KEY is in.
+                    SettingsGroup(title: "CALLS") {
+                        SettingsSwitch(icon: "phone.arrow.down.left", title: "Ring for calls when Favilla is closed",
+                                       subtitle: ringText,
+                                       isOn: Binding(get: { bunker.ringClosed }, set: { bunker.setRingClosed($0) }))
+                    }
+
                     SettingsGroup(title: "DIAGNOSTICS") {
                         if mode != .nostr {
                             NavigationLink(value: SettingsDest.lastRequest) {
@@ -603,10 +621,17 @@ struct ThisPhoneView: View {
                     }
                     .padding(.horizontal, 4)
 
+                    SettingsGroup(title: "ABOUT") {
+                        Button { PrivacyPolicy.open() } label: {
+                            SettingsRow(icon: "hand.raised", title: "Privacy policy", subtitle: PrivacyPolicy.shown)
+                        }
+                    }
+
                     Text("Favilla \(ThisPhoneView.version)").font(Brand.small).foregroundStyle(Brand.faint).padding(.horizontal, 4)
                 }
                 .padding(20)
             }
+            .defaultScrollAnchor(Demo.mode?.hasSuffix("-end") == true ? .bottom : .top)   // sample runs "settings-...-end" show the foot of the page
             .background(Brand.bg.ignoresSafeArea())
             .onAppear { if let s = SettingsStart.next { SettingsStart.next = nil; path = [s] } }
             .navigationDestination(for: SettingsDest.self) { d in

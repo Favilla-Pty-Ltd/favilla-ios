@@ -152,6 +152,7 @@ struct ModeHome: View {
                         .buttonStyle(.plain)
                     }
                     KeyCard(link: link, appPaired: $appPaired, compact: true)
+                    PrivacyLink()      // reachable with no KEY paired (firmware issue #157)
                 }
                 .padding(20)
             }

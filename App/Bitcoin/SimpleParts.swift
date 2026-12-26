@@ -189,8 +189,6 @@ enum BtcInfo: String, Identifiable {
                               ("sf:arrow.counterclockwise", "Restore puts a backup back on a KEY set up from the same words.")]
         }
     }
-        }
-    }
 }
 
 struct InfoSheet: View {

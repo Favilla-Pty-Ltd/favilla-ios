@@ -105,13 +105,9 @@ struct ModeHome: View {
         return "KEY not found yet"
     }
 
-    private func tag(_ d: Door) -> (String, Bool)? {
-        let l = KeyWhere.live(life)
-        if KeyWhere.isHere(d, l) { return ("KEY IS HERE", true) }
-        if l == 1 || l == 2 || l == 3 { return ("SWITCH THE KEY", false) }   // VAULT mode has no Wi-Fi
-        if d == .nostr, route == .wifi { return ("OVER WI-FI", false) }
-        return nil
-    }
+    /// Whether the KEY is behind this door now. The row gets a brass edge; the words are on the KEY's card
+    /// at the foot (the approved picture has one line under each mode and nothing else).
+    private func here(_ d: Door) -> Bool { KeyWhere.isHere(d, KeyWhere.live(life)) }
 
     var body: some View {
         NavigationStack {
@@ -122,11 +118,11 @@ struct ModeHome: View {
                     VStack(alignment: .leading, spacing: 16) {
                         Text("Where to?").font(Simple.title).foregroundStyle(Brand.ink).padding(.horizontal, 4)
                         VStack(spacing: 12) {
-                            modeRow("ModeVault", Door.vault.title, "Passwords and passkeys", tag(.vault)) { open(.vault) }
-                            modeRow("ModeNostr", Door.nostr.title, "Notes and messages", tag(.nostr)) { open(.nostr) }
+                            modeRow("ModeVault", Door.vault.title, "Passwords and passkeys", here(.vault)) { open(.vault) }
+                            modeRow("ModeNostr", Door.nostr.title, "Notes and messages", here(.nostr)) { open(.nostr) }
                             // BITCOIN (2 Dec 2026): a watch-only wallet; the KEY signs by QR code in its
                             // BITCOIN door, radios off, so there is no "KEY IS HERE" for this one.
-                            modeRow("ModeBitcoin", "BITCOIN", "Watch here, sign on the KEY", nil, action: openBitcoin)
+                            modeRow("ModeBitcoin", "BITCOIN", "Watch here, sign on the KEY", false, action: openBitcoin)
                         }
                         Spacer(minLength: 16)
                         KeyCard(link: link, appPaired: $appPaired, compact: true)
@@ -163,31 +159,24 @@ struct ModeHome: View {
     }
 
     /// One mode: its mark, its name, one line, and where the KEY is if that is worth saying.
-    private func modeRow(_ icon: String, _ title: String, _ line: String, _ t: (String, Bool)?, action: @escaping () -> Void) -> some View {
+    private func modeRow(_ icon: String, _ title: String, _ line: String, _ here: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(alignment: .center, spacing: 16) {
                 modeIcon(icon, Brand.ink)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(title).font(Brand.font(19, .bold)).tracking(2).foregroundStyle(Brand.ink)
-                    Text(line).font(Brand.font(14)).foregroundStyle(Brand.grey).lineLimit(1).minimumScaleFactor(0.8)
+                    Text(line).font(Brand.font(15)).foregroundStyle(Brand.grey).lineLimit(1).minimumScaleFactor(0.8)
                 }
                 Spacer(minLength: 4)
-                if let t {
-                    if t.1 {
-                        Text(t.0).font(Brand.label).tracking(1.5).foregroundStyle(Brand.onBrass)
-                            .padding(.horizontal, 8).padding(.vertical, 4).background(Brand.brassFill).clipShape(Capsule())
-                    } else {
-                        Text(t.0).font(Brand.label).tracking(1.5).foregroundStyle(Brand.grey)
-                    }
-                }
                 Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(Brand.grey)
             }
-            .padding(.horizontal, 18).frame(maxWidth: .infinity, minHeight: 92, alignment: .leading)
+            .padding(.horizontal, 18).frame(maxWidth: .infinity, minHeight: 104, alignment: .leading)
             .background(Brand.card)
             .clipShape(RoundedRectangle(cornerRadius: 16))
-            .overlay(RoundedRectangle(cornerRadius: 16).stroke(t?.1 == true ? Brand.brass : Brand.line, lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: 16).stroke(here ? Brand.brass : Brand.line, lineWidth: 1))
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(here ? title + ". " + line + ". Your KEY is here." : title + ". " + line)
     }
 
     private func probe() {

@@ -106,7 +106,8 @@ struct OnYourKey: View {
                 .frame(width: 52, height: 52)
                 .background(last ? Brand.brassFill : Simple.stripTile)
                 .clipShape(RoundedRectangle(cornerRadius: 13))
-            Text(s.name).font(Brand.font(13, last ? .bold : .regular))
+            // A word joiner after a hyphen, so "Watch-only key" breaks at its space as the picture has it.
+            Text(s.name.replacingOccurrences(of: "-", with: "-\u{2060}")).font(Brand.font(13, last ? .bold : .regular))
                 .foregroundStyle(last ? Simple.stripInk : Simple.stripGrey)
                 .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
         }

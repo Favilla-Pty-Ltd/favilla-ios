@@ -209,7 +209,7 @@ struct BitcoinHome: View {
 
     private var updatesLine: String {
         if store.wallets.isEmpty { return "Starts with your first wallet" }
-        return store.live ? (background ? "Live while open, checked when closed" : "Live while open") : "Connecting"
+        return store.live || Demo.mode != nil ? (background ? "Live while open, checked when closed" : "Live while open") : "Connecting"
     }
 
     /// The Updates row's own page: the one setting it has. The words about it are behind the row's (i).
@@ -463,7 +463,7 @@ struct AddWallet: View {
             .padding(.top, 4)
         if more {
             SimpleRow(icon: "scan", title: "Scan a wallet", big: false) { problem = nil; step = .scanImport }
-            SimpleRow(icon: "sf:doc.on.doc", title: "Paste a descriptor", big: false) { problem = nil; step = .paste }
+            SimpleRow(icon: "sf:square.on.square", title: "Paste a descriptor", big: false) { problem = nil; step = .paste }
         }
     }
 
@@ -718,10 +718,10 @@ struct WalletPage: View {
         return Button { tab = t } label: {
             VStack(spacing: 3) {
                 tabIcon(t)
-                Text(t.rawValue).font(Brand.font(11, .semibold)).lineLimit(1)
+                Text(t.rawValue).font(Brand.font(13, .semibold)).lineLimit(1).minimumScaleFactor(0.8)
             }
             .foregroundStyle(on ? Brand.onBrass : Brand.grey)
-            .frame(maxWidth: .infinity).padding(.vertical, 9)
+            .frame(maxWidth: .infinity).padding(.vertical, 10)
             .background(on ? Brand.brassFill : Brand.card)
             .clipShape(RoundedRectangle(cornerRadius: 12))
             .overlay(RoundedRectangle(cornerRadius: 12).stroke(on ? Color.clear : Brand.line, lineWidth: 1))
@@ -1210,7 +1210,7 @@ struct SendFlow: View {
     @State private var problem: String?
     @State private var busy = false
     @State private var txid = ""
-    @State private var showing: BtcInfo? = Demo.mode == "btc-send-sign-info" ? .sign : nil
+    @State private var showing: BtcInfo?
     @State private var details = Demo.mode == "btc-send-review-details"      // Check the payment: "Details" is open
 
     private var coins: [Coin] { chosen.isEmpty ? view.coins : view.coins.filter { chosen.contains($0.id) } }
@@ -1254,6 +1254,8 @@ struct SendFlow: View {
                     .padding(.horizontal, 20).padding(.top, 20).padding(.bottom, 20)
                     .background(Brand.bg.ignoresSafeArea())
                     .sheet(item: $showing) { InfoSheet(info: $0) }
+                    // The sample run opens the sheet once the page is up (a sheet asked for while the page is still arriving is dropped).
+                    .task { if Demo.mode == "btc-send-sign-info" { try? await Task.sleep(nanoseconds: 1_500_000_000); showing = .sign } }
                 }
             }
         }
@@ -1485,7 +1487,7 @@ struct SendFlow: View {
 
     private func row(_ k: String, _ v: String, strong: Bool = false) -> some View {
         HStack(alignment: .firstTextBaseline) {
-            Text(k).font(Brand.small).foregroundStyle(Brand.grey)
+            Text(k).font(Brand.font(15)).foregroundStyle(Brand.grey)
             Spacer()
             Text(v).font(Brand.font(strong ? 17 : 15, .semibold)).monospacedDigit().foregroundStyle(Brand.ink).multilineTextAlignment(.trailing)
         }

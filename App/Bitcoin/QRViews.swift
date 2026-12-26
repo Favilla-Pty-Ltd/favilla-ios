@@ -173,7 +173,7 @@ struct QRScanner: View {
     @State private var decoder = URDecoder()
     @State private var denied = false
     @State private var done = false
-    @State private var showing: BtcInfo? = Demo.mode == "btc-info" ? .priv : nil
+    @State private var showing: BtcInfo?
 
     var body: some View {
         if let title { simple(title) } else { older }
@@ -212,6 +212,7 @@ struct QRScanner: View {
         .padding(.horizontal, 20).padding(.top, 20).padding(.bottom, 20)
         .background(Brand.bg.ignoresSafeArea())
         .sheet(item: $showing) { InfoSheet(info: $0) }
+        .task { if Demo.mode == "btc-info" { try? await Task.sleep(nanoseconds: 1_500_000_000); showing = .priv } }
     }
 
     private var older: some View {

@@ -342,7 +342,48 @@ struct KeyCard: View {
         .disabled(forgot)
     }
 
-    var body: some View {
+    /// The home page's card as the approved picture (26 Dec 2026, firmware issue #164): the KEY's tile, its
+    /// state in one line, and one thing to do.
+    private var homeLine: String {
+        guard appPaired else { return "Not paired yet" }
+        if link.busy { return KeyStatus.headline(link) }
+        if case .failed? = link.outcome { return KeyStatus.headline(link) }
+        if let l = KeyWhere.live(life) { return "Paired. In " + KeyLife.name(l) }
+        return "Paired. Not found yet"
+    }
+    private var homeCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 14) {
+                MenuIcon(name: "key", size: 22).foregroundStyle(Brand.brass)
+                    .frame(width: 40, height: 40).background(Brand.bg).clipShape(RoundedRectangle(cornerRadius: 10))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Your KEY").font(Brand.font(17, .semibold)).foregroundStyle(Brand.ink)
+                    Text(homeLine).font(Brand.font(14)).foregroundStyle(Brand.grey).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 8)
+                Button { if !appPaired { link.pairApp() } else if link.busy { link.cancel() } else { link.probe() } } label: {
+                    Text(!appPaired ? "Pair" : link.busy ? "Cancel" : "Find").font(Brand.font(15, .semibold)).foregroundStyle(Brand.brass)
+                        .padding(.horizontal, 14).frame(minHeight: 44).contentShape(Rectangle())
+                }
+            }
+            if appPaired, let d = KeyStatus.detail(link), link.busy || link.result != nil {
+                Text(d).font(Brand.small).foregroundStyle(link.pairing ? Brand.brass : Brand.grey).fixedSize(horizontal: false, vertical: true).padding(.horizontal, 8)
+            }
+            if appPaired, link.maybeReset { pairAgain.padding(8) }
+        }
+        .padding(8)
+        .background(Brand.card)
+        .clipShape(RoundedRectangle(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16).stroke(Brand.line, lineWidth: 1))
+        .onReceive(link.$outcome) { _ in appPaired = KeyLink.appPaired }
+    }
+
+    @ViewBuilder var body: some View {
+        // On the home page: the small card, unless a pairing run is on (its search and its code need the room).
+        if compact, appPaired || (!link.busy && link.appCode == nil && link.result == nil) { homeCard } else { full }
+    }
+
+    private var full: some View {
         BrandSection(title: "YOUR KEY") {
             if appPaired, compact {
                 VStack(alignment: .leading, spacing: 10) {

@@ -314,9 +314,12 @@ extension BitcoinStore {
 /// Sample wallets for the screenshots (public BIP-39 test vectors: never fund these).
 enum BitcoinDemo {
     /// Three keys for the sample multisig (the public test vector's key under three names): never fund it.
-    static let multisigKeys: [String] = ["73c5da0a", "9a41c07e", "5e02b6d3"].map {
-        "[" + $0 + "/48h/0h/0h/2h]xpub6CatWdiZiodmUeTDp8LT5or8nmbKNcuyvz7WyksVFkKB4RHwCD3XyuvPEbvqAQY3rAPshWcMLoP2fMFMKHPJ4ZeZXYVUhLv1VMrjPC7PW6V"
-    }
+    /// The multisig keys (m/48'/0'/0'/2') of three public BIP-39 test vectors: never fund them.
+    static let multisigKeys: [String] = [
+        "[73c5da0a/48h/0h/0h/2h]xpub6DkFAXWQ2dHxq2vatrt9qyA3bXYU4ToWQwCHbf5XB2mSTexcHZCeKS1VZYcPoBd5X8yVcbXFHJR9R8UCVpt82VX1VhR28mCyxUFL4r6KFrf",
+        "[b8688df1/48h/0h/0h/2h]xpub6FQya7zGhR92kacYsNnjreouvnHJMpXYsUXnW6NJJAJRCKsa26TzDy4LdnGhEurr3d6y1J8PJ7EEMKQp74XTqYvmGJNogYXSKDszYHtF8mX",
+        "[3f635a63/48h/0h/0h/2h]xpub6FHZCoNb3tg3o1GAJQxSwgFNF8mLRtTk2GgkF7n5rwzoxBhUEdFWa8cyZRHqytAzKZWsKz8627cQEMCCfR5GDSv6yXegqirpgDUX41Pxybr",
+    ]
     /// "My multisig", 2 of 3, as the approved pictures show it under the single-sig wallet.
     static var multisig: BitcoinWallet? {
         let keys: [DescriptorKey] = multisigKeys.compactMap { DescriptorKey(parse: $0) }

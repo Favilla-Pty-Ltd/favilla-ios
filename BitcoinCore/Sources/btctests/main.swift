@@ -620,7 +620,7 @@ func keyMenuChecks() {
     check((KeyMenu.receiveCheck(multisig: false, index: 0) ?? "").contains("Address 1 here is Receive #0 there"), "receive check: the first address is Receive #0")
     check(KeyMenu.receiveCheck(multisig: false, index: 99) != nil && KeyMenu.receiveCheck(multisig: false, index: 100) == nil, "receive check: not offered past the KEY's Receive #99")
     let multi = KeyMenu.receiveCheck(multisig: true, index: 5) ?? ""
-    check(multi.contains("On the KEY: Bitcoin > Receive > Verify address, then scan this code") && multi.contains("Yours: Receive #5"), "receive check: a multisig is scanned at Verify address")
+    check(multi.contains("On the KEY: Bitcoin > Receive > Verify address, then scan this code") && multi.contains("a tick and receive address #5 of this wallet") && !multi.contains("Yours:"), "receive check: a multisig is scanned at Verify address")
     check(KeyMenu.receiveCheck(multisig: true, index: 250) != nil, "receive check: a multisig is offered at any number")
 }
 

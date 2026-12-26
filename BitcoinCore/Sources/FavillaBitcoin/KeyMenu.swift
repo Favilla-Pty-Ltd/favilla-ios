@@ -33,10 +33,12 @@ public enum KeyMenu {
     /// `index` is the wallet's own, from 0: the app shows it as "Address index+1", the KEY as
     /// "Receive #index". Until this the app sent everyone to Receive > Verify address, a row the
     /// KEY has only once a multisig wallet is added, and which refuses a single-sig address
-    /// ("Not a P2WSH address", msVerifyAddress). Nil where the KEY cannot show the address.
+    /// ("Not a P2WSH address", msVerifyAddress). Nil where the KEY cannot show the address. The multisig line names no words from
+    /// the KEY's answer: it reads "Yours: Receive #5" before #163 and "It matches / Receive address #5 of" with it;
+    /// both show a tick, or a cross for an address that is not the wallet's.
     public static func receiveCheck(multisig: Bool, index: UInt32) -> String? {
         if multisig {
-            return "Before a large payment, check this address on your KEY. On the KEY: Bitcoin > Receive > Verify address, then scan this code. The KEY should say Yours: Receive #\(index)."
+            return "Before a large payment, check this address on your KEY. On the KEY: Bitcoin > Receive > Verify address, then scan this code. The KEY should show a tick and receive address #\(index) of this wallet. If it shows a cross, do not use the address."
         }
         guard index <= lastReceiveOnKey else { return nil }
         return "Before a large payment, check this address on your KEY. On the KEY: Bitcoin > Receive (then Single-sig, if it asks). Move to Receive #\(index) and compare it with this address. The KEY counts from 0, so Address \(index + 1) here is Receive #\(index) there."

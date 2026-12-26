@@ -44,6 +44,57 @@ public enum KeyMenu {
         return "Before a large payment, check this address on your KEY. On the KEY: Bitcoin > Receive (then Single-sig, if it asks). Move to Receive #\(index) and compare it with this address. The KEY counts from 0, so Address \(index + 1) here is Receive #\(index) there."
     }
 
+    // MARK: - The "On your KEY" strip (firmware issue #164, section 4)
+
+    /// One menu step on the KEY: the row's own name, and its icon by the name the KEY's
+    /// own icon files have (firmware docs/brand/menu). The app draws one tile a step.
+    public struct Step: Equatable {
+        public let name: String
+        public let icon: String
+        public init(_ name: String, _ icon: String) { self.name = name; self.icon = icon }
+    }
+
+    /// Where a Bitcoin page sends someone on the KEY.
+    public enum Route: CaseIterable {
+        case scanPrivate, scanXpub, multiShare, multiAdd, multiCheck, receiveMultisig, receiveSingle, sign
+    }
+
+    /// The steps, in the KEY's own order. The last one is where the KEY is left.
+    public static func steps(_ r: Route) -> [Step] { steps(r, guided: guided) }
+    public static func steps(_ r: Route, guided: Bool) -> [Step] {
+        let btc = Step("Bitcoin", "bitcoin"), wallets = Step("Wallets", "wallets"), single = Step("Single-sig", "key")
+        let setup = Step("Set up multisig", "setup"), receive = Step("Receive", "receive")
+        switch r {
+        case .scanPrivate: return [btc, wallets, single, Step("Send addresses", "keyshield")]
+        case .scanXpub: return [btc, wallets, single, Step(guided ? "Watch-only key" : "Export watch-only", "eye")]
+        case .multiShare: return guided ? [btc, wallets, setup, Step("1 Share this KEY", "qr")] : [btc, wallets, Step("Join a multisig", "qr")]
+        case .multiAdd: return guided ? [btc, wallets, setup, Step("2 Add the wallet", "scan")] : [btc, wallets, Step("Import multisig", "scan")]
+        case .multiCheck: return guided ? [btc, wallets, setup, Step("3 Check it", "verify")] : [btc, receive, Step("Verify address", "verify")]
+        case .receiveMultisig: return [btc, receive, Step("Verify address", "verify")]
+        case .receiveSingle: return [btc, receive]
+        case .sign: return [btc, Step("Sign", "sign")]
+        }
+    }
+
+    /// What follows "Then" under the tiles, or nil. `batch` is the KEY's own label for a batch
+    /// of addresses ("0 to 99"); `receive` is the KEY's number for the address, from 0.
+    public static func then(_ r: Route, batch: String = "0 to 99", receive: UInt32 = 0) -> String? {
+        switch r {
+        case .scanPrivate: return "choose " + batch
+        case .receiveMultisig: return "scan this address"
+        case .receiveSingle: return "find Receive #\(receive) and compare"
+        case .sign: return "scan this code"
+        default: return nil
+        }
+    }
+
+    /// The whole strip as one sentence, for VoiceOver and TalkBack.
+    public static func spoken(_ r: Route, batch: String = "0 to 99", receive: UInt32 = 0) -> String {
+        var s = "On your KEY: " + steps(r).map { $0.name }.joined(separator: ", then ")
+        if let t = then(r, batch: batch, receive: receive) { s += ". Then " + t }
+        return s + "."
+    }
+
     public enum Row { case share, add, watch }
     public static func path(guided: Bool, _ row: Row) -> String {
         switch (row, guided) {

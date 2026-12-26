@@ -115,46 +115,26 @@ struct ModeHome: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Where to?").font(Brand.headline).foregroundStyle(Brand.ink)
-                        HStack(spacing: 8) {
-                            Circle().fill(KeyWhere.live(life) != nil ? Brand.brass : Brand.faint).frame(width: 8, height: 8)
-                            Text(statusLine).font(Brand.small).foregroundStyle(Brand.grey)
+            // The simpler page (26 Dec 2026, firmware issue #164): one line under each mode, and the KEY's
+            // own card at the foot, where its state is said.
+            GeometryReader { g in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        Text("Where to?").font(Simple.title).foregroundStyle(Brand.ink).padding(.horizontal, 4)
+                        VStack(spacing: 12) {
+                            modeRow("ModeVault", Door.vault.title, "Passwords and passkeys", tag(.vault)) { open(.vault) }
+                            modeRow("ModeNostr", Door.nostr.title, "Notes and messages", tag(.nostr)) { open(.nostr) }
+                            // BITCOIN (2 Dec 2026): a watch-only wallet; the KEY signs by QR code in its
+                            // BITCOIN door, radios off, so there is no "KEY IS HERE" for this one.
+                            modeRow("ModeBitcoin", "BITCOIN", "Watch here, sign on the KEY", nil, action: openBitcoin)
                         }
+                        Spacer(minLength: 16)
+                        KeyCard(link: link, appPaired: $appPaired, compact: true)
+                        PrivacyLink()      // reachable with no KEY paired (firmware issue #157)
                     }
-                    .padding(.horizontal, 4)
-                    VStack(spacing: 12) {
-                        card(.vault, "Passwords, passkeys and one-time codes. Sign in to sites and apps with a press on the KEY.")
-                        card(.nostr, "Notes, messages and secure chat, signed by the KEY. Sign for other Nostr apps too.")
-                        // BITCOIN (2 Dec 2026): a watch-only wallet; the KEY signs by QR code in its
-                        // BITCOIN door, radios off, so there is no "KEY IS HERE" for this one.
-                        Button(action: openBitcoin) {
-                            HStack(alignment: .center, spacing: 16) {
-                                modeIcon("ModeBitcoin", Brand.ink)
-                                VStack(alignment: .leading, spacing: 10) {
-                                    HStack {
-                                        Text("BITCOIN").font(Brand.font(19, .bold)).tracking(2).foregroundStyle(Brand.ink)
-                                        Spacer()
-                                        Text("SIGNS BY QR").font(Brand.label).tracking(2).foregroundStyle(Brand.grey)
-                                    }
-                                    Text("A watch-only wallet on the phone. The KEY signs offline, single-sig or multisig.")
-                                        .font(Brand.body).foregroundStyle(Brand.grey).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
-                                }
-                            }
-                            .padding(18)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(Brand.card)
-                            .clipShape(RoundedRectangle(cornerRadius: 14))
-                            .overlay(RoundedRectangle(cornerRadius: 14).stroke(Brand.line, lineWidth: 1))
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    KeyCard(link: link, appPaired: $appPaired, compact: true)
-                    PrivacyLink()      // reachable with no KEY paired (firmware issue #157)
+                    .padding(20)
+                    .frame(minHeight: g.size.height, alignment: .top)
                 }
-                .padding(20)
             }
             .background(Brand.bg.ignoresSafeArea())
             .navigationBarTitleDisplayMode(.inline)
@@ -182,32 +162,30 @@ struct ModeHome: View {
             .frame(width: 44, height: 44).accessibilityHidden(true)
     }
 
-    private func card(_ d: Door, _ text: String) -> some View {
-        let t = tag(d)
-        return Button { open(d) } label: {
+    /// One mode: its mark, its name, one line, and where the KEY is if that is worth saying.
+    private func modeRow(_ icon: String, _ title: String, _ line: String, _ t: (String, Bool)?, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
             HStack(alignment: .center, spacing: 16) {
-            modeIcon(d == .nostr ? "ModeNostr" : "ModeVault", Brand.ink)
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Text(d.title).font(Brand.font(19, .bold)).tracking(2).foregroundStyle(Brand.ink)
-                    Spacer()
-                    if let t {
-                        if t.1 {
-                            Text(t.0).font(Brand.label).tracking(2).foregroundStyle(Brand.onBrass)
-                                .padding(.horizontal, 10).padding(.vertical, 4).background(Brand.brassFill).clipShape(Capsule())
-                        } else {
-                            Text(t.0).font(Brand.label).tracking(2).foregroundStyle(Brand.grey)
-                        }
+                modeIcon(icon, Brand.ink)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title).font(Brand.font(19, .bold)).tracking(2).foregroundStyle(Brand.ink)
+                    Text(line).font(Brand.font(14)).foregroundStyle(Brand.grey).lineLimit(1).minimumScaleFactor(0.8)
+                }
+                Spacer(minLength: 4)
+                if let t {
+                    if t.1 {
+                        Text(t.0).font(Brand.label).tracking(1.5).foregroundStyle(Brand.onBrass)
+                            .padding(.horizontal, 8).padding(.vertical, 4).background(Brand.brassFill).clipShape(Capsule())
+                    } else {
+                        Text(t.0).font(Brand.label).tracking(1.5).foregroundStyle(Brand.grey)
                     }
                 }
-                Text(text).font(Brand.body).foregroundStyle(Brand.grey).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(Brand.grey)
             }
-            }
-            .padding(18)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 18).frame(maxWidth: .infinity, minHeight: 92, alignment: .leading)
             .background(Brand.card)
-            .clipShape(RoundedRectangle(cornerRadius: 14))
-            .overlay(RoundedRectangle(cornerRadius: 14).stroke(t?.1 == true ? Brand.brass : Brand.line, lineWidth: 1))
+            .clipShape(RoundedRectangle(cornerRadius: 16))
+            .overlay(RoundedRectangle(cornerRadius: 16).stroke(t?.1 == true ? Brand.brass : Brand.line, lineWidth: 1))
         }
         .buttonStyle(.plain)
     }

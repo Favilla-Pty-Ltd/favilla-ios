@@ -622,6 +622,23 @@ func keyMenuChecks() {
     let multi = KeyMenu.receiveCheck(multisig: true, index: 5) ?? ""
     check(multi.contains("On the KEY: Bitcoin > Receive > Verify address, then scan this code") && multi.contains("a tick and receive address #5 of this wallet") && !multi.contains("Yours:"), "receive check: a multisig is scanned at Verify address")
     check(KeyMenu.receiveCheck(multisig: true, index: 250) != nil, "receive check: a multisig is offered at any number")
+    // The "On your KEY" strip (#164 section 4): the table in the issue, row for row.
+    func names(_ r: KeyMenu.Route, _ g: Bool = true) -> String { KeyMenu.steps(r, guided: g).map { $0.name }.joined(separator: ">") }
+    func icons(_ r: KeyMenu.Route, _ g: Bool = true) -> String { KeyMenu.steps(r, guided: g).map { $0.icon }.joined(separator: ",") }
+    check(names(.scanPrivate) == "Bitcoin>Wallets>Single-sig>Send addresses" && icons(.scanPrivate) == "bitcoin,wallets,key,keyshield", "strip: scan, private")
+    check(names(.scanXpub) == "Bitcoin>Wallets>Single-sig>Watch-only key" && icons(.scanXpub) == "bitcoin,wallets,key,eye", "strip: scan, xpub")
+    check(names(.multiShare) == "Bitcoin>Wallets>Set up multisig>1 Share this KEY" && icons(.multiShare) == "bitcoin,wallets,setup,qr", "strip: multisig, scan each KEY")
+    check(names(.multiAdd) == "Bitcoin>Wallets>Set up multisig>2 Add the wallet" && icons(.multiAdd) == "bitcoin,wallets,setup,scan", "strip: multisig, add to each KEY")
+    check(names(.multiCheck) == "Bitcoin>Wallets>Set up multisig>3 Check it" && icons(.multiCheck) == "bitcoin,wallets,setup,verify", "strip: multisig, test it")
+    check(names(.receiveMultisig) == "Bitcoin>Receive>Verify address" && icons(.receiveMultisig) == "bitcoin,receive,verify", "strip: receive on a multisig")
+    check(names(.receiveSingle) == "Bitcoin>Receive" && icons(.receiveSingle) == "bitcoin,receive", "strip: receive on a single-sig")
+    check(names(.sign) == "Bitcoin>Sign" && icons(.sign) == "bitcoin,sign", "strip: sign")
+    check(KeyMenu.then(.scanPrivate) == "choose 0 to 99" && KeyMenu.then(.scanPrivate, batch: "100 to 199") == "choose 100 to 199", "strip: then choose the batch")
+    check(KeyMenu.then(.receiveSingle, receive: 5) == "find Receive #5 and compare" && KeyMenu.then(.receiveMultisig) == "scan this address" && KeyMenu.then(.sign) == "scan this code", "strip: the Then lines")
+    check(KeyMenu.then(.scanXpub) == nil && KeyMenu.then(.multiShare) == nil && KeyMenu.then(.multiAdd) == nil && KeyMenu.then(.multiCheck) == nil, "strip: no Then line where the table has none")
+    check(names(.multiShare, false) == "Bitcoin>Wallets>Join a multisig" && names(.multiAdd, false) == "Bitcoin>Wallets>Import multisig" && names(.scanXpub, false) == "Bitcoin>Wallets>Single-sig>Export watch-only" && names(.multiCheck, false) == "Bitcoin>Receive>Verify address", "strip: the menu before #163")
+    check(KeyMenu.spoken(.receiveSingle, receive: 5) == "On your KEY: Bitcoin, then Receive. Then find Receive #5 and compare.", "strip: read as one sentence")
+    check(KeyMenu.Route.allCases.allSatisfy { KeyMenu.steps($0).count >= 2 && KeyMenu.steps($0).first?.name == "Bitcoin" }, "strip: every route starts at Bitcoin")
 }
 
 func browserPagesChecks() {

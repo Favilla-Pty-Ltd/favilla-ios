@@ -48,6 +48,9 @@ struct AnimatedQR: View {
     var maxFrames = 32
     /// Only the plain parts, in turn, over and over (no mixed parts): what the KEY's vault reader was tested with.
     var plainOnly = false
+    /// The simpler pages (26 Dec 2026): the code alone. The speed and size sliders are on the full-screen
+    /// page, a tap on the code away.
+    var bare = false
     @AppStorage("btcQRSeconds") private var seconds = 0.3        // per frame
     @AppStorage("btcQRBytes") private var bytes = 150.0          // per frame: fewer makes bigger squares
     @State private var encoder: UREncoder?
@@ -60,8 +63,10 @@ struct AnimatedQR: View {
         VStack(alignment: .leading, spacing: 12) {
             Button { full = true } label: { QRCard(text: part.uppercased(), inset: 10) }.buttonStyle(.plain)
                 .accessibilityHint("Shows the code on the whole screen")
-            status
-            controls
+            if !bare {
+                status
+                controls
+            }
         }
         .onAppear { if encoder == nil { rebuild() } }
         .task(id: seconds) { await run() }
@@ -152,16 +157,64 @@ enum Scanned { case text(String), ur(type: String, cbor: Data) }
 
 /// The camera, reading QR codes until one whole thing is in: a single code, or every part of an animated UR.
 struct QRScanner: View {
-    var hint: String
-    var more: String? = nil      // the longer words about what is being scanned, under the hint
+    /// The simpler page (26 Dec 2026, firmware issue #164): a title, the "On your KEY" strip where the
+    /// code is on the KEY, the camera with its corner marks, and one short line. The longer words are
+    /// behind the (i). A scanner made without a title keeps the older page (`hint` as its heading).
+    var title: String? = nil
+    var hint: String = ""
+    var more: String? = nil      // the older page: the longer words about what is being scanned, under the hint
     var from = "the KEY's screen"       // where the code is shown
+    var route: KeyMenu.Route? = nil
+    var batch = "0 to 99"
+    var info: BtcInfo? = nil
+    var bar: (at: Int, count: Int)? = nil
     var onResult: (Scanned) -> Void
     var onCancel: () -> Void
     @State private var decoder = URDecoder()
     @State private var denied = false
     @State private var done = false
+    @State private var showing: BtcInfo? = Demo.mode == "btc-info" ? .priv : nil
 
     var body: some View {
+        if let title { simple(title) } else { older }
+    }
+
+    private func simple(_ title: String) -> some View {
+        VStack(alignment: .leading, spacing: 16) {
+            TopBar(onBack: onCancel, info: info == nil ? nil : { showing = info })
+            if let bar { StepBar(count: bar.count, at: bar.at) }
+            Text(title).font(Simple.title).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true)
+            if let route { OnYourKey(route: route, batch: batch) }
+            ZStack {
+                RoundedRectangle(cornerRadius: 16).fill(Brand.card)
+                if denied || Demo.mode != nil {
+                    Text(denied ? "Favilla isn't allowed to use the camera. iPhone Settings > Favilla > Camera." : "The camera shows here")
+                        .font(Brand.font(15)).foregroundStyle(Brand.grey).multilineTextAlignment(.center).padding(40)
+                } else {
+                    CameraView(onCode: got, onDenied: { denied = true }).clipShape(RoundedRectangle(cornerRadius: 16))
+                }
+                CornerMarks().stroke(Brand.brassFill, style: StrokeStyle(lineWidth: 2.5, lineCap: .round)).padding(24)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            Group {
+                if decoder.expected > 1 {
+                    VStack(spacing: 6) {
+                        ProgressView(value: decoder.progress).tint(Brand.brass)
+                        Text("Reading: \(Int(decoder.progress * 100))%. Hold steady.").font(Brand.font(15)).foregroundStyle(Brand.grey)
+                    }
+                } else {
+                    Text(hint.isEmpty ? "Point this iPhone at the KEY." : hint).font(Brand.font(15)).foregroundStyle(Brand.grey)
+                        .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .frame(maxWidth: .infinity)
+        }
+        .padding(.horizontal, 20).padding(.top, 20).padding(.bottom, 20)
+        .background(Brand.bg.ignoresSafeArea())
+        .sheet(item: $showing) { InfoSheet(info: $0) }
+    }
+
+    private var older: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
                 Lockup(mark: 22, word: 15)

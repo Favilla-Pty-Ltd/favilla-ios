@@ -1236,9 +1236,12 @@ struct SendFlow: View {
                 build(); if Demo.mode?.hasPrefix("btc-send-sign") == true, spend != nil { step = .sign }
             }
         }
-        .fullScreenCover(isPresented: Binding(get: { paging }, set: { if !$0 && paging { step = .form } })) {
+        // One cover for every whole page of Send (two covers on one view can drop the page under them).
+        .fullScreenCover(isPresented: Binding(get: { paging || step == .scanAddress }, set: { if !$0 && (paging || step == .scanAddress) { step = .form } })) {
             Group {
-                if step == .scan {
+                if step == .scanAddress {
+                    QRScanner(title: "Scan the address", hint: "Point this iPhone at the address to pay.", onResult: gotAddress, onCancel: { step = .form })
+                } else if step == .scan {
                     QRScanner(title: "Scan the KEY's answer", bar: (at: 3, count: 3), onResult: gotSigned, onCancel: { step = .sign })
                 } else {
                     VStack(alignment: .leading, spacing: 16) {
@@ -1258,9 +1261,6 @@ struct SendFlow: View {
                     .task { if Demo.mode == "btc-send-sign-info" { try? await Task.sleep(nanoseconds: 1_500_000_000); showing = .sign } }
                 }
             }
-        }
-        .fullScreenCover(isPresented: Binding(get: { step == .scanAddress }, set: { if !$0 && step == .scanAddress { step = .form } })) {
-            QRScanner(title: "Scan the address", hint: "Point this iPhone at the address to pay.", onResult: gotAddress, onCancel: { step = .form })
         }
     }
 

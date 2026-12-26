@@ -133,7 +133,7 @@ struct BitcoinHome: View {
     private static var sampleAdds: Bool {
         let m: String = Demo.mode ?? ""
         if m == "btc-multisig-untested" { return false }
-        return m.hasPrefix("btc-add") || m.hasPrefix("btc-multisig") || m.hasPrefix("btc-scan") || m == "btc-info"
+        return m == "btc-add" || m == "btc-add-more" || m.hasPrefix("btc-multisig") || m.hasPrefix("btc-scan") || m == "btc-info"
     }
     @State private var showServer = Demo.mode == "btc-server"
     /// The sample runs that open the first wallet's page.
@@ -535,7 +535,7 @@ struct WalletPage: View {
     @ObservedObject private var store = BitcoinStore.shared
     @Environment(\.dismiss) private var dismiss
     enum Tab: String, CaseIterable { case history = "History", receive = "Receive", send = "Send", coins = "Coins" }
-    @State private var tab: Tab = (Demo.mode?.hasPrefix("btc-receive") == true || Demo.mode == "btc-multisig-untested" || Demo.mode == "btc-vault" || Demo.mode?.hasPrefix("btc-address") == true) ? .receive : (Demo.mode?.hasPrefix("btc-send") == true || Demo.mode == "btc-vault-send" || Demo.mode == "btc-vault-sign" || Demo.mode == "btc-vault-job" || Demo.mode == "btc-vault-remote" || Demo.mode == "btc-vault-nostr" || Demo.mode == "btc-vault-v2") ? .send : Demo.mode == "btc-wallet-coins" ? .coins : .history
+    @State private var tab: Tab = (Demo.mode?.hasPrefix("btc-receive") == true || Demo.mode == "btc-multisig-untested" || Demo.mode == "btc-vault" || Demo.mode?.hasPrefix("btc-address") == true) ? .receive : ((Demo.mode?.hasPrefix("btc-send") == true && Demo.mode != "btc-send-bump") || Demo.mode == "btc-vault-send" || Demo.mode == "btc-vault-sign" || Demo.mode == "btc-vault-job" || Demo.mode == "btc-vault-remote" || Demo.mode == "btc-vault-nostr" || Demo.mode == "btc-vault-v2") ? .send : Demo.mode == "btc-wallet-coins" ? .coins : .history
     @State private var chosen = Set<String>()         // coin control: empty means every coin
     @State private var showInfo = Demo.mode == "btc-wallet-info" || Demo.mode == "btc-only-info"
     @State private var receiveIndex: UInt32?
@@ -592,7 +592,7 @@ struct WalletPage: View {
         .task {
             // Sample run: the exposed coin chosen, Send set up to move it.
             if Demo.mode == "btc-send-bump", let w = wallet, let d = w.parsed, let id = store.view(w)?.rows.first(where: { $0.height == 0 && $0.delta < 0 })?.txid {
-                bumping = Spend.stuck(wallet: d, data: w.data, txid: id)
+                bumping = Spend.stuck(wallet: d, data: w.data, txid: id); tab = .send     // as the row's menu does: the payment first, then Send
             }
             if Demo.mode == "btc-send-move", let w = wallet, let v = store.view(w) {
                 let ids: [String] = v.exposedCoins.map { $0.id }

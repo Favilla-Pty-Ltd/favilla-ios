@@ -47,7 +47,7 @@ struct RootView: View {
     /// The door the owner picked on the home page; nil is the home page.
     @State private var door: Door? = Demo.door
     /// BITCOIN mode (2 Dec 2026): over the home page; it needs no link to the KEY.
-    @State private var showBitcoin = Demo.mode?.hasPrefix("btc") == true
+    @State private var showBitcoin = false
 
     /// The KEY is behind this door (or, for NOSTR, the Wi-Fi route needs no mode).
     private func ready(_ d: Door) -> Bool {
@@ -130,6 +130,8 @@ struct RootView: View {
         .animation(.easeInOut(duration: 0.3), value: door)
         .animation(.easeInOut(duration: 0.3), value: door.map(ready))
         .onAppear {
+            // The sample runs open BITCOIN once the home page is up (asked for in the very first frame, the page was sometimes not shown).
+            if Demo.mode?.hasPrefix("btc") == true { DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { showBitcoin = true } }
             if showClient { clientAlive = true }
             // Opened on Home, NOSTR was the last door used and the KEY is where
             // NOSTR needs it: the client starts loading now, under the home page,

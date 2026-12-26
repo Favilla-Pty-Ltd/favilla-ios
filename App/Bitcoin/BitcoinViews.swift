@@ -376,13 +376,13 @@ struct AddWallet: View {
             QRScanner(hint: "On the KEY: BITCOIN > Wallets > Single-sig > Send addresses, then 0 to 99. Hold the iPhone on the moving code until it is read.",
                       more: "The KEY sends 100 of its addresses and no key. This iPhone can see those addresses and nothing else: no xpub, and no public key until a coin is spent. Fetch more from the KEY when they run low.", onResult: gotBatch, onCancel: { step = .choose })
         case .scanSingle:
-            QRScanner(hint: "On the KEY: BITCOIN > Wallets > Single-sig > Export watch-only. Scan the first page.",
+            QRScanner(hint: "On the KEY: \(KeyMenu.watchOnlyKey). Scan the first page.",
                       more: "The KEY sends its account key (xpub). It shows this iPhone every address and public key the wallet will ever have. Simpler, and what Sparrow uses.", onResult: gotSingle, onCancel: { step = .choose })
         case .scanVault:
             QRScanner(hint: "On the KEY: BITCOIN > Wallets > Single-sig > Quantum vault > Show a vault. Choose the vault and enter the spend PIN, then hold the iPhone on the moving code until it is read.",
                       more: "A test, not reviewed yet: keep amounts small. A vault is an address locked by hashes of secret numbers, not by a key a quantum computer could break. It takes one deposit and opens once. This iPhone rebuilds the address from what the KEY shows and takes it only if the two match.", onResult: gotVault, onCancel: { step = .choose })
         case .scanCosigner:
-            QRScanner(hint: "On the KEY: BITCOIN > WALLETS > Export cosigner key. Scan the first page.", onResult: gotCosigner, onCancel: { step = .multisig })
+            QRScanner(hint: "On the KEY: \(KeyMenu.shareThisKey). Scan the first page.", onResult: gotCosigner, onCancel: { step = .multisig })
         case .scanImport:
             QRScanner(hint: "Scan a wallet's descriptor, or the multisig file another wallet app shows as a QR code.", onResult: gotImport, onCancel: { step = .choose })
         default:
@@ -457,7 +457,7 @@ struct AddWallet: View {
             onDone(store.add(name: name, d))
         }
         .disabled(cosigners.count < 2)
-        note("After this the app shows the wallet as a QR code for each KEY to register (BITCOIN > WALLETS > Import multisig). A KEY signs only for a multisig wallet it has registered.")
+        note("After this the app shows the wallet as a QR code for each KEY to register (on the KEY: \(KeyMenu.addTheWallet)). A KEY signs only for a multisig wallet it has registered.")
     }
 
     @ViewBuilder private var paste: some View {
@@ -505,14 +505,14 @@ struct AddWallet: View {
 
     private func gotSingle(_ s: Scanned) {
         guard let k = offered(s).first(where: { !$0.multisig }) else {
-            problem = "That code has no single-sig wallet in it. On the KEY: BITCOIN > Wallets > Single-sig > Export watch-only."; step = .choose; return
+            problem = "That code has no single-sig wallet in it. On the KEY: \(KeyMenu.watchOnlyKey)."; step = .choose; return
         }
         onDone(store.add(name: "Favilla KEY", Descriptor(kind: .wpkh, keys: [k.key])))
     }
 
     private func gotCosigner(_ s: Scanned) {
         step = .multisig
-        guard let k = offered(s).first(where: { $0.multisig }) else { problem = "That code has no cosigner key in it. On the KEY: BITCOIN > WALLETS > Export cosigner key."; return }
+        guard let k = offered(s).first(where: { $0.multisig }) else { problem = "That code has no cosigner key in it. On the KEY: \(KeyMenu.shareThisKey)."; return }
         if cosigners.contains(where: { $0.key.publicKey == k.key.key.publicKey }) { problem = "That signer is already in the list."; return }
         problem = nil
         cosigners.append(k.key)
@@ -1113,7 +1113,7 @@ struct WalletInfo: View {
                     if d.isMultisig {
                         Panel {
                             label("Register on each KEY")
-                            note("On the KEY: BITCOIN > WALLETS > Import multisig, then scan this. Do it once on every KEY that signs for this wallet, and check the KEY shows \(d.threshold) of \(d.keys.count).")
+                            note("On the KEY: \(KeyMenu.addTheWallet), then scan this. Do it once on every KEY that signs for this wallet, and check the KEY shows \(d.threshold) of \(d.keys.count).")
                             AnimatedQR(make: { n in Exchange.multisigConfigEncoder(name: wallet.name, d, maxFragment: n) ?? UREncoder(type: "bytes", cbor: Data([0x40])) })
                             if !wallet.registered { Button("My KEYs have registered it") { store.setRegistered(wallet.id) }.font(Brand.font(15, .semibold)).foregroundStyle(Brand.brass) }
                         }

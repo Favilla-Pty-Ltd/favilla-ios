@@ -601,6 +601,20 @@ func vaultSpendChecks() {
 /// app's BrowserLinkTest is the same checks.
 /// Page by page (op 4, firmware issue #145): browser_link_pages_vectors.json is the firmware's
 /// extension/link_pages_vectors.json, ten steps in order. Never change it to fit the code.
+/// The KEY's menu names the app sends people to (firmware issue #164). The titles are the
+/// KEY's own rows in src/multisig_ui.inc: with #163 (branch bitcoin-menus, 741a5b39) and before it.
+func keyMenuChecks() {
+    check(KeyMenu.path(guided: true, .share) == "Bitcoin > Wallets > Set up multisig > 1 Share this KEY", "KEY menu: share this KEY, with #163")
+    check(KeyMenu.path(guided: true, .add) == "Bitcoin > Wallets > Set up multisig > 2 Add the wallet", "KEY menu: add the wallet, with #163")
+    check(KeyMenu.path(guided: true, .watch) == "Bitcoin > Wallets > Single-sig > Watch-only key", "KEY menu: watch-only key, with #163")
+    check(KeyMenu.path(guided: false, .share) == "Bitcoin > Wallets > Join a multisig", "KEY menu: join a multisig, before #163")
+    check(KeyMenu.path(guided: false, .add) == "Bitcoin > Wallets > Import multisig", "KEY menu: import multisig, before #163")
+    check(KeyMenu.path(guided: false, .watch) == "Bitcoin > Wallets > Single-sig > Export watch-only", "KEY menu: export watch-only, before #163")
+    let all = [KeyMenu.shareThisKey, KeyMenu.addTheWallet, KeyMenu.watchOnlyKey, KeyMenu.sendAddresses]
+    check(all.allSatisfy { !$0.lowercased().contains("cosigner") }, "KEY menu: no row is called Export cosigner key")
+    check(KeyMenu.guided && KeyMenu.shareThisKey.hasSuffix("1 Share this KEY"), "KEY menu: this build names the #163 menu")
+}
+
 func browserPagesChecks() {
     let P = json(args[1] + "/browser_link_pages_vectors.json")
     guard let keys = P["keys"] as? [String: String], let qr = P["qr"] as? [String: Any], let uri = qr["uri"] as? String, let now = qr["now"] as? Int,
@@ -994,6 +1008,7 @@ vaultTagChecks()
 vaultLinkChecks()
 browserLinkChecks()
 browserPagesChecks()
+keyMenuChecks()
 
 func addressWallet() -> Descriptor? { (try? AddressSet(fvab: batch(single, 0))).map { Descriptor(addresses: $0) } }
 

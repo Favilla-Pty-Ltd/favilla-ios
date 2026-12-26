@@ -34,6 +34,7 @@ struct FavillaApp: App {
 
 struct RootView: View {
     @ObservedObject var link: KeyLink
+    @Environment(\.scenePhase) private var scenePhase
     @State private var showSettings = false
     @State private var route = KeyRoute.current
     @State private var routeText = LinkSettingsView.routeText(KeyRoute.current)
@@ -130,7 +131,7 @@ struct RootView: View {
         // The sample runs open BITCOIN once the app is in front. Asked for while the window was still arriving,
         // the page was sometimes lost (26 Dec 2026: SwiftUI said it was up, the screen showed Home). A person
         // cannot tap BITCOIN that early.
-        .onChange(of: phase, initial: true) { _, p in
+        .onChange(of: scenePhase, initial: true) { _, p in
             if p == .active, Demo.mode?.hasPrefix("btc") == true, !showBitcoin { DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { showBitcoin = true } }
         }
         .animation(.easeInOut(duration: 0.3), value: door)

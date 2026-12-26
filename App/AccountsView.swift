@@ -1990,7 +1990,7 @@ private struct AccountSheet: View {
             }
             .background(Brand.bg.ignoresSafeArea())
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() }.font(Brand.button).foregroundStyle(Brand.brass) } }
+            .toolbar { ToolbarItem(placement: .cancellationAction) { CircleButton(label: "Back to the Vault", action: { dismiss() }) } }
             .sheet(item: $qr) { p in SetupKeyQR(prefill: p) }
             .sheet(isPresented: $editing) { EntryEditor(entry: e, model: model) { editing = false; dismiss() } }
             .sheet(isPresented: $changing) { ChangePasswordView(entry: e, model: model) { changing = false; dismiss() } }

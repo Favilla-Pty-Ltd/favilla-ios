@@ -127,11 +127,15 @@ struct RootView: View {
             }
         }
         .fullScreenCover(isPresented: $showBitcoin) { BitcoinHome(onClose: { showBitcoin = false }) }
+        // The sample runs open BITCOIN once the app is in front. Asked for while the window was still arriving,
+        // the page was sometimes lost (26 Dec 2026: SwiftUI said it was up, the screen showed Home). A person
+        // cannot tap BITCOIN that early.
+        .onChange(of: phase, initial: true) { _, p in
+            if p == .active, Demo.mode?.hasPrefix("btc") == true, !showBitcoin { DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { showBitcoin = true } }
+        }
         .animation(.easeInOut(duration: 0.3), value: door)
         .animation(.easeInOut(duration: 0.3), value: door.map(ready))
         .onAppear {
-            // The sample runs open BITCOIN once the home page is up (asked for in the very first frame, the page was sometimes not shown).
-            if Demo.mode?.hasPrefix("btc") == true { DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { showBitcoin = true } }
             if showClient { clientAlive = true }
             // Opened on Home, NOSTR was the last door used and the KEY is where
             // NOSTR needs it: the client starts loading now, under the home page,

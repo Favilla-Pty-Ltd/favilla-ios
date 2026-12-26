@@ -887,7 +887,8 @@ struct WalletPage: View {
                 Text(verbatim: "This address is more than \(WalletSync.gap) past the last one used. The wallet only looks \(WalletSync.gap) ahead, as other wallets do, so a payment here will not show in the balance until the addresses before it are used. The bitcoin would still be yours and the KEY could still spend it.")
                     .font(Brand.small).foregroundStyle(Brand.danger).fixedSize(horizontal: false, vertical: true)
             }
-            note("Before a large payment, prove the address is your KEY's: on the KEY choose BITCOIN > RECEIVE > Verify address and scan this code. The KEY says whether it is address \(index + 1) of this wallet.")
+            // The right way differs: a multisig is scanned on the KEY, a single-sig is compared by its number (issue #164).
+            if let how = KeyMenu.receiveCheck(multisig: d.isMultisig, index: index) { note(how) }
         } else if let set = d.addresses {
             Panel {
                 Text("Address \(index + 1) is not on this iPhone").font(Brand.font(16, .semibold)).foregroundStyle(Brand.ink)

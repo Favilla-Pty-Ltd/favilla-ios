@@ -613,6 +613,15 @@ func keyMenuChecks() {
     let all = [KeyMenu.shareThisKey, KeyMenu.addTheWallet, KeyMenu.watchOnlyKey, KeyMenu.sendAddresses]
     check(all.allSatisfy { !$0.lowercased().contains("cosigner") }, "KEY menu: no row is called Export cosigner key")
     check(KeyMenu.guided && KeyMenu.shareThisKey.hasSuffix("1 Share this KEY"), "KEY menu: this build names the #163 menu")
+    // Checking a receive address on the KEY (#164 section 4): the app's Address 6 is the KEY's Receive #5.
+    let single = KeyMenu.receiveCheck(multisig: false, index: 5) ?? ""
+    check(single.contains("Receive #5") && single.contains("Address 6") && !single.contains("Verify address"), "receive check: single-sig compares by the KEY's number, and is not sent to Verify address")
+    check(single.contains("On the KEY: Bitcoin > Receive (then Single-sig, if it asks)"), "receive check: single-sig path")
+    check((KeyMenu.receiveCheck(multisig: false, index: 0) ?? "").contains("Address 1 here is Receive #0 there"), "receive check: the first address is Receive #0")
+    check(KeyMenu.receiveCheck(multisig: false, index: 99) != nil && KeyMenu.receiveCheck(multisig: false, index: 100) == nil, "receive check: not offered past the KEY's Receive #99")
+    let multi = KeyMenu.receiveCheck(multisig: true, index: 5) ?? ""
+    check(multi.contains("On the KEY: Bitcoin > Receive > Verify address, then scan this code") && multi.contains("Yours: Receive #5"), "receive check: a multisig is scanned at Verify address")
+    check(KeyMenu.receiveCheck(multisig: true, index: 250) != nil, "receive check: a multisig is offered at any number")
 }
 
 func browserPagesChecks() {

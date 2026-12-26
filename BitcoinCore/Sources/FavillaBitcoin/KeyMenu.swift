@@ -26,6 +26,22 @@ public enum KeyMenu {
     /// Unchanged by #163.
     public static let sendAddresses = "Bitcoin > Wallets > Single-sig > Send addresses"
 
+    /// The last single-sig receive address the KEY's own Receive page goes to (Receive #99).
+    public static let lastReceiveOnKey: UInt32 = 99
+
+    /// How to check a receive address on the KEY (firmware issue #164 section 4, 26 Dec 2026).
+    /// `index` is the wallet's own, from 0: the app shows it as "Address index+1", the KEY as
+    /// "Receive #index". Until this the app sent everyone to Receive > Verify address, a row the
+    /// KEY has only once a multisig wallet is added, and which refuses a single-sig address
+    /// ("Not a P2WSH address", msVerifyAddress). Nil where the KEY cannot show the address.
+    public static func receiveCheck(multisig: Bool, index: UInt32) -> String? {
+        if multisig {
+            return "Before a large payment, check this address on your KEY. On the KEY: Bitcoin > Receive > Verify address, then scan this code. The KEY should say Yours: Receive #\(index)."
+        }
+        guard index <= lastReceiveOnKey else { return nil }
+        return "Before a large payment, check this address on your KEY. On the KEY: Bitcoin > Receive (then Single-sig, if it asks). Move to Receive #\(index) and compare it with this address. The KEY counts from 0, so Address \(index + 1) here is Receive #\(index) there."
+    }
+
     public enum Row { case share, add, watch }
     public static func path(guided: Bool, _ row: Row) -> String {
         switch (row, guided) {

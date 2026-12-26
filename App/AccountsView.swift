@@ -1069,6 +1069,15 @@ struct AccountsView: View {
     var home = false
     var onSettings: () -> Void = {}
     var modeMenu: AnyView? = nil           // the wordmark as a menu to the other modes (19 Nov)
+    var onHome: (() -> Void)? = nil        // the round button at the top left goes Home (firmware issue #165)
+    @State private var showing: BtcInfo?   // an (i) sheet
+    @State private var plusOpen = Demo.mode == "vault-plus"
+    @State private var plusMore = false
+    @State private var backupOpen = Demo.mode == "vault-backup"
+    @State private var computersOpen = Demo.mode == "vault-computers"
+    @ObservedObject private var folderStore = FolderStore.shared
+    @ObservedObject private var vault = VaultService.shared
+    @ObservedObject private var browsers = BrowserStore.shared
     @ObservedObject private var life = KeyLife.shared
     @Environment(\.scenePhase) private var phase
     @StateObject private var m = AccountsModel()
@@ -1128,7 +1137,11 @@ struct AccountsView: View {
 
     private var page: some View {
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 12) {
+                    // The simpler page (26 Dec 2026, firmware issue #165): search, three tiles, the score, the list.
+                    if home || !pushed { Text("Vault").font(Simple.title).foregroundStyle(Brand.ink).padding(.horizontal, 20) }
+                    searchBar
+                    if !selecting { quickTiles }
                     summary
                     if !m.status.isEmpty {
                         Text(m.status).font(Brand.small).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true).padding(.horizontal, 16)
@@ -1136,18 +1149,6 @@ struct AccountsView: View {
                     if !selecting { tidyCard }
                     if !selecting { sameCard }
                     if !selecting { changesCard }
-                    if m.entries.count > 8 {
-                        HStack(spacing: 10) {
-                            Image(systemName: "magnifyingglass").font(.system(size: 15, weight: .semibold)).foregroundStyle(Brand.grey)
-                            TextField("", text: $filter, prompt: Text("Search sites and usernames").foregroundColor(Brand.grey))
-                                .textInputAutocapitalization(.never).autocorrectionDisabled()
-                                .font(Brand.body).foregroundStyle(Brand.ink).tint(Brand.brass)
-                        }
-                        .padding(.horizontal, 14).frame(minHeight: 44)
-                        .background(Brand.card).clipShape(RoundedRectangle(cornerRadius: 12))
-                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Brand.line, lineWidth: 1))
-                        .padding(.horizontal, 16)
-                    }
                     if m.entries.contains(where: { $0.health != nil }) {
                         let n = m.entries.filter { !m.isNested($0) && VaultHealth.needsAttention($0.health) }.count
                         HStack(spacing: 8) {
@@ -1171,7 +1172,6 @@ struct AccountsView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 14))
                     .padding(.horizontal, 16)
                     if !selecting, scope == .all { passkeyOnlyCard }
-                    if !selecting, scope == .all, filter.trimmingCharacters(in: .whitespaces).isEmpty { SealedFolderRow { folder = true }.padding(.horizontal, 16) }
                     if selecting { selectionBar }
                     if m.listOff {
                         Text("To get these codes above the keyboard, turn on \"Show my accounts in the keyboard bar\" on the Settings page (it holds sites and usernames only, never a password or code), then Refresh here.")
@@ -1180,8 +1180,6 @@ struct AccountsView: View {
                     if m.oldFirmware {
                         Text("Health badges need KEY firmware 11s or later.").font(Brand.small).foregroundStyle(Brand.grey).padding(.horizontal, 16)
                     }
-                    Text("Health is scored on the KEY when a password is saved or imported; Check breaches scores older entries too, 24 per unlock. The breach check sends Have I Been Pwned the first 5 characters of a password's hash and nothing else; the KEY does the matching.")
-                        .font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true).padding(.horizontal, 16)
                     if !m.log.isEmpty {
                         LogBox(lines: m.log, maxHeight: 160).padding(.horizontal, 16)
                     }
@@ -1190,18 +1188,6 @@ struct AccountsView: View {
             }
             .defaultScrollAnchor(Demo.mode == "vault-end" ? .bottom : .top)    // sample run: the foot of the page
             .background(Brand.bg.ignoresSafeArea())
-            .overlay(alignment: .bottomTrailing) {
-                // Voice sign-in (issue #90): say the login's name, the KEY types it by USB.
-                if !selecting, KeyLink.appPaired {
-                    Button { voice = true } label: {
-                        Image(systemName: "mic.fill").font(.system(size: 22, weight: .semibold)).foregroundStyle(Brand.onBrass)
-                            .frame(width: 58, height: 58).background(Brand.brassFill).clipShape(Circle())
-                            .shadow(color: .black.opacity(0.5), radius: 8, y: 3)
-                    }
-                    .accessibilityLabel("Sign in by voice")
-                    .padding(.trailing, 20).padding(.bottom, 20)
-                }
-            }
             .sheet(isPresented: $voice) { VoiceSignInSheet(model: m) { voice = false } }
             .navigationTitle("Accounts")
             .navigationBarTitleDisplayMode(.inline)
@@ -1210,8 +1196,8 @@ struct AccountsView: View {
                 if home {
                     ToolbarItem(placement: .principal) { if let modeMenu { modeMenu } else { Lockup(mark: 22, word: 15) } }
                     ToolbarItem(placement: .cancellationAction) {
-                        Button(action: onSettings) { Image(systemName: "gearshape").font(.system(size: 17, weight: .regular)) }
-                            .foregroundStyle(Brand.brass).accessibilityLabel("Settings")
+                        if let onHome { CircleButton(label: "Home", action: onHome) }
+                        else { CircleButton(symbol: "gearshape", label: "Settings", action: onSettings) }
                     }
                 } else if !pushed { ToolbarItem(placement: .cancellationAction) { Button("Done") { m.close(); dismiss() }.font(Brand.button).foregroundStyle(Brand.brass) } }
                 ToolbarItem(placement: .primaryAction) {
@@ -1219,24 +1205,16 @@ struct AccountsView: View {
                         Button("Cancel") { selecting = false; selected = []; selStatus = "" }
                             .font(Brand.button).foregroundStyle(Brand.brass)
                     } else {
-                        Menu {
-                            Button { adding = true } label: { Label("Add an account", systemImage: "plus") }
-                            Button { importing = true } label: { Label("Import from another manager", systemImage: "square.and.arrow.down") }
-                            Button { qr = SetupKeyQR.Prefill(site: "", account: "") } label: { Label("Setup key to QR", systemImage: "qrcode") }
-                            Button { linking = true } label: { Label("Sign in on a computer", systemImage: "desktopcomputer") }
-                            Divider()
-                            if m.entries.contains(where: { $0.id != nil }) {
-                                Button { selecting = true; selected = []; selStatus = "" } label: { Label("Select accounts to delete", systemImage: "checkmark.circle") }
-                            }
-                            Button { m.load() } label: { Label("Read the list again", systemImage: "arrow.clockwise") }
-                        } label: {
-                            Image(systemName: "plus").font(.system(size: 17, weight: .semibold))
-                        }
-                        .foregroundStyle(Brand.brass).disabled(!m.busy.isEmpty).accessibilityLabel("Add, import and more")
+                        CircleButton(symbol: "plus", label: "Add or sign in") { plusMore = false; plusOpen = true }
+                            .disabled(!m.busy.isEmpty)
                     }
                 }
             }
             .sheet(item: $picked) { p in AccountSheet(e: p.e, model: m) }
+            .sheet(item: $showing) { InfoSheet(info: $0) }
+            .sheet(isPresented: $plusOpen) { plusSheet }
+            .sheet(isPresented: $backupOpen) { NavigationStack { VaultPage().toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { backupOpen = false }.foregroundStyle(Brand.brass) } } } }
+            .sheet(isPresented: $computersOpen) { NavigationStack { BrowsersPage().toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { computersOpen = false }.foregroundStyle(Brand.brass) } } } }
             .sheet(item: $pickedKeys) { g in PasskeyAccountSheet(g: g) { pickedKeys = nil } }
             .sheet(isPresented: $adding) { EntryEditor(entry: nil, model: m) { adding = false } }
             .sheet(isPresented: $importing) { ImportSheet(model: m) }
@@ -1249,7 +1227,7 @@ struct AccountsView: View {
                 // Sample runs in the simulator: a sheet opened for its screenshot.
                 guard let d = Demo.mode else { return }
                 try? await Task.sleep(nanoseconds: 1_500_000_000)
-                if d == "vault-sheet" || d == "vault-websites" || d == "vault-change", let e = m.entries.first { picked = PickedAccount(e: e) }
+                if d == "vault-sheet" || d == "vault-websites" || d.hasPrefix("vault-change"), let e = m.entries.first { picked = PickedAccount(e: e) }
                 if d == "vault-add" { adding = true }
                 if d == "vault-import" { importing = true }
                 if d == "vault-voice" || d == "vault-voice-key" { voice = true }
@@ -1275,6 +1253,83 @@ struct AccountsView: View {
                 // Out of sight: let the KEY go, so the AutoFill sheets have it to themselves.
                 if p == .background { m.leave() }
             }
+    }
+
+    /// Search, always there, with the mic for "say a login" in it (voice sign-in, issue #90).
+    private var searchBar: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "magnifyingglass").font(.system(size: 16, weight: .semibold)).foregroundStyle(Brand.grey)
+            TextField("", text: $filter, prompt: Text("Search").foregroundColor(Brand.grey))
+                .textInputAutocapitalization(.never).autocorrectionDisabled()
+                .font(Brand.font(17)).foregroundStyle(Brand.ink).tint(Brand.brass)
+            if !selecting, KeyLink.appPaired {
+                Button { voice = true } label: {
+                    Image(systemName: "mic").font(.system(size: 18, weight: .medium)).foregroundStyle(Brand.brass).frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .accessibilityLabel("Say a login")
+            }
+        }
+        .padding(.leading, 14).padding(.trailing, 4).frame(minHeight: 48)
+        .background(Brand.card).clipShape(RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Brand.line, lineWidth: 1))
+        .padding(.horizontal, 16)
+    }
+
+    /// Sealed folder, Backup and Computers at the top, so none is a scroll away.
+    private var quickTiles: some View {
+        let files: Int = folderStore.sealedCount + folderStore.waiting
+        let last: String = vault.info?.lastBackup.map { Calendar.current.isDateInToday($0) ? "Today" : AccountsView.day.string(from: $0) } ?? "Open"
+        let n: Int = browsers.browsers.count
+        return HStack(spacing: 8) {
+            quickTile("sf:lock", "Sealed folder", files == 0 ? "Empty" : files == 1 ? "1 file" : "\(files) files") { folder = true }
+            quickTile("sf:icloud.and.arrow.up", "Backup", last) { backupOpen = true }
+            quickTile("sf:desktopcomputer", "Computers", n == 0 ? "None yet" : "\(n) paired") { computersOpen = true }
+        }
+        .padding(.horizontal, 16)
+    }
+    private static let day: DateFormatter = { let f = DateFormatter(); f.dateFormat = "d MMM"; return f }()
+    private func quickTile(_ icon: String, _ name: String, _ sub: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 6) {
+                MenuIcon(name: icon, size: 22).foregroundStyle(Brand.brass)
+                VStack(spacing: 0) {
+                    Text(name).font(Brand.font(14, .semibold)).foregroundStyle(Brand.ink).lineLimit(1).minimumScaleFactor(0.8)
+                    Text(sub).font(Brand.font(13)).foregroundStyle(Brand.grey).lineLimit(1).minimumScaleFactor(0.8)
+                }
+            }
+            .padding(.horizontal, 6).padding(.top, 12).padding(.bottom, 10).frame(maxWidth: .infinity)
+            .background(Brand.card).clipShape(RoundedRectangle(cornerRadius: 16))
+            .overlay(RoundedRectangle(cornerRadius: 16).stroke(Brand.line, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(name + ", " + sub)
+    }
+
+    /// The plus: the three things people add, and the rest under More.
+    private var plusSheet: some View {
+        let go: (@escaping () -> Void) -> () -> Void = { then in { plusOpen = false; DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { then() } } }
+        let more: Bool = plusMore
+        return VStack(alignment: .leading, spacing: 8) {
+            Text("Add or sign in").font(Brand.font(22, .bold)).foregroundStyle(Brand.ink).padding(.bottom, 8)
+            SimpleRow(icon: "sf:plus", title: "New account", subtitle: "Save a login on your KEY", big: false, action: go { adding = true })
+            SimpleRow(icon: "sf:desktopcomputer", title: "Sign in on a computer", subtitle: "Scan the browser's code", big: false, action: go { linking = true })
+            SimpleRow(icon: "sf:square.and.arrow.down", title: "Import", subtitle: "From another password manager", big: false, action: go { importing = true })
+            DropHeader(icon: "sf:ellipsis", title: "More", open: more) { plusMore.toggle() }
+            if more {
+                SimpleRow(icon: "qr", title: "Setup key to QR", subtitle: "For a code the site shows as words", big: false, action: go { qr = SetupKeyQR.Prefill(site: "", account: "") })
+                if m.entries.contains(where: { $0.id != nil }) {
+                    SimpleRow(icon: "sf:checkmark.circle", title: "Select accounts to delete", big: false, action: go { selecting = true; selected = []; selStatus = "" })
+                }
+                SimpleRow(icon: "sf:arrow.clockwise", title: "Read the list again", big: false, action: go { m.load() })
+                if home { SimpleRow(icon: "sf:gearshape", title: "Settings", big: false, action: go { onSettings() }) }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 20).padding(.top, 28).padding(.bottom, 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .presentationDetents(more ? [.large] : [.height(380)])
+        .presentationBackground(Brand.card)
+        .presentationCornerRadius(24)
     }
 
     /// Password changes still holding their old copy (18 Nov): one tap to say
@@ -1482,23 +1537,27 @@ struct AccountsView: View {
         return VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .center, spacing: 12) {
                 if v.scored > 0 { HealthRing(strong: v.strongShare) }
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 2) {
                     if first {
-                        Text("Accounts on the KEY").font(Brand.font(15, .semibold)).foregroundStyle(Brand.ink)
+                        Text("Accounts on the KEY").font(Brand.font(17, .semibold)).foregroundStyle(Brand.ink)
                     } else if v.scored > 0 {
-                        Text("\(v.strong) of \(v.total) strong").font(Brand.font(15, .semibold)).foregroundStyle(Brand.ink).lineLimit(1).minimumScaleFactor(0.8)
+                        Text("\(v.strong) of \(v.total) strong").font(Brand.font(17, .semibold)).foregroundStyle(Brand.ink).lineLimit(1).minimumScaleFactor(0.8)
                         if v.attention > 0 {
                             Text("\(v.attention) need\(v.attention == 1 ? "s" : "") attention").font(Brand.small).foregroundStyle(Brand.danger).lineLimit(1).minimumScaleFactor(0.8)
                         } else if v.unchecked > 0 {
                             Text("\(v.unchecked) not checked for breaches").font(Brand.small).foregroundStyle(Brand.grey).lineLimit(1).minimumScaleFactor(0.8)
                         }
                     } else {
-                        Text("\(v.total) account\(v.total == 1 ? "" : "s")").font(Brand.font(15, .semibold)).foregroundStyle(Brand.ink)
+                        Text("\(v.total) account\(v.total == 1 ? "" : "s")").font(Brand.font(17, .semibold)).foregroundStyle(Brand.ink)
                     }
                 }
-                Spacer(minLength: 8)
+                Spacer(minLength: 4)
                 if !first { checkButton(v) }
+                InfoButton(label: "About the score") { showing = .score }
             }
+            .padding(.leading, 14).padding(.trailing, 4).padding(.vertical, 10)
+            .background(Brand.card).clipShape(RoundedRectangle(cornerRadius: 16))
+            .overlay(RoundedRectangle(cornerRadius: 16).stroke(Brand.line, lineWidth: 1))
             if let f = m.checkFraction { WaitBar(fraction: f) }
             // Reading the list: a turning ring and the count (issue #59).
             if let r = m.reading {
@@ -1527,14 +1586,8 @@ struct AccountsView: View {
         } else {
             let done = v.scored > 0 && v.unchecked == 0
             Button { m.checkBreaches() } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: done ? "checkmark" : "shield").font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(done ? Brand.good : Brand.brass)
-                    Text(done ? "Checked" : "Check breaches").font(Brand.font(13, .semibold)).foregroundStyle(done ? Brand.grey : Brand.brass).lineLimit(1).fixedSize()
-                }
-                .padding(.horizontal, 14).frame(minHeight: 44)
-                .overlay(Capsule().stroke(done ? Brand.line : Brand.brass, lineWidth: 1))
-                .contentShape(Capsule())
+                Image(systemName: done ? "arrow.clockwise" : "shield").font(.system(size: 18, weight: .medium))
+                    .foregroundStyle(Brand.brass).frame(width: 44, height: 44).contentShape(Rectangle())
             }
             .buttonStyle(.plain).disabled(!m.busy.isEmpty).opacity(m.busy.isEmpty ? 1 : 0.5)
             .accessibilityLabel(done ? "Every account is checked. Check breaches again" : "Check breaches")
@@ -1753,12 +1806,29 @@ private struct AccountSheet: View {
     @State private var codeNote = ""
     @State private var qr: SetupKeyQR.Prefill?
     @State private var editing = false
-    @State private var changing = Demo.mode == "vault-change"     // Change password (firmware issue #133)
+    @State private var changing = Demo.mode?.hasPrefix("vault-change") == true     // Change password (firmware issue #133)
     @State private var manageNote = ""
     @State private var checkNote = ""
     @State private var confirmOld = false
     @State private var oldNote = ""
     @State private var openStep = 0          // the Fix it step that is open; 0 = none
+    @State private var webOpen = Demo.mode == "vault-websites"      // the Websites drop-down (firmware issue #165)
+    @State private var moreOpen = false                             // the Details drop-down
+
+    /// A warning that stays in plain view: what is wrong, in a line.
+    private func warning(_ title: String, _ text: String) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: "exclamationmark.triangle").font(.system(size: 18, weight: .medium)).foregroundStyle(Brand.danger).padding(.top, 2)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(Brand.font(17, .semibold)).foregroundStyle(Brand.danger)
+                Text(text).font(Brand.font(14)).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 14).padding(.vertical, 12)
+        .background(Brand.card).clipShape(RoundedRectangle(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16).stroke(Brand.danger.opacity(0.45), lineWidth: 1))
+    }
 
     private func fact(_ label: String, _ value: String, _ color: Color) -> some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -1784,34 +1854,11 @@ private struct AccountSheet: View {
                     BrandButton(title: working ? "ASKING THE KEY…" : "SIGN IN ON THE SITE", filled: !working) { signIn() }
                         .disabled(working)
                     if !status.isEmpty { Text(status).font(Brand.small).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true) }
+                    // In plain view: what is wrong with this password. The rest is under Details.
                     if let h = e.health {
-                        HStack(spacing: 8) {
-                            fact("PASSWORD", h.reused ? "Reused" : ["Not scored", "Weak", "Fair", "Strong"][h.strength],
-                                 h.reused || h.strength == 1 ? Brand.brass : h.strength == 3 ? Brand.good : Brand.ink)
-                            fact("BREACHES", h.breached ? "Seen in one" : h.checked ? "None found" : "Not checked",
-                                 h.breached ? Brand.danger : h.checked ? Brand.good : Brand.grey)
-                            fact("CODE", h.hasCode ? "On the KEY" : "None yet", h.hasCode ? Brand.good : Brand.grey)
-                        }
-                        VStack(alignment: .leading, spacing: 8) {
-                            if h.breached { Line("Seen in a breach", "This password appears in a known data breach. Change it on the site: the first step under Fix it says how.", bad: true) }
-                            if h.reused { Line("Reused", "The same password is on another account on the KEY. Each site should have its own.", bad: true) }
-                            if h.strength == 1 { Line("Weak", "Short or guessable. A password made on the KEY is long and random.", bad: true) }
-                            if h.hasCode { Line("2FA code linked", "The setup key for this login's codes is on the KEY.", bad: false) }
-                            if h.origin == 3 { Line("Imported", "Came in from another password manager. The KEY has scored it like any other.", bad: false) }
-                            if h.origin == 1 { Text("Made on this KEY").font(Brand.small).foregroundStyle(Brand.grey) }
-                        }
-                    }
-                    ScrollViewReader { proxy in
-                        VStack(alignment: .leading, spacing: 18) { accountParts }
-                            .task {
-                                // Sample run: an address the login already covers, refused on the page.
-                                guard Demo.mode == "vault-websites" else { return }
-                                try? await Task.sleep(nanoseconds: 1_000_000_000)
-                                newSite = "signon." + NewPassword.family(e.websites?.first ?? e.site)
-                                addSite()
-                                try? await Task.sleep(nanoseconds: 600_000_000)
-                                proxy.scrollTo("websites", anchor: .center)
-                            }
+                        if h.breached { warning("Seen in a breach", "Change this password.") }
+                        if h.reused { warning("Reused", "Another login on the KEY has the same password.") }
+                        if h.strength == 1 { warning("Weak", "Short or guessable. Make a strong one.") }
                     }
                     if let old = model.oldCopy(of: e) { oldSection(old) }
                     else if AccountsModel.isOld(e) {
@@ -1850,7 +1897,36 @@ private struct AccountSheet: View {
                     .background(Brand.card)
                     .clipShape(RoundedRectangle(cornerRadius: 14))
 
-                    if e.id != nil {
+                    if !AccountsModel.isOld(e), e.id != nil {
+                        DropHeader(icon: "sf:globe", title: model.passkeys(of: e).isEmpty ? "Websites" : "Websites and passkeys", open: webOpen) { webOpen.toggle() }
+                        if webOpen {
+                            ScrollViewReader { proxy in
+                                VStack(alignment: .leading, spacing: 18) { accountParts }
+                                    .task {
+                                        // Sample run: an address the login already covers, refused on the page.
+                                        guard Demo.mode == "vault-websites" else { return }
+                                        try? await Task.sleep(nanoseconds: 1_000_000_000)
+                                        newSite = "signon." + NewPassword.family(e.websites?.first ?? e.site)
+                                        addSite()
+                                        try? await Task.sleep(nanoseconds: 600_000_000)
+                                        proxy.scrollTo("websites", anchor: .center)
+                                    }
+                            }
+                        }
+                    }
+                    if e.id != nil { DropHeader(icon: "sf:text.alignleft", title: "Details", open: moreOpen) { moreOpen.toggle() } }
+                    if e.id != nil, moreOpen {
+                        if let h = e.health {
+                            HStack(spacing: 8) {
+                                fact("PASSWORD", h.reused ? "Reused" : ["Not scored", "Weak", "Fair", "Strong"][h.strength],
+                                     h.reused || h.strength == 1 ? Brand.brass : h.strength == 3 ? Brand.good : Brand.ink)
+                                fact("BREACHES", h.breached ? "Seen in one" : h.checked ? "None found" : "Not checked",
+                                     h.breached ? Brand.danger : h.checked ? Brand.good : Brand.grey)
+                                fact("CODE", h.hasCode ? "On the KEY" : "None yet", h.hasCode ? Brand.good : Brand.grey)
+                            }
+                            if h.origin == 3 { Text("Imported from another password manager").font(Brand.small).foregroundStyle(Brand.grey) }
+                            if h.origin == 1 { Text("Made on this KEY").font(Brand.small).foregroundStyle(Brand.grey) }
+                        }
                         Text("ON THE KEY").font(Brand.label).tracking(2).foregroundStyle(Brand.grey).padding(.top, 6)
                         VStack(alignment: .leading, spacing: 0) {
                             Button { checkOne() } label: {
@@ -2177,43 +2253,51 @@ struct EntryEditor: View {
     @State private var made = false           // the password in the box was made here
     @State private var pastedAt: Int?         // the clipboard's change count when PASTE put its text in the box
 
+    @State private var noteOpen = false       // "Add a note" is a drop-down (firmware issue #165)
+    private var blocked: Bool { working || site.trimmingCharacters(in: .whitespaces).isEmpty || (entry == nil && pass.isEmpty) }
+
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    Text(entry == nil ? "New account" : "Edit account").font(Brand.font(20, .semibold)).foregroundStyle(Brand.ink)
-                    field("SITE", text: $site, hint: "example.com", kind: .URL)
-                    field("USERNAME", text: $user, hint: "you@example.com", kind: .emailAddress)
-                    if entry != nil && (entry?.user ?? "").isEmpty {
-                        Text("The KEY listed no username for this entry. What you type here replaces it; leave it empty only if the entry has none.")
-                            .font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
-                    }
-                    if entry == nil {
-                        PasswordBox(pass: $pass, reveal: $reveal, pastedAt: $pastedAt, made: $made, hint: "Required", working: working)
-                        if made {
-                            Text("20 characters, made on this iPhone. When the KEY saves it, it is copied for 2 minutes (this iPhone only) to paste into the site's form.")
-                                .font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 0) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text(working ? "Hold ENTER on your KEY" : entry == nil ? "New account" : "Edit account").font(Simple.title).foregroundStyle(Brand.ink)
+                        if working {
+                            // The KEY's step is the whole page: what it shows, and that nothing changes without ENTER.
+                            KeyWait(prompt: entry == nil ? .newEntry : .changeEntry, site: site.trimmingCharacters(in: .whitespaces), asking: model.asking)
+                        } else {
+                            field("SITE", text: $site, hint: "example.com", kind: .URL)
+                            field("USERNAME", text: $user, hint: "you@example.com", kind: .emailAddress)
+                            if entry != nil && (entry?.user ?? "").isEmpty {
+                                Text("The KEY listed no username for this entry. What you type here replaces it; leave it empty only if the entry has none.")
+                                    .font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
+                            }
+                            if entry == nil {
+                                PasswordBox(pass: $pass, reveal: $reveal, pastedAt: $pastedAt, made: $made, hint: "Type or paste it", working: working)
+                                if made {
+                                    Text("Copied for 2 minutes once the KEY saves it, to paste into the site.")
+                                        .font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
+                                }
+                            } else {
+                                Text("To change the password, use Change password on the login's page.")
+                                    .font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
+                            }
+                            DropHeader(icon: "sf:text.alignleft", title: entry == nil ? "Add a note" : "Note", open: noteOpen) { noteOpen.toggle() }
+                            if noteOpen { field(nil, text: $note, hint: entry == nil ? "Optional" : "Leave empty to keep it", kind: .default) }
+                            if noteOpen || overLimit { Text(sizeLine).font(Brand.small).foregroundStyle(overLimit ? Brand.danger : Brand.faint) }
                         }
-                    } else {
-                        // One way to change a password (firmware issue #133): its own page, which keeps the old one until the new one works.
-                        Text("To change this login's password, close this and choose Change password on the login's page.")
-                            .font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
+                        if !status.isEmpty { Text(status).font(Brand.small).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true) }
                     }
-                    field("NOTE", text: $note, hint: entry == nil ? "Optional" : "Leave empty to keep it", kind: .default)
-                    Text(sizeLine).font(Brand.small).foregroundStyle(overLimit ? Brand.danger : Brand.faint)
-
-                    BrandButton(title: working ? "WAITING FOR THE KEY…" : (entry == nil ? "ADD TO THE KEY" : "SAVE ON THE KEY"), filled: !working) { save() }
-                        .disabled(working || site.trimmingCharacters(in: .whitespaces).isEmpty || (entry == nil && pass.isEmpty))
-                    if working && !model.asking.isEmpty { WaitCard(title: "Check your KEY", detail: model.asking) }
-                    if !status.isEmpty { Text(status).font(Brand.small).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true) }
-                    Text("The KEY shows the entry and saves it only when you hold ENTER there. BACK cancels and nothing changes.")
-                        .font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
+                    .padding(20)
                 }
-                .padding(16)
+                if !working {
+                    BrandButton(title: entry == nil ? "ADD TO THE KEY" : "SAVE ON THE KEY") { save() }
+                        .disabled(blocked).padding(.horizontal, 20).padding(.bottom, 20)
+                }
             }
             .background(Brand.bg.ignoresSafeArea())
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.font(Brand.button).foregroundStyle(Brand.brass).disabled(working) } }
+            .toolbar { ToolbarItem(placement: .cancellationAction) { CircleButton(action: { dismiss() }).disabled(working) } }
         }
         .interactiveDismissDisabled(working)
         .onAppear { if let e = entry, site.isEmpty { site = e.site; user = e.user } }
@@ -2224,13 +2308,16 @@ struct EntryEditor: View {
     private var overLimit: Bool { bytes > AppChannel.pwAllMax }
     private var sizeLine: String { "\(bytes) of \(AppChannel.pwAllMax) bytes the KEY holds per entry" }
 
-    private func field(_ label: String, text: Binding<String>, hint: String, kind: UIKeyboardType) -> some View {
+    private func field(_ label: String?, text: Binding<String>, hint: String, kind: UIKeyboardType) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(label).font(Brand.label).tracking(2).foregroundStyle(Brand.brass)
-            TextField(hint, text: text)
+            if let label { Text(label).font(Brand.font(13, .semibold)).tracking(1.5).foregroundStyle(Brand.grey) }
+            TextField("", text: text, prompt: Text(hint).foregroundColor(Brand.grey))
                 .keyboardType(kind).textInputAutocapitalization(.never).autocorrectionDisabled()
-                .font(Brand.body).foregroundStyle(Brand.ink)
-                .padding(12).background(Brand.card).clipShape(RoundedRectangle(cornerRadius: 10))
+                .font(Brand.font(17)).foregroundStyle(Brand.ink).tint(Brand.brass)
+                .padding(.horizontal, 16).frame(minHeight: 54)
+                .background(Brand.card).clipShape(RoundedRectangle(cornerRadius: 14))
+                .overlay(RoundedRectangle(cornerRadius: 14).stroke(Brand.line, lineWidth: 1))
+                .accessibilityLabel(label ?? "Note")
         }
     }
 
@@ -2267,21 +2354,27 @@ struct PasswordBox: View {
     var hint: String
     var working: Bool
 
+    var label = "PASSWORD"
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("PASSWORD").font(Brand.label).tracking(2).foregroundStyle(Brand.brass)
-            HStack {
+            Text(label).font(Brand.font(13, .semibold)).tracking(1.5).foregroundStyle(Brand.grey)
+            HStack(spacing: 0) {
                 Group {
-                    if reveal { TextField(hint, text: $pass) } else { SecureField(hint, text: $pass) }
+                    if reveal { TextField("", text: $pass, prompt: Text(hint).foregroundColor(Brand.grey)) } else { SecureField("", text: $pass, prompt: Text(hint).foregroundColor(Brand.grey)) }
                 }
                 .textInputAutocapitalization(.never).autocorrectionDisabled()
-                .font(Brand.body).foregroundStyle(Brand.ink)
+                .font(Brand.font(17)).foregroundStyle(Brand.ink).tint(Brand.brass)
                 .onChange(of: pass) { _, _ in if typedSince { pastedAt = nil; made = false }; typedSince = true }
-                Button { reveal.toggle() } label: { Image(systemName: reveal ? "eye.slash" : "eye").foregroundStyle(Brand.grey).frame(minWidth: 44, minHeight: 44) }
+                .accessibilityLabel(label.capitalized)
+                Button { reveal.toggle() } label: { Image(systemName: reveal ? "eye.slash" : "eye").font(.system(size: 18)).foregroundStyle(Brand.brass).frame(width: 44, height: 44).contentShape(Rectangle()) }
                     .accessibilityLabel(reveal ? "Hide password" : "Show password")
             }
-            .padding(.leading, 12).background(Brand.card).clipShape(RoundedRectangle(cornerRadius: 10))
-            HStack(spacing: 12) {
+            .padding(.leading, 16).padding(.trailing, 4).frame(minHeight: 54)
+            .background(Brand.card).clipShape(RoundedRectangle(cornerRadius: 14))
+            .overlay(RoundedRectangle(cornerRadius: 14).stroke(Brand.line, lineWidth: 1))
+            HStack(spacing: 8) {
+                // The system's own Paste button, so iOS asks nothing (firmware issue #133).
                 PasteButton(payloadType: String.self) { got in
                     let text = (got.first ?? "").trimmingCharacters(in: .newlines)
                     DispatchQueue.main.async {
@@ -2291,22 +2384,20 @@ struct PasswordBox: View {
                         pastedAt = UIPasteboard.general.changeCount
                     }
                 }
-                .labelStyle(.titleAndIcon).buttonBorderShape(.capsule).tint(Brand.brassFill)
+                .labelStyle(.titleAndIcon).buttonBorderShape(.roundedRectangle(radius: 14)).tint(Brand.brassFill)
+                .frame(minHeight: 48)
                 .disabled(working)
-                Button {
+                ChipButton(icon: "sf:wand.and.stars", title: made ? "Make another" : "Make a strong one") {
                     typedSince = false
                     pass = NewPassword.make(NewPassword.Rules()); made = true; reveal = true; pastedAt = nil
-                } label: {
-                    Text(made ? "Make another" : "Make a strong one").font(Brand.button).foregroundStyle(Brand.brass).frame(minHeight: 44)
                 }
                 .disabled(working)
             }
             if pastedAt != nil {
-                Text("Pasted. Once the KEY has saved it, it is cleared from this iPhone's clipboard.").font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
+                Text("Pasted. Cleared from the clipboard once the KEY saves it.").font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
             }
         }
     }
-    /// false for the one change the buttons make themselves, so only typing clears "pasted" and "made".
     @State private var typedSince = true
 
     /// After a save: clear the clipboard if it still holds what PASTE took (nothing was copied since). true if cleared.
@@ -2329,49 +2420,61 @@ struct ChangePasswordView: View {
     @State private var pastedAt: Int?
     @State private var made = false
     @State private var keepOld = true
-    @State private var working = false
+    @State private var working = Demo.mode == "vault-change-key"      // sample run: the KEY's step
     @State private var status = ""
     @State private var saved: String?
 
+    @State private var showing: BtcInfo?
+
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    Text(saved == nil ? "Change password" : "Changed on the KEY").font(Brand.font(20, .semibold)).foregroundStyle(Brand.ink)
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("LOGIN").font(Brand.label).tracking(2).foregroundStyle(Brand.grey)
-                        Text(entry.site).font(Brand.font(24, .bold)).foregroundStyle(Brand.ink).lineLimit(2).minimumScaleFactor(0.6)
-                        Text(entry.user.isEmpty ? "No username" : entry.user).font(Brand.body).foregroundStyle(Brand.grey).lineLimit(1)
-                    }
-                    .padding(16).frame(maxWidth: .infinity, alignment: .leading).background(Brand.card).clipShape(RoundedRectangle(cornerRadius: 14))
-
-                    if let saved {
-                        Text(saved).font(Brand.body).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true)
-                        BrandButton(title: "DONE", filled: true) { done() }
-                    } else {
-                        PasswordBox(pass: $pass, reveal: $reveal, pastedAt: $pastedAt, made: $made, hint: "Type or paste the new password", working: working)
-                        Toggle(isOn: $keepOld) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Keep the old password until the new one works").font(Brand.body).foregroundStyle(Brand.ink)
-                                Text("The KEY holds it as a spare copy. Tap It works on the Accounts page once the site has taken the new one.")
-                                    .font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 0) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text(saved != nil ? "Changed on the KEY" : working ? "Hold ENTER on your KEY" : "Change password").font(Simple.title).foregroundStyle(Brand.ink)
+                        if let saved {
+                            Text(saved).font(Brand.body).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true)
+                        } else if working {
+                            KeyWait(prompt: .changeEntry, site: entry.site, asking: model.asking)
+                        } else {
+                            HStack(spacing: 12) {
+                                SiteTile(site: entry.site, size: 36)
+                                VStack(alignment: .leading, spacing: 0) {
+                                    Text(entry.site).font(Brand.font(17, .semibold)).foregroundStyle(Brand.ink).lineLimit(1).minimumScaleFactor(0.7)
+                                    Text(entry.user.isEmpty ? "No username" : entry.user).font(Brand.font(14)).foregroundStyle(Brand.grey).lineLimit(1)
+                                }
+                                Spacer(minLength: 0)
                             }
+                            .padding(.horizontal, 14).padding(.vertical, 10)
+                            .background(Brand.card).clipShape(RoundedRectangle(cornerRadius: 16))
+                            .overlay(RoundedRectangle(cornerRadius: 16).stroke(Brand.line, lineWidth: 1))
+                            PasswordBox(pass: $pass, reveal: $reveal, pastedAt: $pastedAt, made: $made, hint: "Type or paste it", working: working, label: "NEW PASSWORD")
+                            HStack(spacing: 4) {
+                                Text("Keep the old one as a spare").font(Brand.font(17, .semibold)).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true)
+                                Spacer(minLength: 4)
+                                InfoButton(label: "About the spare copy") { showing = .spare }
+                                Toggle("Keep the old one as a spare", isOn: $keepOld).labelsHidden().tint(Brand.brass)
+                            }
+                            .padding(.leading, 16).padding(.trailing, 10).padding(.vertical, 6)
+                            .background(Brand.card).clipShape(RoundedRectangle(cornerRadius: 16))
+                            .overlay(RoundedRectangle(cornerRadius: 16).stroke(Brand.line, lineWidth: 1))
+                            if tooLong { Text(sizeLine).font(Brand.small).foregroundStyle(Brand.danger) }
                         }
-                        .tint(Brand.brass).disabled(working)
-                        Text(sizeLine).font(Brand.small).foregroundStyle(tooLong ? Brand.danger : Brand.faint)
-                        BrandButton(title: working ? "WAITING FOR THE KEY…" : "CHANGE ON THE KEY", filled: !working) { change() }
-                            .disabled(working || pass.isEmpty || tooLong)
-                        if working && !model.asking.isEmpty { WaitCard(title: "Check your KEY", detail: model.asking) }
                         if !status.isEmpty { Text(status).font(Brand.small).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true) }
-                        Text("The KEY shows CHANGE ENTRY with this site and username, and saves the new password only when you hold ENTER there. BACK cancels and nothing changes. The password goes to the KEY over the app's locked channel and is not kept on this iPhone.")
-                            .font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
                     }
+                    .padding(20)
                 }
-                .padding(16)
+                if saved != nil {
+                    BrandButton(title: "DONE", filled: true) { done() }.padding(.horizontal, 20).padding(.bottom, 20)
+                } else if !working {
+                    BrandButton(title: "CHANGE ON THE KEY") { change() }
+                        .disabled(pass.isEmpty || tooLong).padding(.horizontal, 20).padding(.bottom, 20)
+                }
             }
             .background(Brand.bg.ignoresSafeArea())
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button(saved == nil ? "Cancel" : "Close") { saved == nil ? dismiss() : done() }.font(Brand.button).foregroundStyle(Brand.brass).disabled(working) } }
+            .toolbar { ToolbarItem(placement: .cancellationAction) { CircleButton(action: { saved == nil ? dismiss() : done() }).disabled(working) } }
+            .sheet(item: $showing) { InfoSheet(info: $0) }
         }
         .interactiveDismissDisabled(working)
         .onDisappear { pass = "" }

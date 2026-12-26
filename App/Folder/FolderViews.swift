@@ -104,6 +104,7 @@ struct SealedFolderView: View {
     @State private var picking = false
     @State private var photos: [PhotosPickerItem] = []
     @State private var open: FolderStore.Item?
+    @State private var showing: BtcInfo?
     @State private var renaming: FolderStore.Item?
     @State private var newName = ""
     @State private var deleting: FolderStore.Item?
@@ -148,16 +149,13 @@ struct SealedFolderView: View {
             .toolbarBackground(Brand.bg, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .principal) { Lockup(mark: 22, word: 15) }
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("VAULT") { store.lock(); onClose() }.font(Brand.button).foregroundStyle(Brand.brass)
-                }
-                if store.phase == .open {
-                    ToolbarItem(placement: .primaryAction) {
-                        Button { store.lock() } label: { Label("Lock", systemImage: "lock.fill").labelStyle(.titleAndIcon).font(Brand.button) }
-                            .foregroundStyle(Brand.brass).accessibilityLabel("Lock the folder now")
-                    }
+                ToolbarItem(placement: .cancellationAction) { CircleButton(label: "Back to the Vault") { store.lock(); onClose() } }
+                ToolbarItem(placement: .primaryAction) {
+                    if store.phase == .open { CircleButton(symbol: "lock", label: "Lock the folder now") { store.lock() } }
+                    else { InfoButton(label: "About the sealed folder") { showing = .folder } }
                 }
             }
+            .sheet(item: $showing) { InfoSheet(info: $0) }
             .navigationDestination(item: $open) { item in
                 FolderFileView(item: item) { exporting = item }
             }
@@ -272,34 +270,29 @@ struct SealedFolderView: View {
     // MARK: Closed
 
     private var closedPage: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Sealed folder").font(Brand.headline).foregroundStyle(Brand.ink)
-                quiet("Documents, PDFs and photos kept encrypted on this iPhone. The iPhone holds no key for them: your KEY opens the folder, each time.")
-            }
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 12) {
-                    Image(systemName: "lock.doc.fill").font(.system(size: 22)).foregroundStyle(Brand.brass)
-                        .frame(width: 52, height: 52).background(Brand.bg).clipShape(RoundedRectangle(cornerRadius: 12))
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(store.phase == .absent ? "No folder yet" : "Locked").font(Brand.font(18, .bold)).foregroundStyle(Brand.ink)
-                        Text(closedLine).font(Brand.small).foregroundStyle(Brand.grey)
-                    }
+        VStack(alignment: .leading, spacing: 12) {
+            // The simpler page (firmware issue #165): the longer words are behind the (i).
+            Text("Sealed folder").font(Simple.title).foregroundStyle(Brand.ink)
+            HStack(spacing: 14) {
+                MenuIcon(name: "sf:lock", size: 24).foregroundStyle(Brand.brass)
+                    .frame(width: 48, height: 48).background(Brand.bg).clipShape(RoundedRectangle(cornerRadius: 12))
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(store.phase == .absent ? "No folder yet" : "Locked").font(Brand.font(17, .semibold)).foregroundStyle(Brand.ink)
+                    Text(closedLine).font(Brand.font(14)).foregroundStyle(Brand.grey)
                 }
-                step(1, "On the KEY: VAULT, with its PIN entered.")
-                step(2, store.phase == .absent ? "Here: tap MAKE THE FOLDER." : "Here: tap OPEN WITH THE KEY.")
-                step(3, "On the KEY: press ENTER when it asks.")
+                Spacer(minLength: 0)
             }
-            .padding(16).frame(maxWidth: .infinity, alignment: .leading)
-            .background(Brand.card).clipShape(RoundedRectangle(cornerRadius: 14))
+            .padding(14)
+            .background(Brand.card).clipShape(RoundedRectangle(cornerRadius: 16))
+            .overlay(RoundedRectangle(cornerRadius: 16).stroke(Brand.line, lineWidth: 1))
 
             if asking {
-                WaitCard(title: model.asking.isEmpty ? model.busy : model.asking,
-                         detail: model.asking.isEmpty ? nil : "The KEY shows SEALED FOLDER, Open it? ENTER opens, BACK declines. It waits 60 seconds.")
+                OnYourKey(prompt: .folder)
+                WaitCard(title: "Waiting for your KEY", detail: model.asking.isEmpty ? model.busy : model.asking)
             } else {
                 BrandButton(title: makeOrOpen) { Task { await store.unlock(model) } }
-                Button(byQRTitle) { byQR = true }
-                    .font(Brand.font(15, .semibold)).foregroundStyle(Brand.brass).frame(maxWidth: .infinity, minHeight: 44)
+                OnYourKey(prompt: .folder)
+                SimpleRow(icon: "qr", title: byQRTitle, big: false) { byQR = true }
             }
             FolderOutcome(text: store.note, refused: store.refused)
             if store.waiting > 0 {
@@ -310,8 +303,7 @@ struct SealedFolderView: View {
                 Button("Delete this folder and start a new one") { destroying = true }
                     .font(Brand.font(15, .semibold)).foregroundStyle(Brand.danger).frame(minHeight: 44)
             }
-            quiet("The sealed files are part of this iPhone's backup, still sealed. A KEY restored from its words opens them again; a KEY set up with new words does not.")
-            quiet("To put a file in from another app (an email attachment, a download): share it, choose Favilla, and it is sealed on arrival, even while the folder is locked.")
+            quiet("To seal a file from another app, share it and choose Favilla. That works while the folder is locked too.")
         }
     }
 
@@ -327,8 +319,8 @@ struct SealedFolderView: View {
     private var openPage: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(alignment: .bottom) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Sealed folder").font(Brand.headline).foregroundStyle(Brand.ink)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Sealed folder").font(Simple.title).foregroundStyle(Brand.ink)
                     quiet(headLine)
                 }
                 Spacer(minLength: 8)
@@ -342,13 +334,15 @@ struct SealedFolderView: View {
             }
             if !selecting {
             HStack(spacing: 10) {
-                BrandButton(title: "ADD FILES") { picking = true }
+                ChipButton(icon: "sf:doc", title: "Add files") { picking = true }
                 PhotosPicker(selection: $photos, maxSelectionCount: 20, matching: .images) {
-                    Text("ADD PHOTOS").font(Brand.button).tracking(2)
-                        .frame(maxWidth: .infinity, minHeight: 50)
-                        .background(Brand.card).foregroundStyle(Brand.ink)
-                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Brand.line, lineWidth: 1))
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                    HStack(spacing: 8) {
+                        MenuIcon(name: "sf:photo", size: 18).foregroundStyle(Brand.brass)
+                        Text("Add photos").font(Brand.font(15, .semibold)).foregroundStyle(Brand.ink).lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 48)
+                    .background(Brand.card).clipShape(RoundedRectangle(cornerRadius: 14))
+                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(Brand.line, lineWidth: 1))
                 }
             }
             .disabled(!store.working.isEmpty)
@@ -376,7 +370,12 @@ struct SealedFolderView: View {
                 quiet(store.strangers == 1 ? "1 sealed file here was sealed by another folder key and is not shown."
                       : "\(store.strangers) sealed files here were sealed by another folder key and are not shown.")
             }
-            quiet("A file added here is a sealed copy: the original stays where it was until you delete it there. The folder locks when Favilla leaves the screen, and after 5 minutes unused.")
+            HStack(spacing: 10) {
+                MenuIcon(name: "sf:clock", size: 18).foregroundStyle(Brand.brass)
+                Text("Locks when you leave, and after 5 minutes").font(Brand.font(15, .semibold)).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.horizontal, 4)
+            quiet("A file added here is a sealed copy. The original stays where it was.")
         }
     }
 

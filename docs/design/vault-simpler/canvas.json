@@ -1,0 +1,29 @@
+{
+  "v": 3,
+  "createdOnFiles": {"v": 1, "at": "2026-12-26T14:05:00Z"},
+  "title": "Favilla app: simpler VAULT pages",
+  "launch": {"view": "canvas"},
+  "pages": [],
+  "boards": {
+    "Main.dc.html": {"x": 0, "y": 0, "w": 390, "h": 844, "title": "01 Vault"},
+    "HealthInfo.dc.html": {"x": 470, "y": 0, "w": 390, "h": 844, "title": "02 Vault, (i) open"},
+    "Add.dc.html": {"x": 940, "y": 0, "w": 390, "h": 844, "title": "03 Vault, plus open"},
+    "Login.dc.html": {"x": 1410, "y": 0, "w": 390, "h": 844, "title": "04 A login"},
+    "LoginWebsites.dc.html": {"x": 1880, "y": 0, "w": 390, "h": 844, "title": "05 A login, Websites open"},
+    "Change.dc.html": {"x": 2350, "y": 0, "w": 390, "h": 844, "title": "06 Change password"},
+    "ChangeKey.dc.html": {"x": 2820, "y": 0, "w": 390, "h": 844, "title": "07 Change password, on the KEY"},
+    "New.dc.html": {"x": 0, "y": 1264, "w": 390, "h": 844, "title": "08 New account"},
+    "ComputerScan.dc.html": {"x": 470, "y": 1264, "w": 390, "h": 844, "title": "09 Sign in on a computer, scan"},
+    "ComputerCheck.dc.html": {"x": 940, "y": 1264, "w": 390, "h": 844, "title": "10 Sign in on a computer, check"},
+    "ComputerWarn.dc.html": {"x": 1410, "y": 1264, "w": 390, "h": 844, "title": "11 A browser not paired"},
+    "FolderLocked.dc.html": {"x": 1880, "y": 1264, "w": 390, "h": 844, "title": "12 Sealed folder, locked"},
+    "FolderOpen.dc.html": {"x": 2350, "y": 1264, "w": 390, "h": 844, "title": "13 Sealed folder, open"},
+    "Backup.dc.html": {"x": 2820, "y": 1264, "w": 390, "h": 844, "title": "14 Backup"}
+  },
+  "order": ["Main.dc.html", "HealthInfo.dc.html", "Add.dc.html", "Login.dc.html", "LoginWebsites.dc.html", "Change.dc.html", "ChangeKey.dc.html", "New.dc.html", "ComputerScan.dc.html", "ComputerCheck.dc.html", "ComputerWarn.dc.html", "FolderLocked.dc.html", "FolderOpen.dc.html", "Backup.dc.html"],
+  "notes": {
+    "t1": {"x": 0, "y": -300, "text": "VAULT: accounts", "kind": "title1", "maxW": 3210},
+    "t2": {"x": 0, "y": 964, "text": "VAULT: new account, computers, sealed folder, backup", "kind": "title1", "maxW": 3210}
+  },
+  "designSystems": []
+}

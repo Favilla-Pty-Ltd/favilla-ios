@@ -35,16 +35,9 @@ struct BrowserLinkView: View {
                 }
                 .tint(Brand.brass)
             } else {
-                QRScanner(hint: "On the computer: the Favilla button in the browser's toolbar, then Sign up with my KEY. Scan the QR code it shows.",
-                          more: "The QR works once and runs out after 2 minutes. Paired browsers: \(store.browsers.count).",
-                          from: "the computer's screen",
-                          onResult: scanned, onCancel: onClose)
-                    .safeAreaInset(edge: .bottom) {
-                        Button { showBrowsers = true } label: {
-                            Text("Paired browsers").font(Brand.button).foregroundStyle(Brand.brass).frame(maxWidth: .infinity, minHeight: 44)
-                        }
-                        .padding(.horizontal, 20).padding(.bottom, 8).background(Brand.bg)
-                    }
+                // The simpler page (firmware issue #165): step 1 of 3. The paired browsers are on VAULT's Computers tile.
+                QRScanner(title: "Scan the browser's code", hint: "Point this iPhone at the code.", prompt: .computer, info: .computer,
+                          bar: (at: 1, count: 3), onResult: scanned, onCancel: onClose)
             }
         }
         .background(Brand.bg.ignoresSafeArea())
@@ -95,10 +88,10 @@ struct BrowserLinkView: View {
     }
 
     private func notTaken(_ why: String) -> some View {
-        VStack(alignment: .leading, spacing: 18) {
-            HStack { Lockup(mark: 22, word: 15); Spacer(); Button("Close", action: onClose).font(Brand.body).foregroundStyle(Brand.grey).frame(minHeight: 44) }
-            Text("QR not taken").font(Brand.headline).foregroundStyle(Brand.ink)
-            Text(why).font(Brand.body).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: 16) {
+            TopBar(onBack: onClose)
+            Text("Code not taken").font(Simple.title).foregroundStyle(Brand.ink)
+            Text(why).font(Brand.body).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true)
             Spacer()
             BrandButton(title: "SCAN AGAIN", filled: true) { refused = nil }
         }
@@ -199,23 +192,43 @@ struct BrowserLinkRun: View {
         return out
     }
 
+    @State private var showing: BtcInfo?
+    @State private var pairOpen = false      // "Pair this browser", under the warning
+
+    /// Where the run is, of three: scan, the KEY, the browser.
+    private var stage: Int {
+        switch job.phase {
+        case .sending, .sent, .filled, .notHeard, .ended: return 3
+        default: return 2
+        }
+    }
+    private var warned: Bool { job.phase == .pairing && job.trust == .unknown }
+    /// What the KEY shows for this run, when it is one of the pages the strip knows.
+    private var prompt: KeyMenu.Prompt? {
+        guard !job.paged else { return nil }
+        switch job.op {
+        case BrowserLink.opChange: return .changeEntry
+        case BrowserLink.opFill: return nil
+        default: return .newEntry
+        }
+    }
+
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                HStack {
-                    Lockup(mark: 22, word: 15)
-                    Spacer()
-                    Button("Close", action: onClose).font(Brand.body).foregroundStyle(Brand.grey).frame(minHeight: 44)
-                }
-                Text(headline).font(Brand.headline).foregroundStyle(job.phase == .pairing && job.trust == .unknown ? Brand.danger : Brand.ink)
+            VStack(alignment: .leading, spacing: 12) {
+                TopBar(onBack: onClose, info: { showing = warned ? .pairing : .computer })
+                if !warned { StepBar(count: 3, at: stage) }
+                Text(headline).font(Simple.title).foregroundStyle(warned ? Brand.danger : Brand.ink).fixedSize(horizontal: false, vertical: true)
 
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(what).font(Brand.label).tracking(2).foregroundStyle(Brand.grey)
-                    Text(job.fields.site).font(Brand.font(30, .bold)).foregroundStyle(Brand.ink).lineLimit(2).minimumScaleFactor(0.6)
-                    Text(job.fields.user.isEmpty ? "The page gave no username" : "as \(job.fields.user)").font(Brand.body).foregroundStyle(Brand.grey)
-                    Text("in \(browser)").font(Brand.small).foregroundStyle(Brand.grey)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(what).font(Brand.font(13, .semibold)).tracking(1.5).foregroundStyle(Brand.grey)
+                    Text(job.fields.site).font(Brand.font(20, .bold)).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true)
+                    Text(job.fields.user.isEmpty ? "The page gave no username" : "as \(job.fields.user)").font(Brand.font(14)).foregroundStyle(Brand.grey)
+                    Text(browser).font(Brand.font(14)).foregroundStyle(Brand.grey)
                 }
-                .padding(20).frame(maxWidth: .infinity, alignment: .leading).background(Brand.card).clipShape(RoundedRectangle(cornerRadius: 14))
+                .padding(.horizontal, 16).padding(.vertical, 14).frame(maxWidth: .infinity, alignment: .leading)
+                .background(Brand.card).clipShape(RoundedRectangle(cornerRadius: 16))
+                .overlay(RoundedRectangle(cornerRadius: 16).stroke(Brand.line, lineWidth: 1))
 
                 if job.phase == .pairing {
                     pairing
@@ -223,25 +236,29 @@ struct BrowserLinkRun: View {
                     codeCard
                     if case .failed(let why) = job.phase {
                         Text(why).font(Brand.body).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true)
-                        Text("The browser was told, if a relay could be reached. Nothing is kept on this iPhone.").font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
+                        Text("Nothing is kept on this iPhone.").font(Brand.small).foregroundStyle(Brand.grey)
                     } else if job.paged {
                         paging
                     } else {
-                        VStack(alignment: .leading, spacing: 14) {
-                            ForEach(Array(steps.enumerated()), id: \.offset) { _, s in StepRow(text: s.0, state: s.1) }
-                        }
-                        .padding(.horizontal, 2)
                         switch job.phase {
-                        case .connecting: WaitCard(title: "Reaching your KEY", detail: "Keep the KEY on, in VAULT mode with its VAULT PIN in, and near this iPhone. The browser is waiting and shows the code.")
-                        case .onKey(let ask): WaitCard(title: "Check your KEY", detail: ask + " The browser is waiting.")
-                        case .sending: WaitCard(title: "Sending", detail: "The KEY has answered. The answer is going to the browser, encrypted for it alone.")
-                        case .sent: WaitCard(title: "Waiting for the browser", detail: "It has the answer and is filling the page. This iPhone waits for it to say so.")
+                        case .connecting: WaitCard(title: "Reaching your KEY", detail: "KEY on, in VAULT, PIN in, near this iPhone.")
+                        case .onKey(let ask):
+                            if let prompt { OnYourKey(prompt: prompt, site: job.fields.site) }
+                            WaitCard(title: "Waiting for your KEY", detail: ask)
+                            // In plain view, never only behind the (i).
+                            HStack(spacing: 10) {
+                                Image(systemName: "exclamationmark.triangle").font(.system(size: 16, weight: .medium)).foregroundStyle(Brand.danger)
+                                Text("Different digits? Stop. Do not press ENTER.").font(Brand.font(15, .semibold)).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true)
+                            }
+                            .padding(.horizontal, 4)
+                        case .sending: WaitCard(title: "Sending to the browser", detail: "Encrypted for it alone.")
+                        case .sent: WaitCard(title: "Waiting for the browser", detail: "It is filling the page.")
                         case .filled(let n):
-                            Text(n == 0 ? "The browser got the answer but found no box to fill on the page. Open the page's form and make a new QR."
-                                        : "The browser filled \(n) box\(n == 1 ? "" : "es") on the page. Nothing is kept on this iPhone or in the browser." + (job.op == BrowserLink.opFill ? "" : " The login is saved on your KEY."))
+                            Text(n == 0 ? "The browser got the answer but found no box to fill. Open the page's form and make a new code."
+                                        : "The browser filled \(n) box\(n == 1 ? "" : "es"). Nothing is kept on this iPhone or in the browser." + (job.op == BrowserLink.opFill ? "" : " The login is saved on your KEY."))
                                 .font(Brand.body).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true)
                         case .notHeard:
-                            Text("The answer was sent, but the browser has not said it filled the page. Look at the page: if the boxes are empty, make a new QR and choose Sign in." + (job.op == BrowserLink.opFill ? "" : " The new password is saved on your KEY."))
+                            Text("Sent, but the browser has not said it filled the page. If the boxes are empty, make a new code and choose Sign in." + (job.op == BrowserLink.opFill ? "" : " The login is saved on your KEY."))
                                 .font(Brand.body).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true)
                         default: EmptyView()
                         }
@@ -253,7 +270,9 @@ struct BrowserLinkRun: View {
                 case .filled, .notHeard:
                     if job.autoClose { Text("This page closes by itself.").font(Brand.small).foregroundStyle(Brand.grey) }
                     BrandButton(title: "DONE", filled: true, action: onClose)
-                case .failed: BrandButton(title: "SCAN A NEW QR", filled: true, action: onAgain)
+                case .failed: BrandButton(title: "SCAN A NEW CODE", filled: true, action: onAgain)
+                case .connecting, .onKey:
+                    if !job.paged { BrandButton(title: "STOP", filled: false, action: onClose) }
                 default: EmptyView()
                 }
             }
@@ -261,6 +280,7 @@ struct BrowserLinkRun: View {
         }
         .background(Brand.bg.ignoresSafeArea())
         .interactiveDismissDisabled()
+        .sheet(item: $showing) { InfoSheet(info: $0) }
         // Finished or stopped: the page goes by itself, after long enough to read the line.
         .task(id: job.autoClose) {
             guard job.autoClose, Demo.mode == nil else { return }
@@ -292,63 +312,69 @@ struct BrowserLinkRun: View {
         }
     }
 
-    /// The six digits, as large as the site's name: the popup shows the same.
+    /// The six digits, large: the browser's popup shows the same.
     private var codeCard: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("CODE").font(Brand.label).tracking(2).foregroundStyle(Brand.grey)
-            Text(spaced).font(Brand.font(30, .bold)).monospacedDigit().foregroundStyle(Brand.brass)
-            Text(job.helloTook == false ? "The browser could not be reached to show its code." : "The browser's popup shows the same six digits. If it shows others, close this and do not press ENTER on the KEY.")
-                .font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: 2) {
+            Text("CODE").font(Brand.font(13, .semibold)).tracking(1.5).foregroundStyle(Brand.grey)
+            Text(spaced).font(Brand.font(34, .bold)).monospacedDigit().foregroundStyle(Brand.brass)
+            Text(job.helloTook == false ? "The browser could not be reached to show its code." : "The browser shows the same six digits")
+                .font(Brand.font(15, .semibold)).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true)
         }
-        .padding(16).frame(maxWidth: .infinity, alignment: .leading)
-        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Brand.brass.opacity(0.5), lineWidth: 1))
+        .padding(.horizontal, 16).padding(.vertical, 14).frame(maxWidth: .infinity, alignment: .leading)
+        .background(Brand.card).clipShape(RoundedRectangle(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16).stroke(Brand.brass.opacity(0.5), lineWidth: 1))
     }
 
     @ViewBuilder private var pairing: some View {
         if job.trust == .first {
-            // The first browser: said plainly, the code shown, the owner says the two match.
+            // The first browser: the code shown, the owner says the two match.
             codeCard
-            Text("This iPhone has not seen this browser before. Pairing lets it answer this browser's QR codes without asking again.")
-                .font(Brand.body).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true)
-            Text("Only pair from a QR you opened yourself from the Favilla button in the browser's toolbar. A web page can draw a QR that looks the same.")
-                .font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
+            Text("First time with this browser. Pair it only if you opened this code yourself, from the Favilla button in your own browser.")
+                .font(Brand.font(15)).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true)
             BrandButton(title: "THE CODES MATCH: PAIR", filled: true) { job.pairAndGo() }
             BrandButton(title: "THEY DON'T MATCH", filled: false) { job.refuse() }
         } else {
-            // A browser key this iPhone does not know, or a saved password asked for by a browser not paired yet:
-            // a warning, with the safe choice first and the way on behind typing the popup's code.
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 10) {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Brand.danger)
-                    Text(job.op == BrowserLink.opFill ? "It is asking for a saved password" : job.paged ? "It can ask for a saved password" : "This QR is not from a paired browser").font(Brand.font(16, .semibold)).foregroundStyle(Brand.ink)
+            // A browser this iPhone does not know, or a saved password asked for by a browser not paired yet:
+            // the warning in plain view, the safe choice first, the way on behind a drop-down and the popup's digits.
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: "exclamationmark.triangle").font(.system(size: 18, weight: .medium)).foregroundStyle(Brand.danger).padding(.top, 2)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(job.op == BrowserLink.opFill ? "It asks for a saved password" : job.paged ? "It can ask for a saved password" : "This code is not from a paired browser")
+                        .font(Brand.font(17, .semibold)).foregroundStyle(Brand.danger).fixedSize(horizontal: false, vertical: true)
+                    Text("Go on only if you opened this code yourself, from the Favilla button in your own browser.")
+                        .font(Brand.font(14)).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true)
                 }
-                Text("A web page can draw a QR that looks like Favilla's, but it cannot sign one as a browser you have paired. If you did not just open this QR from the Favilla button in the toolbar of a browser you are setting up, stop.")
-                    .font(Brand.body).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true)
-                Text("Paired on this iPhone: " + (BrowserStore.shared.browsers.isEmpty ? "none yet" : BrowserStore.shared.browsers.map { $0.name }.joined(separator: ", ")) + ".")
-                    .font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
             }
-            .padding(16).frame(maxWidth: .infinity, alignment: .leading)
-            .overlay(RoundedRectangle(cornerRadius: 14).stroke(Brand.danger, lineWidth: 1.5))
+            .padding(.horizontal, 14).padding(.vertical, 12)
+            .background(Brand.card).clipShape(RoundedRectangle(cornerRadius: 16))
+            .overlay(RoundedRectangle(cornerRadius: 16).stroke(Brand.danger.opacity(0.6), lineWidth: 1))
             BrandButton(title: "STOP", filled: true) { job.refuse() }
-            VStack(alignment: .leading, spacing: 8) {
-                Text("TO PAIR THIS BROWSER").font(Brand.label).tracking(2).foregroundStyle(Brand.grey)
-                Text("Type the six digits the browser's popup shows. They are not shown here.").font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
-                TextField("", text: $typed, prompt: Text("000 000").foregroundColor(Brand.grey))
-                    .keyboardType(.numberPad).font(Brand.font(24, .bold)).monospacedDigit().foregroundStyle(Brand.ink).tint(Brand.brass)
-                    .focused($typing).padding(12).background(Brand.card).clipShape(RoundedRectangle(cornerRadius: 10))
-                let digits = typed.filter { $0.isNumber }
-                if digits.count == 6, digits != job.code {
-                    Text("Those are not this session's digits. If the popup shows them, this QR did not come from it: stop.").font(Brand.small).foregroundStyle(Brand.danger).fixedSize(horizontal: false, vertical: true)
+            DropHeader(icon: "sf:desktopcomputer", title: "Pair this browser", open: pairOpen) { pairOpen.toggle() }
+            if pairOpen {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Type the six digits the browser's popup shows. They are not shown here.").font(Brand.font(14)).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
+                    TextField("", text: $typed, prompt: Text("000 000").foregroundColor(Brand.grey))
+                        .keyboardType(.numberPad).font(Brand.font(24, .bold)).monospacedDigit().foregroundStyle(Brand.ink).tint(Brand.brass)
+                        .focused($typing).padding(.horizontal, 16).frame(minHeight: 54)
+                        .background(Brand.card).clipShape(RoundedRectangle(cornerRadius: 14))
+                        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Brand.line, lineWidth: 1))
+                        .accessibilityLabel("The browser's six digits")
+                    let digits = typed.filter { $0.isNumber }
+                    if digits.count == 6, digits != job.code {
+                        Text("Those are not this session's digits. If the popup shows them, this code did not come from it: stop.").font(Brand.small).foregroundStyle(Brand.danger).fixedSize(horizontal: false, vertical: true)
+                    }
+                    BrandButton(title: "PAIR AND GO ON", filled: false) { typing = false; job.pairAndGo() }
+                        .disabled(digits != job.code).opacity(digits == job.code ? 1 : 0.4)
+                    Text("Paired on this iPhone: " + (BrowserStore.shared.browsers.isEmpty ? "none yet" : BrowserStore.shared.browsers.map { $0.name }.joined(separator: ", ")) + ".")
+                        .font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
                 }
-                BrandButton(title: "PAIR AND GO ON", filled: false) { typing = false; job.pairAndGo() }
-                    .disabled(digits != job.code).opacity(digits == job.code ? 1 : 0.4)
             }
-            .padding(.top, 6)
         }
     }
 }
 
-/// Settings (from VAULT) > BROWSERS, and the scanner's "Paired browsers".
+/// VAULT > Computers: the browsers this iPhone has paired.
 struct BrowsersPage: View {
     @ObservedObject private var store = BrowserStore.shared
     @State private var forgetting: BrowserLink.Browser?

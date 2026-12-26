@@ -119,7 +119,7 @@ struct RootView: View {
                 if !ready(d) {
                     SwitchPage(target: d, route: route, link: link, onHome: { go(nil) }, onSettings: { showSettings = true }).transition(.opacity)
                 } else if d == .vault {
-                    AccountsView(home: true, onSettings: { showSettings = true }, modeMenu: AnyView(vaultMenu)).transition(.opacity)
+                    AccountsView(home: true, onSettings: { showSettings = true }, modeMenu: AnyView(vaultMenu), onHome: { go(nil) }).transition(.opacity)
                 }
                 // .nostr and ready: the client, above.
             } else {

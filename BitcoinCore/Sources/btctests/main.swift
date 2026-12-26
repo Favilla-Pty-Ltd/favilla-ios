@@ -604,6 +604,14 @@ func vaultSpendChecks() {
 /// The KEY's menu names the app sends people to (firmware issue #164). The titles are the
 /// KEY's own rows in src/multisig_ui.inc: with #163 (branch bitcoin-menus, 741a5b39) and before it.
 func keyMenuChecks() {
+    // VAULT's strips (firmware issue #165): what the KEY shows and the press it waits for.
+    check(KeyMenu.steps(.changeEntry).map { $0.name } == ["CHANGE ENTRY", "Hold ENTER"] && KeyMenu.steps(.changeEntry).map { $0.icon } == ["pencil", "enter"], "vault strip: change entry")
+    check(KeyMenu.steps(.newEntry).map { $0.name } == ["NEW ENTRY", "Hold ENTER"] && KeyMenu.steps(.newEntry).map { $0.icon } == ["plus", "enter"], "vault strip: new entry")
+    check(KeyMenu.steps(.folder).map { $0.name } == ["SEALED FOLDER", "Press ENTER"] && KeyMenu.then(.folder) == nil, "vault strip: sealed folder")
+    check(KeyMenu.steps(.backup).map { $0.name } == ["VAULT", "PIN in"] && KeyMenu.label(.backup) == "YOUR KEY NEEDS" && KeyMenu.then(.backup) == nil, "vault strip: backup")
+    check(KeyMenu.steps(.computer).map { $0.name } == ["Favilla button", "Its code"] && KeyMenu.label(.computer) == "ON THE COMPUTER", "vault strip: the computer")
+    check(KeyMenu.then(.changeEntry, site: "example-bank.com") == "check it shows example-bank.com" && KeyMenu.then(.newEntry) == "check the site it shows", "vault strip: the site is named")
+    check(KeyMenu.spoken(.changeEntry, site: "a.com") == "On your KEY: CHANGE ENTRY, then Hold ENTER. Then check it shows a.com.", "vault strip: spoken")
     check(KeyMenu.path(guided: true, .share) == "Bitcoin > Wallets > Set up multisig > 1 Share this KEY", "KEY menu: share this KEY, with #163")
     check(KeyMenu.path(guided: true, .add) == "Bitcoin > Wallets > Set up multisig > 2 Add the wallet", "KEY menu: add the wallet, with #163")
     check(KeyMenu.path(guided: true, .watch) == "Bitcoin > Wallets > Single-sig > Watch-only key", "KEY menu: watch-only key, with #163")

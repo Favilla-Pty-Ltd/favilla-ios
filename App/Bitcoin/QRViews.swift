@@ -165,6 +165,7 @@ struct QRScanner: View {
     var more: String? = nil      // the older page: the longer words about what is being scanned, under the hint
     var from = "the KEY's screen"       // where the code is shown
     var route: KeyMenu.Route? = nil
+    var prompt: KeyMenu.Prompt? = nil     // a strip that is not a KEY menu path (the browser link, firmware issue #165)
     var batch = "0 to 99"
     var info: BtcInfo? = nil
     var bar: (at: Int, count: Int)? = nil
@@ -185,6 +186,7 @@ struct QRScanner: View {
             if let bar { StepBar(count: bar.count, at: bar.at) }
             Text(title).font(Simple.title).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true)
             if let route { OnYourKey(route: route, batch: batch) }
+            if let prompt { OnYourKey(prompt: prompt) }
             ZStack {
                 RoundedRectangle(cornerRadius: 16).fill(Brand.card)
                 if denied || Demo.mode != nil {

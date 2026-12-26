@@ -47,6 +47,8 @@ struct MenuIcon: View {
         if n.hasPrefix("sf:") { return String(n.dropFirst(3)) }
         if n == "receive" { return "arrow.down.left" }
         if n == "info" { return "info.circle" }
+        // Stand-ins for the KEY's VAULT pages, until the KEY has icons of its own (firmware issue #165).
+        if let s = ["lock": "lock", "pencil": "pencil", "enter": "return", "plus": "plus", "pin": "ellipsis.rectangle", "puzzle": "puzzlepiece.extension"][n] { return s }
         return nil
     }
 
@@ -57,6 +59,7 @@ struct MenuIcon: View {
         case "keyshield": return "BtcKeyShield"
         case "keyring": return "BtcKeyRing"
         case "vault": return "BtcVault"
+        case "modevault": return "ModeVault"
         default: return "Menu" + n.prefix(1).uppercased() + n.dropFirst()
         }
     }
@@ -64,15 +67,23 @@ struct MenuIcon: View {
 
 /// "ON YOUR KEY": where to go on the KEY, as the KEY's own icons and row names.
 struct OnYourKey: View {
-    let route: KeyMenu.Route
+    var route: KeyMenu.Route? = nil
     var batch: String = "0 to 99"
     var receive: UInt32 = 0
+    /// VAULT's strips (firmware issue #165): the page the KEY shows and the press it waits for.
+    var prompt: KeyMenu.Prompt? = nil
+    var site: String = ""
+
+    init(route: KeyMenu.Route, batch: String = "0 to 99", receive: UInt32 = 0) { self.route = route; self.batch = batch; self.receive = receive }
+    init(prompt: KeyMenu.Prompt, site: String = "") { self.prompt = prompt; self.site = site }
 
     var body: some View {
-        let steps: [KeyMenu.Step] = KeyMenu.steps(route)
-        let then: String? = KeyMenu.then(route, batch: batch, receive: receive)
+        let steps: [KeyMenu.Step] = prompt.map { KeyMenu.steps($0) } ?? route.map { KeyMenu.steps($0) } ?? []
+        let then: String? = prompt.map { KeyMenu.then($0, site: site) } ?? route.flatMap { KeyMenu.then($0, batch: batch, receive: receive) }
+        let label: String = prompt.map { KeyMenu.label($0) } ?? "ON YOUR KEY"
+        let spoken: String = prompt.map { KeyMenu.spoken($0, site: site) } ?? route.map { KeyMenu.spoken($0, batch: batch, receive: receive) } ?? ""
         VStack(alignment: .leading, spacing: 12) {
-            Text("ON YOUR KEY").font(Brand.font(13, .semibold)).tracking(1.5).foregroundStyle(Brand.brassFill).padding(.leading, 4)
+            Text(label).font(Brand.font(13, .semibold)).tracking(1.5).foregroundStyle(Brand.brassFill).padding(.leading, 4)
             HStack(alignment: .top, spacing: 0) {
                 ForEach(Array(steps.enumerated()), id: \.offset) { i, s in
                     if i > 0 {
@@ -96,7 +107,7 @@ struct OnYourKey: View {
         .clipShape(RoundedRectangle(cornerRadius: 16))
         .overlay(RoundedRectangle(cornerRadius: 16).stroke(Simple.stripEdge, lineWidth: 1))
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(KeyMenu.spoken(route, batch: batch, receive: receive))
+        .accessibilityLabel(spoken)
     }
 
     private func tile(_ s: KeyMenu.Step, last: Bool) -> some View {
@@ -118,6 +129,7 @@ struct OnYourKey: View {
 /// What sits behind an (i): a title and up to three short points, an icon each.
 enum BtcInfo: String, Identifiable {
     case priv, xpub, multi, sign, server, updates
+    case score, spare, computer, pairing, folder, backup      // VAULT (firmware issue #165)
     var id: String { rawValue }
 
     var title: String {
@@ -128,6 +140,12 @@ enum BtcInfo: String, Identifiable {
         case .sign: return "Signing"
         case .server: return "Public server"
         case .updates: return "Updates"
+        case .score: return "Your score"
+        case .spare: return "The spare copy"
+        case .computer: return "On a computer"
+        case .pairing: return "Pairing a browser"
+        case .folder: return "Sealed folder"
+        case .backup: return "Backup"
         }
     }
 
@@ -151,6 +169,26 @@ enum BtcInfo: String, Identifiable {
                               ("sf:server.rack", "Your own server keeps that to yourself.")]
         case .updates: return [("sf:bolt", "Payments show at once while Favilla is open."),
                                ("sf:clock", "Closed, the iPhone decides when to check. It can be hours.")]
+        case .score: return [("sf:shield", "Strong: long, used once, and in no known breach."),
+                             ("sf:person.badge.key", "A code or a passkey on a login lifts it."),
+                             ("sf:arrow.clockwise", "The breach check sends 5 characters of a hash. Never a password.")]
+        case .spare: return [("sf:clock.arrow.circlepath", "The KEY keeps the old password in case the site refuses the new one."),
+                             ("sf:checkmark.circle", "Signed in with the new one? Tap It works on the Vault page."),
+                             ("sf:arrow.uturn.backward", "To go back, open the login and choose the old copy.")]
+        case .computer: return [("puzzle", "Open the Favilla button in your browser. It shows a code."),
+                                ("scan", "Scan it here. Both show the same six digits."),
+                                ("enter", "The KEY shows the site. ENTER there sends it.")]
+        case .pairing: return [("sf:desktopcomputer", "A paired browser is one you set up yourself."),
+                               ("sf:exclamationmark.triangle", "A web page can draw a code that looks the same."),
+                               ("sf:hand.raised", "Not sure? Stop. Nothing is sent.")]
+        case .folder: return [("sf:lock.doc", "Files are kept encrypted on this iPhone. It holds no key."),
+                              ("modevault", "Your KEY opens the folder each time, in VAULT with its PIN in."),
+                              ("sf:clock", "It locks when you leave, and after 5 minutes.")]
+        case .backup: return [("sf:icloud.and.arrow.up", "The KEY seals its passkeys and passwords and sends them through this iPhone."),
+                              ("sf:lock", "This iPhone and the relay see only sealed data."),
+                              ("sf:arrow.counterclockwise", "Restore puts a backup back on a KEY set up from the same words.")]
+        }
+    }
         }
     }
 }
@@ -359,5 +397,27 @@ struct CornerMarks: Shape {
         p.move(to: CGPoint(x: a.minX + arm, y: a.maxY)); p.addLine(to: CGPoint(x: a.minX + r, y: a.maxY))
         p.addQuadCurve(to: CGPoint(x: a.minX, y: a.maxY - r), control: CGPoint(x: a.minX, y: a.maxY)); p.addLine(to: CGPoint(x: a.minX, y: a.maxY - arm))
         return p
+    }
+}
+
+
+/// The KEY's step as a page of its own (firmware issue #165): what the KEY shows, that the app is waiting,
+/// and the one line that stays in plain view.
+struct KeyWait: View {
+    let prompt: KeyMenu.Prompt
+    var site: String = ""
+    var asking: String = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            OnYourKey(prompt: prompt, site: site)
+            WaitCard(title: "Waiting for your KEY", detail: asking.isEmpty ? nil : asking)
+            HStack(spacing: 10) {
+                MenuIcon(name: "eye", size: 18).foregroundStyle(Brand.brass)
+                Text("Nothing changes until you hold ENTER").font(Brand.font(15, .semibold)).foregroundStyle(Brand.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.horizontal, 4)
+        }
     }
 }

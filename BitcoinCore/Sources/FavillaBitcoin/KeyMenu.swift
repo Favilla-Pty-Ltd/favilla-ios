@@ -95,6 +95,44 @@ public enum KeyMenu {
         return s + "."
     }
 
+    // MARK: VAULT (firmware issue #165)
+
+    /// What a VAULT page shows of the KEY: not a menu path, the page the KEY puts up and the press it
+    /// waits for. The names are the app's own earlier words for those pages; the icons are stand-ins
+    /// until the KEY has VAULT icons of its own.
+    public enum Prompt: CaseIterable { case changeEntry, newEntry, folder, backup, computer }
+
+    /// The strip's label: most are "ON YOUR KEY".
+    public static func label(_ p: Prompt) -> String {
+        switch p {
+        case .backup: return "YOUR KEY NEEDS"
+        case .computer: return "ON THE COMPUTER"
+        default: return "ON YOUR KEY"
+        }
+    }
+    public static func steps(_ p: Prompt) -> [Step] {
+        switch p {
+        case .changeEntry: return [Step("CHANGE ENTRY", "pencil"), Step("Hold ENTER", "enter")]
+        case .newEntry: return [Step("NEW ENTRY", "plus"), Step("Hold ENTER", "enter")]
+        case .folder: return [Step("SEALED FOLDER", "lock"), Step("Press ENTER", "enter")]      // the KEY's page: SEALED FOLDER, Open it?
+        case .backup: return [Step("VAULT", "modevault"), Step("PIN in", "pin")]
+        case .computer: return [Step("Favilla button", "puzzle"), Step("Its code", "qr")]
+        }
+    }
+    /// What follows "Then", or nil. `site` is the site the KEY's page should name.
+    public static func then(_ p: Prompt, site: String = "") -> String? {
+        switch p {
+        case .changeEntry, .newEntry: return site.isEmpty ? "check the site it shows" : "check it shows " + site
+        default: return nil
+        }
+    }
+    public static func spoken(_ p: Prompt, site: String = "") -> String {
+        let head: String = p == .computer ? "On the computer: " : p == .backup ? "Your KEY needs: " : "On your KEY: "
+        var s = head + steps(p).map { $0.name }.joined(separator: ", then ")
+        if let t = then(p, site: site) { s += ". Then " + t }
+        return s + "."
+    }
+
     public enum Row { case share, add, watch }
     public static func path(guided: Bool, _ row: Row) -> String {
         switch (row, guided) {

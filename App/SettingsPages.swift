@@ -306,6 +306,8 @@ struct KeyboardListPage: View {
 struct VaultPage: View {
     @ObservedObject private var v = VaultService.shared
     @State private var showLog = false
+    @State private var restoreOpen = false
+    @State private var showing: BtcInfo?
     private static let when: DateFormatter = { let f = DateFormatter(); f.dateStyle = .medium; f.timeStyle = .short; return f }()
 
     var body: some View {
@@ -327,17 +329,22 @@ struct VaultPage: View {
             if v.step != nil || v.doneOK { VaultSteps(step: v.step, backup: v.runIsBackup) }
             BrandButton(title: v.busy.isEmpty ? "BACK UP NOW" : v.busy.uppercased()) { v.run(backup: true, why: "the button") }
                 .disabled(!v.busy.isEmpty)
-            HStack(spacing: 12) {
+            // The simpler page (firmware issue #165): what the KEY needs as a strip, Restore behind a drop-down, the rest behind the (i).
+            OnYourKey(prompt: .backup)
+            DropHeader(icon: "sf:arrow.counterclockwise", title: "Restore", open: restoreOpen) { restoreOpen.toggle() }
+            if restoreOpen {
+                Text("Puts the last backup back on this KEY. The KEY asks before it changes anything.").font(Brand.font(14)).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
                 BrandButton(title: "RESTORE", filled: false) { v.run(backup: false, why: "the button") }.disabled(!v.busy.isEmpty)
-                BrandButton(title: "REFRESH", filled: false) { v.refresh() }.disabled(!v.busy.isEmpty)
             }
-            Footnote("In VAULT mode, with its VAULT PIN in, the KEY backs up its passkeys and passwords through this iPhone. The KEY decides when a backup is due and asks for it; these buttons are for doing it now. The KEY signs the backup and checks a restore; this iPhone only carries it to the vault relay and sees ciphertext.")
+            SimpleRow(icon: "sf:arrow.clockwise", title: "Ask the KEY again", big: false) { v.refresh() }.disabled(!v.busy.isEmpty)
             if !v.log.isEmpty {
                 Button(showLog ? "Hide log" : "Log (\(v.log.count))") { showLog.toggle() }.font(Brand.button).foregroundStyle(Brand.grey).padding(.horizontal, 4)
                 if showLog { LogBox(lines: Array(v.log.prefix(40)), maxHeight: 260) }
             }
         }
         .onAppear { v.refresh() }
+        .toolbar { ToolbarItem(placement: .primaryAction) { InfoButton(label: "About the backup") { showing = .backup } } }
+        .sheet(item: $showing) { InfoSheet(info: $0) }
     }
 }
 

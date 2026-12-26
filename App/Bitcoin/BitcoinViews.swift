@@ -157,23 +157,29 @@ struct BitcoinHome: View {
                     BrandButton(title: "ADD A WALLET") { adding = true }
                     Panel {
                         label("Server")
-                        Text(store.usingPublic ? "A public server" : store.server.text).font(Brand.font(16, .semibold)).foregroundStyle(Brand.ink)
-                        note(store.usingPublic
-                             ? "Balances and history come from a public Electrum server (the ones Sparrow lists). It can see which addresses are this wallet's, though never a key. Your own server keeps that to yourself."
-                             : "Balances and history come from your own Electrum server.")
+                        Text(store.usingPublic ? "Public" : store.server.text).font(Brand.font(16, .semibold)).foregroundStyle(Brand.ink)
+                        DisclosureGroup("About the server") {
+                            note(store.usingPublic
+                                 ? "Balances and history come from a public Electrum server (the ones Sparrow lists). It can see which addresses are this wallet's, though never a key. Your own server keeps that to yourself."
+                                 : "Balances and history come from your own Electrum server.")
+                        }.font(Brand.body).foregroundStyle(Brand.brass).tint(Brand.brass)
                         Button(store.usingPublic ? "Use my own server" : "Change the server") { showServer = true }.font(Brand.font(15, .semibold)).foregroundStyle(Brand.brass)
                     }
                     Panel {
                         label("Updates")
                         HStack(spacing: 8) {
                             Circle().fill(store.live ? Brand.good : Brand.faint).frame(width: 8, height: 8)
-                            Text(store.live ? "Live while Favilla is open" : (store.wallets.isEmpty ? "Starts with your first wallet" : "Connecting")).font(Brand.font(16, .semibold)).foregroundStyle(Brand.ink)
+                            Text(store.live ? "Live while open" : (store.wallets.isEmpty ? "Starts with your first wallet" : "Connecting")).font(Brand.font(16, .semibold)).foregroundStyle(Brand.ink)
                         }
-                        note("While BITCOIN is on the screen the server tells this iPhone the moment a payment arrives or confirms, as Sparrow does. Nothing to press.")
+                        DisclosureGroup("About updates") {
+                            VStack(alignment: .leading, spacing: 10) {
+                                note("While BITCOIN is on the screen the server tells this iPhone the moment a payment arrives or confirms, as Sparrow does. Nothing to press.")
+                                note("Best effort: iOS decides when a closed app may check, often hours apart, so a notification can be late. This iPhone asks your Electrum server itself; no other server watches your addresses. The notification names the wallet, never an amount.")
+                            }
+                        }.font(Brand.body).foregroundStyle(Brand.brass).tint(Brand.brass)
                         Toggle(isOn: Binding(get: { background }, set: { on in BitcoinBackground.turn(on: on) { background = $0 } })) {
                             Text("Check in the background too").font(Brand.body).foregroundStyle(Brand.ink)
                         }.tint(Brand.brassFill)
-                        note("Best effort: iOS decides when a closed app may check, often hours apart, so a notification can be late. This iPhone asks your Electrum server itself; no other server watches your addresses. The notification names the wallet, never an amount.")
                     }
                     if Parked.quantumVault { ComputerPanel() }
                     CurrencyPanel()
@@ -388,7 +394,7 @@ struct AddWallet: View {
         default:
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    HStack { Text(step == .multisig ? "New multisig wallet" : "Add a wallet").font(Brand.headline).foregroundStyle(Brand.ink); Spacer(); Button("Close") { onDone(nil) }.foregroundStyle(Brand.grey) }
+                    HStack { Text(step == .multisig ? "Multisig: scan each KEY" : "Add a wallet").font(Brand.headline).foregroundStyle(Brand.ink); Spacer(); Button("Close") { onDone(nil) }.foregroundStyle(Brand.grey) }
                     if let p = problem { Text(p).font(Brand.small).foregroundStyle(Brand.danger).fixedSize(horizontal: false, vertical: true) }
                     if step == .choose { choose } else if step == .multisig { multisig } else { paste }
                 }

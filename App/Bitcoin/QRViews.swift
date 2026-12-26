@@ -177,6 +177,10 @@ struct QRScanner: View {
                 } else {
                     CameraView(onCode: got, onDenied: { denied = true }).clipShape(RoundedRectangle(cornerRadius: 14))
                 }
+                // Corner marks: where the KEY's code should sit in the frame.
+                ScanCorners().stroke(Brand.brass, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                    .padding(18)
+                    .allowsHitTesting(false)
             }
             .aspectRatio(1, contentMode: .fit)
             if decoder.expected > 1 {
@@ -187,7 +191,13 @@ struct QRScanner: View {
             } else {
                 Text("Hold the iPhone about a hand's width from \(from).").font(Brand.small).foregroundStyle(Brand.grey)
             }
-            if let more { Text(more).font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true) }
+            if let more {
+                DisclosureGroup("What this does") {
+                    Text(more).font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, 6)
+                }
+                .font(Brand.body).foregroundStyle(Brand.brass).tint(Brand.brass)
+            }
             Spacer()
         }
         .padding(20)
@@ -261,5 +271,18 @@ private struct CameraView: UIViewRepresentable {
         func metadataOutput(_ o: AVCaptureMetadataOutput, didOutput objects: [AVMetadataObject], from c: AVCaptureConnection) {
             for case let m as AVMetadataMachineReadableCodeObject in objects { if let s = m.stringValue { onCode(s) } }
         }
+    }
+}
+
+/// Four corner brackets, drawn where the KEY's code should sit in the camera frame.
+struct ScanCorners: Shape {
+    func path(in rect: CGRect) -> Path {
+        let leg = min(rect.width, rect.height) * 0.18
+        var p = Path()
+        p.move(to: CGPoint(x: rect.minX, y: rect.minY + leg)); p.addLine(to: CGPoint(x: rect.minX, y: rect.minY)); p.addLine(to: CGPoint(x: rect.minX + leg, y: rect.minY))
+        p.move(to: CGPoint(x: rect.maxX - leg, y: rect.minY)); p.addLine(to: CGPoint(x: rect.maxX, y: rect.minY)); p.addLine(to: CGPoint(x: rect.maxX, y: rect.minY + leg))
+        p.move(to: CGPoint(x: rect.maxX, y: rect.maxY - leg)); p.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY)); p.addLine(to: CGPoint(x: rect.maxX - leg, y: rect.maxY))
+        p.move(to: CGPoint(x: rect.minX + leg, y: rect.maxY)); p.addLine(to: CGPoint(x: rect.minX, y: rect.maxY)); p.addLine(to: CGPoint(x: rect.minX, y: rect.maxY - leg))
+        return p
     }
 }

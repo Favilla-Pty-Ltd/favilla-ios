@@ -880,7 +880,7 @@ struct WalletPage: View {
             if !checking || d.isMultisig { QRCard(text: "bitcoin:" + addr.uppercased()).padding(.horizontal, 30) }
             VStack(spacing: 2) {
                 Text("Address \(index + 1), \(state)").font(Brand.font(15)).foregroundStyle(Brand.grey)
-                Text(addr).font(Brand.font(15, .semibold)).foregroundStyle(Brand.ink).lineLimit(1).minimumScaleFactor(0.5).textSelection(.enabled)
+                Text(addr).font(Brand.font(15, .semibold)).foregroundStyle(Brand.ink).lineLimit(2).minimumScaleFactor(0.85).multilineTextAlignment(.center).textSelection(.enabled)
             }
             .frame(maxWidth: .infinity)
             HStack(spacing: 8) {

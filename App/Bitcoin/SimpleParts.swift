@@ -158,9 +158,11 @@ enum BtcInfo: String, Identifiable {
 struct InfoSheet: View {
     let info: BtcInfo
     @Environment(\.dismiss) private var dismiss
+    @State private var height: CGFloat = 0      // what the words need, measured: lines wrap differently with text size
 
     var body: some View {
         let points: [(String, String)] = info.points
+        let guess: CGFloat = CGFloat(190 + points.count * 76)
         VStack(alignment: .leading, spacing: 16) {
             Text(info.title).font(Brand.font(22, .bold)).foregroundStyle(Brand.ink)
             ForEach(Array(points.enumerated()), id: \.offset) { _, p in
@@ -177,8 +179,12 @@ struct InfoSheet: View {
             BrandButton(title: "GOT IT") { dismiss() }.padding(.top, 6)
         }
         .padding(.horizontal, 20).padding(.top, 28).padding(.bottom, 12)
+        .fixedSize(horizontal: false, vertical: true)
+        .background(GeometryReader { g in
+            Color.clear.onAppear { height = g.size.height }.onChange(of: g.size.height) { _, h in height = h }
+        })
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .presentationDetents([.height(CGFloat(170 + points.count * 64))])
+        .presentationDetents([.height(height > 0 ? height : guess)])
         .presentationBackground(Brand.card)
         .presentationCornerRadius(24)
         .presentationDragIndicator(.hidden)

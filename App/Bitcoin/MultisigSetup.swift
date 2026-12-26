@@ -81,7 +81,6 @@ struct MultisigDraft: Codable, Equatable {
         case "btc-multisig-test": d.step = 4; d.keys = all; d.shown = 3
         default: d.step = 5; d.keys = all; d.shown = 3
         }
-        if d.step >= 3 { d.wallet = BitcoinStore.shared.wallets.first(where: { $0.parsed?.isMultisig == true })?.id }
         return d
     }
 }
@@ -101,6 +100,8 @@ struct MultisigSetup: View {
     init(start: MultisigDraft? = nil, onDone: @escaping (BitcoinWallet?) -> Void) {
         self.onDone = onDone
         var d: MultisigDraft = start ?? MultisigDraft.load() ?? MultisigDraft()
+        // The sample runs past step 2 use the sample multisig wallet.
+        if Demo.mode != nil, d.step >= 3, d.wallet == nil { d.wallet = BitcoinStore.shared.wallets.first(where: { $0.parsed?.isMultisig == true })?.id }
         // A kept draft whose wallet has since been removed starts again.
         if let id = d.wallet, !BitcoinStore.shared.wallets.contains(where: { $0.id == id }) { d = MultisigDraft() }
         _draft = State(initialValue: d)

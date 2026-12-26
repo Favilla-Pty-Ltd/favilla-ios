@@ -34,7 +34,6 @@ struct FavillaApp: App {
 
 struct RootView: View {
     @ObservedObject var link: KeyLink
-    @Environment(\.scenePhase) private var scenePhase
     @State private var showSettings = false
     @State private var route = KeyRoute.current
     @State private var routeText = LinkSettingsView.routeText(KeyRoute.current)
@@ -48,7 +47,7 @@ struct RootView: View {
     /// The door the owner picked on the home page; nil is the home page.
     @State private var door: Door? = Demo.door
     /// BITCOIN mode (2 Dec 2026): over the home page; it needs no link to the KEY.
-    @State private var showBitcoin = false
+    @State private var showBitcoin = Demo.mode?.hasPrefix("btc") == true
 
     /// The KEY is behind this door (or, for NOSTR, the Wi-Fi route needs no mode).
     private func ready(_ d: Door) -> Bool {
@@ -128,12 +127,6 @@ struct RootView: View {
             }
         }
         .fullScreenCover(isPresented: $showBitcoin) { BitcoinHome(onClose: { showBitcoin = false }) }
-        // The sample runs open BITCOIN once the app is in front. Asked for while the window was still arriving,
-        // the page was sometimes lost (26 Dec 2026: SwiftUI said it was up, the screen showed Home). A person
-        // cannot tap BITCOIN that early.
-        .onChange(of: scenePhase, initial: true) { _, p in
-            if p == .active, Demo.mode?.hasPrefix("btc") == true, !showBitcoin { DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { showBitcoin = true } }
-        }
         .animation(.easeInOut(duration: 0.3), value: door)
         .animation(.easeInOut(duration: 0.3), value: door.map(ready))
         .onAppear {

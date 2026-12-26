@@ -413,6 +413,9 @@ enum BitcoinDemo {
         let single = BitcoinWallet(name: "Favilla KEY", descriptor: d.textWithChecksum, data: data)
         // The multisig first where the sample run is about it (the wallet page opens the first wallet).
         if Demo.mode == "btc-multisig-untested", let m = multisig { return [m, single] }
-        return [single] + (multisig.map { [$0] } ?? [])
+        // "My multisig" only where the pictures have it: working out its addresses makes a sample run slow to
+        // start on the CI machine, and a screenshot taken before the page is up shows Home instead.
+        let wanted: Bool = Demo.mode == "btc-home" || Demo.mode?.hasPrefix("btc-multisig") == true
+        return [single] + (wanted ? (multisig.map { [$0] } ?? []) : [])
     }
 }

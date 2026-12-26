@@ -86,14 +86,15 @@ jobs:
           for m in $ONLY; do
             case "$m" in light-*) xcrun simctl ui "$UDID" appearance light || true; n="${m#light-}";; *) xcrun simctl ui "$UDID" appearance dark || true; n="$m";; esac
             xcrun simctl launch --terminate-running-process "$UDID" "$BID" -FavillaDemo "$n"
-            sleep 10
+            # The BITCOIN pages take longer to come up on this machine: a shot taken too soon shows Home.
+            case "$n" in btc-*) sleep 15;; *) sleep 10;; esac
             xcrun simctl io "$UDID" screenshot "shots/$m.png"
           done
           else
           for m in home-nostr btc-home btc-add btc-add-more btc-scan-private btc-scan-xpub btc-info btc-multisig-1 btc-multisig btc-multisig-add btc-multisig-test btc-multisig-keep btc-multisig-untested btc-receive btc-receive-check btc-send-review btc-send-review-details btc-send-sign btc-send-sign-info settings-nostr-end btc-vault-cards btc-send-bump btc-vault btc-vault-send btc-vault-sign btc-vault-job btc-vault-remote btc-vault-nostr btc-vault-v2 btc-only-wallet btc-only-info btc-send-move btc-send-fiat btc-addresses btc-address-search btc-wallet btc-wallet-coins btc-send-form btc-server btc-wallet-info unknown home-vault to-nostr vault vault-end vault-sheet vault-change vault-websites vault-folder-new vault-folder-locked vault-folder-qr vault-folder vault-folder-select vault-folder-file vault-add vault-import vault-tidy vault-voice vault-voice-key settings-vault settings-nostr vault-link vault-link-pair vault-link-warn vault-link-filled vault-link-pages vault-link-pages-wait vault-link-browsers x-signin x-signin-name x-passkey-other x-text-choice x-passkey-none x-newpw-choose x-newpw-new x-newpw-asking x-newpw-done x-save-user x-save-asking x-wait-key x-waits x-pair-search x-pair-none nostr nostr-connect nostr-profile; do
             xcrun simctl launch --terminate-running-process "$UDID" "$BID" -FavillaDemo "$m"
             # The profile run opens a profile at 14 s and its fetch can take 13 s more.
-            if [ "$m" = nostr-profile ]; then sleep 40; elif [ "$m" = nostr-profiles ]; then sleep 175; else sleep 10; fi
+            if [ "$m" = nostr-profile ]; then sleep 40; elif [ "$m" = nostr-profiles ]; then sleep 175; else case "$m" in btc-*) sleep 15;; *) sleep 10;; esac; fi
             xcrun simctl io "$UDID" screenshot "shots/$m.png"
           done
           # Light mode (28 Nov): the screens that carry the palette.
@@ -101,7 +102,7 @@ jobs:
           for m in btc-home btc-add btc-scan-private btc-multisig btc-receive btc-send-review btc-send-sign btc-wallet home-vault settings-vault-end vault vault-tidy vault-sheet vault-voice-key vault-folder-locked vault-folder settings-vault x-signin x-newpw-choose btc-vault-search btc-live; do
             xcrun simctl launch --terminate-running-process "$UDID" "$BID" -FavillaDemo "$m"
             # The vault search check runs the whole search on the processor (about 97,000 tries).
-            if [ "$m" = btc-vault-search ]; then sleep 60; else sleep 10; fi
+            if [ "$m" = btc-vault-search ]; then sleep 60; else case "$m" in btc-*) sleep 15;; *) sleep 10;; esac; fi
             xcrun simctl io "$UDID" screenshot "shots/light-$m.png"
           done
           fi

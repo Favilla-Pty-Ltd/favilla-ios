@@ -197,6 +197,9 @@ struct BitcoinHome: View {
             }
         }
         .tint(Brand.brass)
+        .onAppear { if Demo.mode != nil { NSLog("FVLOG %@", "bitcoin home: appeared in \(Demo.mode ?? ""), open \(open != nil), adding \(adding)") } }
+        .onDisappear { if Demo.mode != nil { NSLog("FVLOG %@", "bitcoin home: gone in \(Demo.mode ?? "")") } }
+        .onChange(of: phase) { _, p in if Demo.mode != nil { NSLog("FVLOG %@", "bitcoin home: phase \(p) in \(Demo.mode ?? "")") } }
         .task { if Demo.mode == "btc-live" { await store.liveCheck() }; if Demo.mode == "btc-vault-search" { await store.vaultSearchCheck() }
             // The sample run of a job sent over the Nostr link: the computer's status line, as the vault page words it.
             if Demo.mode == "btc-vault-nostr", let w = store.wallets.first { VaultNostr.shared.line[w.id] = "Computer: 1.2 billion tries, 0.85 billion a second." } }

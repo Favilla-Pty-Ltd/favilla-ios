@@ -127,6 +127,7 @@ struct RootView: View {
             }
         }
         .fullScreenCover(isPresented: $showBitcoin) { BitcoinHome(onClose: { showBitcoin = false }) }
+        .onChange(of: showBitcoin) { _, on in if Demo.mode != nil { NSLog("FVLOG %@", "root: showBitcoin \(on) in \(Demo.mode ?? "")") } }
         .animation(.easeInOut(duration: 0.3), value: door)
         .animation(.easeInOut(duration: 0.3), value: door.map(ready))
         .onAppear {

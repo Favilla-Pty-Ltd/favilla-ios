@@ -133,6 +133,63 @@ public enum KeyMenu {
         return s + "."
     }
 
+    // MARK: A login's page (firmware issue #167)
+
+    /// The words of a login's page and the two pages under it, the same in both apps.
+    public enum Login {
+        /// Where the KEY scans a site's two-factor QR. Until #167 the app named a row the KEY does not have ("ADD BY QR").
+        public static let addCodePath = ["Vault", "Codes", "Add a code", "Scan QR"]
+        public static var addCodeSpoken: String { "On your KEY: " + addCodePath.joined(separator: ", then ") + "." }
+        public static let addCodeSteps = ["On the site, turn on two-factor with an authenticator app.", "Scan the QR code it shows with your KEY."]
+        /// Change password goes through the site first. Step 2 names each phone's own way in.
+        public static func changeSteps(android: Bool) -> [String] {
+            ["Sign in on the site and open its change password page.",
+             android ? "Tap the new password box. Choose Favilla KEY, then New password for this site."
+                     : "Tap the new password box. Choose Favilla, then New password for this site.",
+             "Hold ENTER on your KEY. It makes the new password and saves it."]
+        }
+        public static let keepsOld = "The KEY keeps the old one until the new one works"
+        public static let foot = "Nothing changes until you hold ENTER on the KEY"
+        /// Under "Change password": what is wrong, or how good it is. `strength` is the KEY's 0 to 3.
+        public static func passwordState(breached: Bool, reused: Bool, strength: Int) -> (text: String, urgent: Bool) {
+            if breached { return ("Seen in a breach", true) }
+            if reused { return ("Reused on another login", true) }
+            if strength == 1 { return ("Weak", true) }
+            return (strength == 3 ? "Strong" : strength == 2 ? "Fair" : "Not scored", false)
+        }
+        public static func breachState(breached: Bool, checked: Bool) -> String { breached ? "Seen in one" : checked ? "None found" : "Not checked" }
+        /// Under "Websites": "Only example.com", "2 websites", "2 websites, 1 passkey".
+        public static func websitesState(site: String, websites: Int, passkeys: Int) -> String {
+            let w = websites <= 1 ? (passkeys == 0 ? "Only " + site : "1 website") : "\(websites) websites"
+            return passkeys == 0 ? w : w + ", \(passkeys) passkey" + (passkeys == 1 ? "" : "s")
+        }
+    }
+
+    /// OPEN on the Change password page (firmware issue #167): the site's own change-password address where it
+    /// serves one (https://<site>/.well-known/change-password), else the site itself.
+    public enum ChangeLink {
+        /// The host of a login's site, or nil when it is not a web address (an app's name, say).
+        public static func host(_ site: String) -> String? {
+            var s = site.trimmingCharacters(in: .whitespaces).lowercased()
+            for p in ["https://", "http://"] where s.hasPrefix(p) { s.removeFirst(p.count) }
+            s = String(s.prefix { $0 != "/" && $0 != "?" && $0 != "#" })
+            if let at = s.lastIndex(of: "@") { s = String(s[s.index(after: at)...]) }
+            guard s.contains("."), !s.hasPrefix("."), !s.hasSuffix("."),
+                  s.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "." || $0 == "-" || $0 == ":" }) else { return nil }
+            return s
+        }
+        public static func site(_ host: String) -> String { "https://" + host + "/" }
+        public static func wellKnown(_ host: String) -> String { "https://" + host + "/.well-known/change-password" }
+        /// A path no site has. A site that answers "found" to it answers "found" to anything, so its answer for
+        /// the real one proves nothing (the test the W3C's change-password note gives).
+        public static func madeUp(_ host: String) -> String { "https://" + host + "/.well-known/resource-that-should-not-exist-whose-status-code-should-not-be-200" }
+        /// The two answers' status codes after redirects; nil for no answer. True: open the well-known address.
+        public static func served(wellKnown: Int?, madeUp: Int?) -> Bool {
+            guard let w = wellKnown, let m = madeUp else { return false }
+            return (200..<300).contains(w) && !(200..<300).contains(m)
+        }
+    }
+
     public enum Row { case share, add, watch }
     public static func path(guided: Bool, _ row: Row) -> String {
         switch (row, guided) {

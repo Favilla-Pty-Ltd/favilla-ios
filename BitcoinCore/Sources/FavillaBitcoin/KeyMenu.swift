@@ -141,12 +141,16 @@ public enum KeyMenu {
         public static let addCodePath = ["Vault", "Codes", "Add a code", "Scan QR"]
         public static var addCodeSpoken: String { "On your KEY: " + addCodePath.joined(separator: ", then ") + "." }
         public static let addCodeSteps = ["On the site, turn on two-factor with an authenticator app.", "Scan the QR code it shows with your KEY."]
-        /// Change password goes through the site first. Step 2 names each phone's own way in.
+        /// Change password goes through the site first. The iPhone's way in is its sign-in sheet. The Android app
+        /// has no new password from a form yet (PARITY.md), so its steps go by the app: the KEY makes the password,
+        /// the app copies it, the owner pastes it into the site.
         public static func changeSteps(android: Bool) -> [String] {
-            ["Sign in on the site and open its change password page.",
-             android ? "Tap the new password box. Choose Favilla KEY, then New password for this site."
-                     : "Tap the new password box. Choose Favilla, then New password for this site.",
-             "Hold ENTER on your KEY. It makes the new password and saves it."]
+            android ? ["Sign in on the site and open its change password page.",
+                       "Come back to Favilla and choose Make the new password. Hold ENTER on your KEY: it makes the new password and saves it.",
+                       "Paste it into the site's new password box. Favilla copies it for 2 minutes."]
+                    : ["Sign in on the site and open its change password page.",
+                       "Tap the new password box. Choose Favilla, then New password for this site.",
+                       "Hold ENTER on your KEY. It makes the new password and saves it."]
         }
         public static let keepsOld = "The KEY keeps the old one until the new one works"
         public static let foot = "Nothing changes until you hold ENTER on the KEY"

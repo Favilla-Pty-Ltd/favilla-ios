@@ -277,7 +277,7 @@ struct KeyCard: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Your KEY may have been reset or restored.").font(Brand.font(15, .semibold)).foregroundStyle(Brand.ink)
                 .fixedSize(horizontal: false, vertical: true)
-            Text("If so, pair it again. On the KEY: Settings > Network > Pair a phone, then tap here.")
+            Text("If so, pair it again. On the KEY: " + KeyPhones.pairAPhone() + ", then tap here.")
                 .font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
             BrandButton(title: "PAIR AGAIN", filled: true) {
                 appPaired = false
@@ -411,7 +411,7 @@ struct KeyCard: View {
             } else if !appPaired {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("Your KEY isn't paired with this iPhone.").font(Brand.font(17, .semibold)).foregroundStyle(Brand.ink)
-                    Text("On the KEY: Settings > Network > Pair a phone, then tap Pair. If iPhone asks for a number, type the one the KEY shows.")
+                    Text("On the KEY: " + KeyPhones.pairAPhone() + ", then tap Pair. If iPhone asks for a number, type the one the KEY shows.")
                         .font(Brand.small).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true)
                     if link.busy, link.mode == .pairApp, link.searching {
                         keysFound

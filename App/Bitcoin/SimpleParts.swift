@@ -48,7 +48,8 @@ struct MenuIcon: View {
         if n == "receive" { return "arrow.down.left" }
         if n == "info" { return "info.circle" }
         // Stand-ins for the KEY's VAULT pages, until the KEY has icons of its own (firmware issue #165).
-        if let s = ["lock": "lock", "pencil": "pencil", "enter": "return", "plus": "plus", "pin": "ellipsis.rectangle", "puzzle": "puzzlepiece.extension"][n] { return s }
+        // lock, browser and the rest of the VAULT set are the KEY's own now (firmware issue #168, docs/brand/menu).
+        if let s = ["pencil": "pencil", "enter": "return", "plus": "plus", "pin": "ellipsis.rectangle", "puzzle": "puzzlepiece.extension"][n] { return s }
         return nil
     }
 

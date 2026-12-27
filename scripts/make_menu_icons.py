@@ -19,6 +19,8 @@ from shapely.ops import unary_union
 from svgelements import Path, Move, Close
 
 NAMES = ["sign", "wallets", "verify", "scan", "setup", "eye", "qr", "cosigners", "forget", "usb", "book", "trash"]
+# 27 Dec 2026 (firmware issue #168): the VAULT menus and Phones, in place of the stand-ins of #165.
+NAMES += ["phone", "passkey", "password", "code", "backup", "gear", "bluetooth", "browser", "user", "limit", "lock"]
 STROKE = 1.8
 OUT = os.path.join(os.path.dirname(__file__), "..", "App", "Assets.xcassets")
 
@@ -53,10 +55,18 @@ def outline(d):
     def ring(r): return "M" + "L".join(f"{x:.2f} {y:.2f}" for x, y in list(r.coords)[:-1]) + "Z"
     return "".join(ring(p.exterior) + "".join(ring(i) for i in p.interiors) for p in polys)
 
+def one_path(file):
+    """The icon as one path. The first icons are one <path>; the VAULT ones are Lucide's own files, several
+    paths, rects, circles and lines in a group: each becomes a subpath."""
+    svg = open(file).read()
+    if svg.count("<path") == 1 and not re.search(r"<(rect|circle|line|ellipse|polyline|polygon)\b", svg):
+        return re.search(r'<path d="([^"]+)"', svg).group(1)
+    from svgelements import SVG, Shape
+    return " ".join(Path(e).d(relative=False) for e in SVG.parse(file).elements() if isinstance(e, Shape))
+
 def main(src):
     for n in NAMES:
-        svg = open(os.path.join(src, n + ".svg")).read()
-        d = re.search(r'<path d="([^"]+)"', svg).group(1)
+        d = one_path(os.path.join(src, n + ".svg"))
         asset = "Menu" + n.capitalize()
         folder = os.path.join(OUT, asset + ".imageset")
         os.makedirs(folder, exist_ok=True)

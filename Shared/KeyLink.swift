@@ -806,7 +806,7 @@ final class KeyLink: NSObject, ObservableObject {
     // Issue #83 (27 Nov): Forget all phones gives the KEY a new Bluetooth
     // address, so the iPhone's stale entry for the old one stops mattering.
     // The old text sent the owner through iPhone Settings first.
-    static let forgetOnPhone = "Your KEY no longer has this iPhone's pairing. On the KEY open Settings, then Forget phones (under Bluetooth in VAULT mode, under Network in NOSTR mode), then Pair a phone. Then tap PAIR here."
+    static let forgetOnPhone = "Your KEY no longer has this iPhone's pairing. " + KeyPhones.forgetThenPair() + " Then tap PAIR here."
     static let oldFirmware = "Your KEY needs firmware 9g or later for this. If it has it, restart the KEY."
     static let unreadable = "The KEY's reply didn't make sense. Try again."
 

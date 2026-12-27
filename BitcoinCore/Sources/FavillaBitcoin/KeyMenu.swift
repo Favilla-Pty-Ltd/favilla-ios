@@ -17,14 +17,28 @@
 public enum KeyMenu {
     public static let guided = true
 
+    /// KEY drop 11iu (firmware issue #168, 27 Dec 2026): Settings > Phones, Receive > Check an address (any
+    /// wallet, single-sig too), Wallets > Connect the app > Addresses only / Watch-only key. False: the names
+    /// KEYs have before it. Turn it on only once the owner says 11iu is on his KEY, and never let a build with
+    /// it on reach anyone whose KEY has the other menus. `KeyPhones.renamed` (Shared/KeyPhones.swift, for the
+    /// pairing sentences the AutoFill sheet also shows) is turned on with it. `KeyMenu.IU11` in the Android app.
+    public static let connect = false
+
+    /// The KEY's Check an address looks through the first 1000 addresses of each wallet (index 0 to 999).
+    public static let lastCheckedOnKey: UInt32 = 999
+    /// The last receive address of a single-sig wallet the app can send someone to the KEY to check.
+    public static func lastReceive(connect: Bool = connect) -> UInt32 { connect ? lastCheckedOnKey : lastReceiveOnKey }
+
     /// The KEY shows its key for a multisig (the first of its pages is the one to scan).
     public static var shareThisKey: String { path(guided: guided, .share) }
     /// The KEY scans the wallet the app shows, and keeps it.
     public static var addTheWallet: String { path(guided: guided, .add) }
     /// The KEY shows its single-sig account key (xpub).
-    public static var watchOnlyKey: String { path(guided: guided, .watch) }
-    /// Unchanged by #163.
-    public static let sendAddresses = "Bitcoin > Wallets > Single-sig > Send addresses"
+    public static var watchOnlyKey: String { connect ? "Bitcoin > Wallets > Connect the app > Watch-only key" : path(guided: guided, .watch) }
+    /// Unchanged by #163; renamed by 11iu.
+    public static func sendAddresses(connect: Bool = connect) -> String { connect ? "Bitcoin > Wallets > Connect the app > Addresses only" : "Bitcoin > Wallets > Single-sig > Send addresses" }
+    /// The row's own name, for a sentence.
+    public static func sendAddressesRow(connect: Bool = connect) -> String { connect ? "Connect the app > Addresses only" : "Send addresses" }
 
     /// The last single-sig receive address the KEY's own Receive page goes to (Receive #99).
     public static let lastReceiveOnKey: UInt32 = 99
@@ -36,7 +50,12 @@ public enum KeyMenu {
     /// ("Not a P2WSH address", msVerifyAddress). Nil where the KEY cannot show the address. The multisig line names no words from
     /// the KEY's answer: it reads "Yours: Receive #5" before #163 and "It matches / Receive address #5 of" with it;
     /// both show a tick, or a cross for an address that is not the wallet's.
-    public static func receiveCheck(multisig: Bool, index: UInt32) -> String? {
+    public static func receiveCheck(multisig: Bool, index: UInt32, connect: Bool = connect) -> String? {
+        // 11iu: one way for every wallet. The KEY scans the address and finds the wallet itself.
+        if connect {
+            guard index <= lastCheckedOnKey else { return nil }
+            return "Before a large payment, check this address on your KEY. On the KEY: Bitcoin > Receive > Check an address, then scan this code. The KEY should show It matches and receive address #\(index) of this wallet. If it shows Not found, do not send to it."
+        }
         if multisig {
             return "Before a large payment, check this address on your KEY. On the KEY: Bitcoin > Receive > Verify address, then scan this code. The KEY should show a tick and receive address #\(index) of this wallet. If it shows a cross, do not use the address."
         }
@@ -61,8 +80,19 @@ public enum KeyMenu {
 
     /// The steps, in the KEY's own order. The last one is where the KEY is left.
     public static func steps(_ r: Route) -> [Step] { steps(r, guided: guided) }
-    public static func steps(_ r: Route, guided: Bool) -> [Step] {
+    public static func steps(_ r: Route, guided: Bool, connect: Bool = connect) -> [Step] {
         let btc = Step("Bitcoin", "bitcoin"), wallets = Step("Wallets", "wallets"), single = Step("Single-sig", "key")
+        if connect {
+            let app = Step("Connect the app", "phone")
+            let check = [btc, Step("Receive", "receive"), Step("Check an address", "verify")]
+            switch r {
+            case .scanPrivate: return [btc, wallets, app, Step("Addresses only", "keyshield")]
+            case .scanXpub: return [btc, wallets, app, Step("Watch-only key", "eye")]
+            case .receiveMultisig, .receiveSingle: return check
+            case .multiCheck: if !guided { return check }
+            default: break
+            }
+        }
         let setup = Step("Set up multisig", "setup"), receive = Step("Receive", "receive")
         switch r {
         case .scanPrivate: return [btc, wallets, single, Step("Send addresses", "keyshield")]
@@ -78,11 +108,11 @@ public enum KeyMenu {
 
     /// What follows "Then" under the tiles, or nil. `batch` is the KEY's own label for a batch
     /// of addresses ("0 to 99"); `receive` is the KEY's number for the address, from 0.
-    public static func then(_ r: Route, batch: String = "0 to 99", receive: UInt32 = 0) -> String? {
+    public static func then(_ r: Route, batch: String = "0 to 99", receive: UInt32 = 0, connect: Bool = connect) -> String? {
         switch r {
         case .scanPrivate: return "choose " + batch
         case .receiveMultisig: return "scan this address"
-        case .receiveSingle: return "find Receive #\(receive) and compare"
+        case .receiveSingle: return connect ? "scan this address" : "find Receive #\(receive) and compare"
         case .sign: return "scan this code"
         default: return nil
         }
@@ -115,8 +145,8 @@ public enum KeyMenu {
         case .changeEntry: return [Step("CHANGE ENTRY", "pencil"), Step("Hold ENTER", "enter")]
         case .newEntry: return [Step("NEW ENTRY", "plus"), Step("Hold ENTER", "enter")]
         case .folder: return [Step("SEALED FOLDER", "lock"), Step("Press ENTER", "enter")]      // the KEY's page: SEALED FOLDER, Open it?
-        case .backup: return [Step("VAULT", "modevault"), Step("PIN in", "pin")]
-        case .computer: return [Step("Favilla button", "puzzle"), Step("Its code", "qr")]
+        case .backup: return [Step("VAULT", "lock"), Step("PIN in", "pin")]
+        case .computer: return [Step("Favilla button", "browser"), Step("Its code", "qr")]
         }
     }
     /// What follows "Then", or nil. `site` is the site the KEY's page should name.

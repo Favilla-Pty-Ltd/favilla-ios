@@ -783,9 +783,9 @@ enum AppChannel {
         case 0x06: return "Your KEY is busy with another request. Finish it on the KEY, then try again."
         case 0x07: return "The KEY couldn't read the request."
         case 0x08: return "This app isn't paired with the KEY any more. Pair it again in the Favilla app: This iPhone > PAIR THE APP."
-        case 0x0A: return "The KEY doesn't know this iPhone. On the KEY: Settings > Network > Pair a phone, then PAIR THE APP in Favilla (Settings > This iPhone)."
+        case 0x0A: return "The KEY doesn't know this iPhone. On the KEY: " + KeyPhones.pairAPhone() + ", then PAIR THE APP in Favilla (Settings > This iPhone)."
         case 0x0B: return "Pairing was refused on the KEY."
-        case 0x0C: return "The KEY already has 4 apps paired. Forget phones on the KEY (Settings > Bluetooth), then pair again."
+        case 0x0C: return "The KEY already has 4 apps paired. On the KEY: " + KeyPhones.forgetPhones() + ", then pair again."
         case 0x0E: return "The KEY couldn't save the pairing. Try again."
         default: return String(format: "The KEY refused the request (status 0x%02X).", s)
         }

@@ -899,7 +899,7 @@ struct WalletPage: View {
             }
             // A multisig is scanned on the KEY; a single-sig is found by the KEY's own number and compared
             // (the KEY counts from 0 and its page stops at Receive #99: past that the check is not offered).
-            if d.isMultisig || index <= KeyMenu.lastReceiveOnKey {
+            if (d.isMultisig && !KeyMenu.connect) || index <= KeyMenu.lastReceive() {
                 DropHeader(icon: "verify", title: "Check it on your KEY", open: checking) { checking.toggle() }
                 if checking { OnYourKey(route: d.isMultisig ? .receiveMultisig : .receiveSingle, receive: index) }
             }
@@ -1062,7 +1062,7 @@ struct AddressBook: View {
                     }
                     .background(Brand.card).clipShape(RoundedRectangle(cornerRadius: 14))
                     if listed == shown { BrandButton(title: "SHOW 30 MORE", filled: false) { shown += 30 } }
-                    else if descriptor.isAddressOnly { note("That is every \(change ? "change" : "receive") address this iPhone holds. The KEY has the rest: Send addresses, on the KEY.") }
+                    else if descriptor.isAddressOnly { note("That is every \(change ? "change" : "receive") address this iPhone holds. The KEY has the rest: \(KeyMenu.sendAddressesRow()), on the KEY.") }
                 }
                 note(change
                      ? "Change addresses are where the rest of a spent coin comes back to. The wallet picks them itself; they are listed to check against the KEY or another wallet."
@@ -1077,7 +1077,7 @@ struct AddressBook: View {
     private func rowStatus(_ i: UInt32, addr: String, sats: UInt64, isUsed: Bool, next: UInt32) -> String {
         if addr.isEmpty {
             let per: UInt32 = change ? AddressSet.changePerBatch : AddressSet.receivePerBatch
-            return "On the KEY, Send addresses: " + batchLabel(i / per)
+            return "On the KEY, " + KeyMenu.sendAddressesRow() + ": " + batchLabel(i / per)
         }
         if sats > 0 { return "\(Amount.btc(sats)) BTC here" }
         if isUsed { return "Used before, empty now" }

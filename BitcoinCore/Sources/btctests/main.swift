@@ -604,6 +604,19 @@ func vaultSpendChecks() {
 /// The KEY's menu names the app sends people to (firmware issue #164). The titles are the
 /// KEY's own rows in src/multisig_ui.inc: with #163 (branch bitcoin-menus, 741a5b39) and before it.
 func keyMenuChecks() {
+    // KEY drop 11iu (firmware issue #168): the table in the issue, row for row. Off until the owner has flashed it.
+    func iuNames(_ r: KeyMenu.Route, _ iu: Bool, guided: Bool = true) -> [String] { KeyMenu.steps(r, guided: guided, connect: iu).map { $0.name } }
+    func iuIcons(_ r: KeyMenu.Route) -> [String] { KeyMenu.steps(r, guided: true, connect: true).map { $0.icon } }
+    check(KeyMenu.connect == false, "11iu: off until the owner has flashed it")
+    check(iuNames(.scanPrivate, true) == ["Bitcoin", "Wallets", "Connect the app", "Addresses only"] && iuIcons(.scanPrivate) == ["bitcoin", "wallets", "phone", "keyshield"], "11iu: addresses only")
+    check(iuNames(.scanXpub, true) == ["Bitcoin", "Wallets", "Connect the app", "Watch-only key"] && iuIcons(.scanXpub) == ["bitcoin", "wallets", "phone", "eye"], "11iu: watch-only key")
+    check(iuNames(.receiveMultisig, true) == ["Bitcoin", "Receive", "Check an address"] && iuIcons(.receiveMultisig) == ["bitcoin", "receive", "verify"] && iuNames(.receiveSingle, true) == iuNames(.receiveMultisig, true), "11iu: check an address, for single-sig too")
+    check(KeyMenu.then(.receiveSingle, receive: 5, connect: true) == "scan this address" && KeyMenu.then(.receiveSingle, receive: 5, connect: false) == "find Receive #5 and compare", "11iu: the KEY scans a single-sig address")
+    check(iuNames(.multiShare, true) == iuNames(.multiShare, false) && iuNames(.multiCheck, true) == iuNames(.multiCheck, false) && iuNames(.multiCheck, true, guided: false) == ["Bitcoin", "Receive", "Check an address"], "11iu: set up multisig is unchanged")
+    check(iuNames(.scanPrivate, false) == ["Bitcoin", "Wallets", "Single-sig", "Send addresses"] && iuNames(.receiveSingle, false) == ["Bitcoin", "Receive"], "11iu: before it nothing moves")
+    check(KeyMenu.sendAddresses(connect: true) == "Bitcoin > Wallets > Connect the app > Addresses only" && KeyMenu.sendAddresses(connect: false) == "Bitcoin > Wallets > Single-sig > Send addresses", "11iu: send addresses, as a path")
+    let iuLine = "Before a large payment, check this address on your KEY. On the KEY: Bitcoin > Receive > Check an address, then scan this code. The KEY should show It matches and receive address #5 of this wallet. If it shows Not found, do not send to it."
+    check(KeyMenu.receiveCheck(multisig: false, index: 5, connect: true) == iuLine && KeyMenu.receiveCheck(multisig: true, index: 5, connect: true) == iuLine && KeyMenu.receiveCheck(multisig: false, index: 1000, connect: true) == nil && KeyMenu.lastReceive(connect: true) == 999 && KeyMenu.lastReceive(connect: false) == 99, "11iu: the receive line, and how far the KEY looks")
     // A login's page (firmware issue #167).
     check(KeyMenu.Login.addCodePath == ["Vault", "Codes", "Add a code", "Scan QR"] && KeyMenu.Login.addCodeSpoken == "On your KEY: Vault, then Codes, then Add a code, then Scan QR.", "login page: where the KEY scans a code")
     check(KeyMenu.Login.changeSteps(android: false) == ["Sign in on the site and open its change password page.", "Tap the new password box. Choose Favilla, then New password for this site.", "Hold ENTER on your KEY. It makes the new password and saves it."], "login page: change password, iPhone")
@@ -629,7 +642,7 @@ func keyMenuChecks() {
     check(KeyMenu.path(guided: false, .share) == "Bitcoin > Wallets > Join a multisig", "KEY menu: join a multisig, before #163")
     check(KeyMenu.path(guided: false, .add) == "Bitcoin > Wallets > Import multisig", "KEY menu: import multisig, before #163")
     check(KeyMenu.path(guided: false, .watch) == "Bitcoin > Wallets > Single-sig > Export watch-only", "KEY menu: export watch-only, before #163")
-    let all = [KeyMenu.shareThisKey, KeyMenu.addTheWallet, KeyMenu.watchOnlyKey, KeyMenu.sendAddresses]
+    let all = [KeyMenu.shareThisKey, KeyMenu.addTheWallet, KeyMenu.watchOnlyKey, KeyMenu.sendAddresses()]
     check(all.allSatisfy { !$0.lowercased().contains("cosigner") }, "KEY menu: no row is called Export cosigner key")
     check(KeyMenu.guided && KeyMenu.shareThisKey.hasSuffix("1 Share this KEY"), "KEY menu: this build names the #163 menu")
     // Checking a receive address on the KEY (#164 section 4): the app's Address 6 is the KEY's Receive #5.

@@ -1962,7 +1962,7 @@ private struct AccountSheet: View {
                                 if !old {
                                     let keys = model.passkeys(of: e).count
                                     row("globe", keys == 0 ? "Websites" : "Websites and passkeys",
-                                        KeyMenu.Login.websitesState(site: e.site, websites: max(1, e.websites?.count ?? 1), passkeys: keys)) { webOpen = true }
+                                        KeyMenu.Login.websitesState(site: e.site, websites: 1 + (e.websites?.count ?? 0), passkeys: keys)) { webOpen = true }
                                     rule
                                     row("pencil", "Edit details", "Site, username, note") { editing = true }.disabled(!model.busy.isEmpty)
                                     rule
@@ -1997,7 +1997,7 @@ private struct AccountSheet: View {
 
     /// Change password goes through the site first (the owner: the real way is through the site's account).
     private var changePage: some View {
-        let host = KeyMenu.ChangeLink.host(e.websites?.first ?? e.site)
+        let host = KeyMenu.ChangeLink.host(e.site) ?? e.websites?.first.flatMap { KeyMenu.ChangeLink.host($0) }
         return VStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {

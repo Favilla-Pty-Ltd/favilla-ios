@@ -878,12 +878,16 @@ struct WalletPage: View {
             // check it on the KEY behind a heading that opens. The warnings stay in plain view.
             let state: String = index == v.nextReceive ? "unused" : v.isSpentFrom(change: false, index: index) ? "spent from" : index < v.nextReceive ? "used before" : "ahead"
             // 11iu: the KEY scans the address for every wallet, so the code stays up while it is checked.
-            if !checking || d.isMultisig || KeyMenu.connect { QRCard(text: "bitcoin:" + addr.uppercased()).padding(.horizontal, 30) }
+            // While it is checked the code is smaller and the KEY's steps sit right under the address, so the
+            // code and where to go on the KEY are on the screen together.
+            let scanned = d.isMultisig || KeyMenu.connect
+            if !checking || scanned { QRCard(text: "bitcoin:" + addr.uppercased()).padding(.horizontal, checking ? 76 : 30) }
             VStack(spacing: 2) {
                 Text("Address \(index + 1), \(state)").font(Brand.font(15)).foregroundStyle(Brand.grey)
                 Text(addr).font(Brand.font(15, .semibold)).foregroundStyle(Brand.ink).lineLimit(2).minimumScaleFactor(0.85).multilineTextAlignment(.center).textSelection(.enabled)
             }
             .frame(maxWidth: .infinity)
+            if checking && scanned { checkOnKey(d, index) }
             HStack(spacing: 8) {
                 ChipButton(icon: "sf:doc.on.doc", title: "Copy") { UIPasteboard.general.string = addr }
                 ChipButton(icon: "sf:chevron.right", title: "Next") { receiveIndex = index + 1 }
@@ -901,10 +905,7 @@ struct WalletPage: View {
             // 11iu (firmware issue #168): the KEY scans the address and looks through the first 1000 of each
             // wallet, so the check is offered up to address index 999. Before 11iu a multisig was scanned and a
             // single-sig was found by the KEY's own number and compared, up to Receive #99.
-            if (d.isMultisig && !KeyMenu.connect) || index <= KeyMenu.lastReceive() {
-                DropHeader(icon: "verify", title: "Check it on your KEY", open: checking) { checking.toggle() }
-                if checking { OnYourKey(route: d.isMultisig ? .receiveMultisig : .receiveSingle, receive: index) }
-            }
+            if !(checking && scanned) { checkOnKey(d, index) }
         } else if let set = d.addresses {
             Panel {
                 Text("Address \(index + 1) is not on this iPhone").font(Brand.font(16, .semibold)).foregroundStyle(Brand.ink)
@@ -912,6 +913,14 @@ struct WalletPage: View {
                 Button("Scan the next batch") { batchNote = nil; fetching = true }.font(Brand.font(15, .semibold)).foregroundStyle(Brand.brass)
                 if index != v.nextReceive { Button("Back to the next unused address") { receiveIndex = nil }.font(Brand.font(15, .semibold)).foregroundStyle(Brand.brass) }
             }
+        }
+    }
+
+    /// "Check it on your KEY" and, open, the KEY's steps. Not offered past the last address the KEY can check.
+    @ViewBuilder private func checkOnKey(_ d: Descriptor, _ index: UInt32) -> some View {
+        if (d.isMultisig && !KeyMenu.connect) || index <= KeyMenu.lastReceive() {
+            DropHeader(icon: "verify", title: "Check it on your KEY", open: checking) { checking.toggle() }
+            if checking { OnYourKey(route: d.isMultisig ? .receiveMultisig : .receiveSingle, receive: index) }
         }
     }
 

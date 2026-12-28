@@ -1285,8 +1285,8 @@ struct AccountsView: View {
         let last: String = vault.info?.lastBackup.map { Calendar.current.isDateInToday($0) ? "Today" : AccountsView.day.string(from: $0) } ?? "Open"
         let n: Int = browsers.browsers.count
         return HStack(spacing: 8) {
-            quickTile("sf:lock", "Sealed folder", files == 0 ? "Empty" : files == 1 ? "1 file" : "\(files) files") { folder = true }
-            quickTile("sf:icloud.and.arrow.up", "Backup", last) { backupOpen = true }
+            quickTile("lock", "Sealed folder", files == 0 ? "Empty" : files == 1 ? "1 file" : "\(files) files") { folder = true }
+            quickTile("backup", "Backup", last) { backupOpen = true }
             quickTile("sf:desktopcomputer", "Computers", n == 0 ? "None yet" : "\(n) paired") { computersOpen = true }
         }
         .padding(.horizontal, 16)
@@ -1853,7 +1853,12 @@ private struct AccountSheet: View {
     private func row(_ icon: String, _ title: String, _ sub: String? = nil, subColor: Color = Brand.grey, danger: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 14) {
-                Image(systemName: icon).font(.system(size: 19, weight: .medium)).foregroundStyle(danger ? Brand.danger : Brand.brass).frame(width: 28)
+                // "menu:" names one of the KEY's own icons (firmware issue #168); anything else is a system symbol.
+                Group {
+                    if icon.hasPrefix("menu:") { MenuIcon(name: String(icon.dropFirst(5)), size: 22) }
+                    else { Image(systemName: icon).font(.system(size: 19, weight: .medium)) }
+                }
+                .foregroundStyle(danger ? Brand.danger : Brand.brass).frame(width: 28)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title).font(Brand.font(17, .semibold)).foregroundStyle(danger ? Brand.danger : Brand.ink).lineLimit(1).minimumScaleFactor(0.8)
                     if let sub { Text(sub).font(Brand.font(14)).foregroundStyle(subColor).lineLimit(2).minimumScaleFactor(0.85) }
@@ -1927,14 +1932,14 @@ private struct AccountSheet: View {
                             }
                             group {
                                 if e.health?.hasCode == true {
-                                    row("ellipsis.rectangle", "Get sign-in code", codeWorking ? "Press ENTER on the KEY when it shows the code" : "From the KEY") { getCode() }
+                                    row("menu:code", "Get sign-in code", codeWorking ? "Press ENTER on the KEY when it shows the code" : "From the KEY") { getCode() }
                                         .disabled(codeWorking || working)
                                 } else {
-                                    row("ellipsis.rectangle", "Add a sign-in code", "For sites with two-factor") { codeOpen = true }
+                                    row("menu:code", "Add a sign-in code", "For sites with two-factor") { codeOpen = true }
                                 }
                                 if !state.urgent {
                                     rule
-                                    row("key", "Change password", state.text, subColor: state.text == "Strong" ? Brand.good : Brand.grey) { changeOpen = true }
+                                    row("menu:password", "Change password", state.text, subColor: state.text == "Strong" ? Brand.good : Brand.grey) { changeOpen = true }
                                 }
                                 rule
                                 row("checkmark.shield", "Check for breaches",

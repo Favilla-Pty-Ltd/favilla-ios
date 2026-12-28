@@ -10,7 +10,7 @@
 // 11iu is on his KEY. `KeyMenu.pairAPhone` and `forgetPhones` in the Android app.
 
 enum KeyPhones {
-    static let renamed = false
+    static let renamed = true   // 29 Dec 2026: the owner has 11iu on his KEY
 
     static func pairAPhone(renamed: Bool = renamed) -> String { renamed ? "Settings > Phones > Pair a phone" : "Settings > Network > Pair a phone" }
     static func forgetPhones(renamed: Bool = renamed) -> String { renamed ? "Settings > Phones > Forget phones" : "Settings > Bluetooth > Forget phones" }

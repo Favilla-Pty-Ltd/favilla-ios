@@ -877,7 +877,8 @@ struct WalletPage: View {
             // The simpler page (26 Dec 2026): the code, the address on one line, three buttons, and how to
             // check it on the KEY behind a heading that opens. The warnings stay in plain view.
             let state: String = index == v.nextReceive ? "unused" : v.isSpentFrom(change: false, index: index) ? "spent from" : index < v.nextReceive ? "used before" : "ahead"
-            if !checking || d.isMultisig { QRCard(text: "bitcoin:" + addr.uppercased()).padding(.horizontal, 30) }
+            // 11iu: the KEY scans the address for every wallet, so the code stays up while it is checked.
+            if !checking || d.isMultisig || KeyMenu.connect { QRCard(text: "bitcoin:" + addr.uppercased()).padding(.horizontal, 30) }
             VStack(spacing: 2) {
                 Text("Address \(index + 1), \(state)").font(Brand.font(15)).foregroundStyle(Brand.grey)
                 Text(addr).font(Brand.font(15, .semibold)).foregroundStyle(Brand.ink).lineLimit(2).minimumScaleFactor(0.85).multilineTextAlignment(.center).textSelection(.enabled)
@@ -897,8 +898,9 @@ struct WalletPage: View {
                 Text(verbatim: "This address is more than \(WalletSync.gap) past the last one used. A payment here will not show in the balance until the ones before it are used.")
                     .font(Brand.small).foregroundStyle(Brand.danger).fixedSize(horizontal: false, vertical: true)
             }
-            // A multisig is scanned on the KEY; a single-sig is found by the KEY's own number and compared
-            // (the KEY counts from 0 and its page stops at Receive #99: past that the check is not offered).
+            // 11iu (firmware issue #168): the KEY scans the address and looks through the first 1000 of each
+            // wallet, so the check is offered up to address index 999. Before 11iu a multisig was scanned and a
+            // single-sig was found by the KEY's own number and compared, up to Receive #99.
             if (d.isMultisig && !KeyMenu.connect) || index <= KeyMenu.lastReceive() {
                 DropHeader(icon: "verify", title: "Check it on your KEY", open: checking) { checking.toggle() }
                 if checking { OnYourKey(route: d.isMultisig ? .receiveMultisig : .receiveSingle, receive: index) }

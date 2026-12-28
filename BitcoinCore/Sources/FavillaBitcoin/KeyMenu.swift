@@ -22,7 +22,7 @@ public enum KeyMenu {
     /// KEYs have before it. Turn it on only once the owner says 11iu is on his KEY, and never let a build with
     /// it on reach anyone whose KEY has the other menus. `KeyPhones.renamed` (Shared/KeyPhones.swift, for the
     /// pairing sentences the AutoFill sheet also shows) is turned on with it. `KeyMenu.IU11` in the Android app.
-    public static let connect = false
+    public static let connect = true   // 29 Dec 2026: the owner has 11iu (c04f51e6) on his KEY
 
     /// The KEY's Check an address looks through the first 1000 addresses of each wallet (index 0 to 999).
     public static let lastCheckedOnKey: UInt32 = 999
@@ -119,9 +119,9 @@ public enum KeyMenu {
     }
 
     /// The whole strip as one sentence, for VoiceOver and TalkBack.
-    public static func spoken(_ r: Route, batch: String = "0 to 99", receive: UInt32 = 0) -> String {
-        var s = "On your KEY: " + steps(r).map { $0.name }.joined(separator: ", then ")
-        if let t = then(r, batch: batch, receive: receive) { s += ". Then " + t }
+    public static func spoken(_ r: Route, batch: String = "0 to 99", receive: UInt32 = 0, connect: Bool = connect) -> String {
+        var s = "On your KEY: " + steps(r, guided: guided, connect: connect).map { $0.name }.joined(separator: ", then ")
+        if let t = then(r, batch: batch, receive: receive, connect: connect) { s += ". Then " + t }
         return s + "."
     }
 

@@ -607,7 +607,7 @@ func keyMenuChecks() {
     // KEY drop 11iu (firmware issue #168): the table in the issue, row for row. Off until the owner has flashed it.
     func iuNames(_ r: KeyMenu.Route, _ iu: Bool, guided: Bool = true) -> [String] { KeyMenu.steps(r, guided: guided, connect: iu).map { $0.name } }
     func iuIcons(_ r: KeyMenu.Route) -> [String] { KeyMenu.steps(r, guided: true, connect: true).map { $0.icon } }
-    check(KeyMenu.connect == false, "11iu: off until the owner has flashed it")
+    check(KeyMenu.connect == true, "11iu: on since the owner flashed it (29 Dec 2026)")
     check(iuNames(.scanPrivate, true) == ["Bitcoin", "Wallets", "Connect the app", "Addresses only"] && iuIcons(.scanPrivate) == ["bitcoin", "wallets", "phone", "keyshield"], "11iu: addresses only")
     check(iuNames(.scanXpub, true) == ["Bitcoin", "Wallets", "Connect the app", "Watch-only key"] && iuIcons(.scanXpub) == ["bitcoin", "wallets", "phone", "eye"], "11iu: watch-only key")
     check(iuNames(.receiveMultisig, true) == ["Bitcoin", "Receive", "Check an address"] && iuIcons(.receiveMultisig) == ["bitcoin", "receive", "verify"] && iuNames(.receiveSingle, true) == iuNames(.receiveMultisig, true), "11iu: check an address, for single-sig too")
@@ -617,6 +617,8 @@ func keyMenuChecks() {
     check(KeyMenu.sendAddresses(connect: true) == "Bitcoin > Wallets > Connect the app > Addresses only" && KeyMenu.sendAddresses(connect: false) == "Bitcoin > Wallets > Single-sig > Send addresses", "11iu: send addresses, as a path")
     let iuLine = "Before a large payment, check this address on your KEY. On the KEY: Bitcoin > Receive > Check an address, then scan this code. The KEY should show It matches and receive address #5 of this wallet. If it shows Not found, do not send to it."
     check(KeyMenu.receiveCheck(multisig: false, index: 5, connect: true) == iuLine && KeyMenu.receiveCheck(multisig: true, index: 5, connect: true) == iuLine && KeyMenu.receiveCheck(multisig: false, index: 1000, connect: true) == nil && KeyMenu.lastReceive(connect: true) == 999 && KeyMenu.lastReceive(connect: false) == 99, "11iu: the receive line, and how far the KEY looks")
+    check(KeyMenu.spoken(.receiveSingle, receive: 5, connect: true) == "On your KEY: Bitcoin, then Receive, then Check an address. Then scan this address.", "11iu: read as one sentence")
+    check(KeyMenu.watchOnlyKey == "Bitcoin > Wallets > Connect the app > Watch-only key" && KeyMenu.steps(.receiveSingle).map { $0.name } == ["Bitcoin", "Receive", "Check an address"], "11iu: what this build says")
     // A login's page (firmware issue #167).
     check(KeyMenu.Login.addCodePath == ["Vault", "Codes", "Add a code", "Scan QR"] && KeyMenu.Login.addCodeSpoken == "On your KEY: Vault, then Codes, then Add a code, then Scan QR.", "login page: where the KEY scans a code")
     check(KeyMenu.Login.changeSteps(android: false) == ["Sign in on the site and open its change password page.", "Tap the new password box. Choose Favilla, then New password for this site.", "Hold ENTER on your KEY. It makes the new password and saves it."], "login page: change password, iPhone")
@@ -645,18 +647,19 @@ func keyMenuChecks() {
     let all = [KeyMenu.shareThisKey, KeyMenu.addTheWallet, KeyMenu.watchOnlyKey, KeyMenu.sendAddresses()]
     check(all.allSatisfy { !$0.lowercased().contains("cosigner") }, "KEY menu: no row is called Export cosigner key")
     check(KeyMenu.guided && KeyMenu.shareThisKey.hasSuffix("1 Share this KEY"), "KEY menu: this build names the #163 menu")
+    // From here: the words and strips for a KEY before 11iu (connect: false); the 11iu block above holds the ones in use now.
     // Checking a receive address on the KEY (#164 section 4): the app's Address 6 is the KEY's Receive #5.
-    let single = KeyMenu.receiveCheck(multisig: false, index: 5) ?? ""
+    let single = KeyMenu.receiveCheck(multisig: false, index: 5, connect: false) ?? ""
     check(single.contains("Receive #5") && single.contains("Address 6") && !single.contains("Verify address"), "receive check: single-sig compares by the KEY's number, and is not sent to Verify address")
     check(single.contains("On the KEY: Bitcoin > Receive (then Single-sig, if it asks)"), "receive check: single-sig path")
-    check((KeyMenu.receiveCheck(multisig: false, index: 0) ?? "").contains("Address 1 here is Receive #0 there"), "receive check: the first address is Receive #0")
-    check(KeyMenu.receiveCheck(multisig: false, index: 99) != nil && KeyMenu.receiveCheck(multisig: false, index: 100) == nil, "receive check: not offered past the KEY's Receive #99")
-    let multi = KeyMenu.receiveCheck(multisig: true, index: 5) ?? ""
+    check((KeyMenu.receiveCheck(multisig: false, index: 0, connect: false) ?? "").contains("Address 1 here is Receive #0 there"), "receive check: the first address is Receive #0")
+    check(KeyMenu.receiveCheck(multisig: false, index: 99, connect: false) != nil && KeyMenu.receiveCheck(multisig: false, index: 100, connect: false) == nil, "receive check: not offered past the KEY's Receive #99")
+    let multi = KeyMenu.receiveCheck(multisig: true, index: 5, connect: false) ?? ""
     check(multi.contains("On the KEY: Bitcoin > Receive > Verify address, then scan this code") && multi.contains("a tick and receive address #5 of this wallet") && !multi.contains("Yours:"), "receive check: a multisig is scanned at Verify address")
-    check(KeyMenu.receiveCheck(multisig: true, index: 250) != nil, "receive check: a multisig is offered at any number")
+    check(KeyMenu.receiveCheck(multisig: true, index: 250, connect: false) != nil, "receive check: a multisig is offered at any number")
     // The "On your KEY" strip (#164 section 4): the table in the issue, row for row.
-    func names(_ r: KeyMenu.Route, _ g: Bool = true) -> String { KeyMenu.steps(r, guided: g).map { $0.name }.joined(separator: ">") }
-    func icons(_ r: KeyMenu.Route, _ g: Bool = true) -> String { KeyMenu.steps(r, guided: g).map { $0.icon }.joined(separator: ",") }
+    func names(_ r: KeyMenu.Route, _ g: Bool = true) -> String { KeyMenu.steps(r, guided: g, connect: false).map { $0.name }.joined(separator: ">") }
+    func icons(_ r: KeyMenu.Route, _ g: Bool = true) -> String { KeyMenu.steps(r, guided: g, connect: false).map { $0.icon }.joined(separator: ",") }
     check(names(.scanPrivate) == "Bitcoin>Wallets>Single-sig>Send addresses" && icons(.scanPrivate) == "bitcoin,wallets,key,keyshield", "strip: scan, private")
     check(names(.scanXpub) == "Bitcoin>Wallets>Single-sig>Watch-only key" && icons(.scanXpub) == "bitcoin,wallets,key,eye", "strip: scan, xpub")
     check(names(.multiShare) == "Bitcoin>Wallets>Set up multisig>1 Share this KEY" && icons(.multiShare) == "bitcoin,wallets,setup,qr", "strip: multisig, scan each KEY")
@@ -666,10 +669,10 @@ func keyMenuChecks() {
     check(names(.receiveSingle) == "Bitcoin>Receive" && icons(.receiveSingle) == "bitcoin,receive", "strip: receive on a single-sig")
     check(names(.sign) == "Bitcoin>Sign" && icons(.sign) == "bitcoin,sign", "strip: sign")
     check(KeyMenu.then(.scanPrivate) == "choose 0 to 99" && KeyMenu.then(.scanPrivate, batch: "100 to 199") == "choose 100 to 199", "strip: then choose the batch")
-    check(KeyMenu.then(.receiveSingle, receive: 5) == "find Receive #5 and compare" && KeyMenu.then(.receiveMultisig) == "scan this address" && KeyMenu.then(.sign) == "scan this code", "strip: the Then lines")
+    check(KeyMenu.then(.receiveSingle, receive: 5, connect: false) == "find Receive #5 and compare" && KeyMenu.then(.receiveMultisig) == "scan this address" && KeyMenu.then(.sign) == "scan this code", "strip: the Then lines")
     check(KeyMenu.then(.scanXpub) == nil && KeyMenu.then(.multiShare) == nil && KeyMenu.then(.multiAdd) == nil && KeyMenu.then(.multiCheck) == nil, "strip: no Then line where the table has none")
     check(names(.multiShare, false) == "Bitcoin>Wallets>Join a multisig" && names(.multiAdd, false) == "Bitcoin>Wallets>Import multisig" && names(.scanXpub, false) == "Bitcoin>Wallets>Single-sig>Export watch-only" && names(.multiCheck, false) == "Bitcoin>Receive>Verify address", "strip: the menu before #163")
-    check(KeyMenu.spoken(.receiveSingle, receive: 5) == "On your KEY: Bitcoin, then Receive. Then find Receive #5 and compare.", "strip: read as one sentence")
+    check(KeyMenu.spoken(.receiveSingle, receive: 5, connect: false) == "On your KEY: Bitcoin, then Receive. Then find Receive #5 and compare.", "strip: read as one sentence")
     check(KeyMenu.Route.allCases.allSatisfy { KeyMenu.steps($0).count >= 2 && KeyMenu.steps($0).first?.name == "Bitcoin" }, "strip: every route starts at Bitcoin")
 }
 

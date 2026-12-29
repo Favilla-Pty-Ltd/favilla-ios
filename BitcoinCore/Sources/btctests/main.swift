@@ -635,6 +635,9 @@ func keyMenuChecks() {
     check(KeyMenu.steps(.newEntry).map { $0.name } == ["NEW ENTRY", "Hold ENTER"] && KeyMenu.steps(.newEntry).map { $0.icon } == ["plus", "enter"], "vault strip: new entry")
     check(KeyMenu.steps(.folder).map { $0.name } == ["SEALED FOLDER", "Press ENTER"] && KeyMenu.then(.folder) == nil, "vault strip: sealed folder")
     check(KeyMenu.steps(.backup).map { $0.name } == ["VAULT", "PIN in"] && KeyMenu.label(.backup) == "YOUR KEY NEEDS" && KeyMenu.then(.backup) == nil, "vault strip: backup")
+    // VAULT is the Favilla vault symbol, never a padlock (firmware issue #173).
+    check(KeyMenu.steps(.folder).map { $0.icon } == ["modevault", "enter"] && KeyMenu.steps(.backup).map { $0.icon } == ["modevault", "pin"], "vault strip: VAULT is the vault symbol")
+    check(![KeyMenu.Prompt.changeEntry, .newEntry, .folder, .backup, .computer].contains { KeyMenu.steps($0).contains { $0.icon == "lock" } }, "vault strip: no padlock for a step")
     check(KeyMenu.steps(.computer).map { $0.name } == ["Favilla button", "Its code"] && KeyMenu.label(.computer) == "ON THE COMPUTER", "vault strip: the computer")
     check(KeyMenu.then(.changeEntry, site: "example-bank.com") == "check it shows example-bank.com" && KeyMenu.then(.newEntry) == "check the site it shows", "vault strip: the site is named")
     check(KeyMenu.spoken(.changeEntry, site: "a.com") == "On your KEY: CHANGE ENTRY, then Hold ENTER. Then check it shows a.com.", "vault strip: spoken")

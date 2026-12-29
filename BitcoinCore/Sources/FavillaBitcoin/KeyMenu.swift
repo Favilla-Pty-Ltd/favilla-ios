@@ -144,8 +144,10 @@ public enum KeyMenu {
         switch p {
         case .changeEntry: return [Step("CHANGE ENTRY", "pencil"), Step("Hold ENTER", "enter")]
         case .newEntry: return [Step("NEW ENTRY", "plus"), Step("Hold ENTER", "enter")]
-        case .folder: return [Step("SEALED FOLDER", "lock"), Step("Press ENTER", "enter")]      // the KEY's page: SEALED FOLDER, Open it?
-        case .backup: return [Step("VAULT", "lock"), Step("PIN in", "pin")]
+        case .folder: return [Step("SEALED FOLDER", "modevault"), Step("Press ENTER", "enter")]      // the KEY's page: SEALED FOLDER, Open it?
+        // VAULT itself is the Favilla vault symbol, never a padlock (firmware issue #173, KEY 11jb): the
+        // padlock is kept for what is locked or sealed. The Sealed folder page comes up in VAULT, so its step too.
+        case .backup: return [Step("VAULT", "modevault"), Step("PIN in", "pin")]
         case .computer: return [Step("Favilla button", "browser"), Step("Its code", "qr")]
         }
     }

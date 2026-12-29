@@ -607,7 +607,7 @@ func keyMenuChecks() {
     // Bringing passwords over (firmware issue #177): the same words in both apps.
     do {
         typealias I = KeyMenu.Import
-        check(I.title == "Bring your passwords" && I.line == "Straight from the password app you use now. No files." && I.notNow == "Not now" && I.fromApp == "From another app" && I.fromFile == "From a file" && I.fileLine == "A CSV export, if the other app has no direct way", "import: the page")
+        check(I.title == "Bring your passwords" && I.line == "Straight from the password app you use now. No files." && I.notNow == "Not now" && I.fromApp == "From another app" && I.fromFile == "From a file" && I.fileLine == "A CSV export from the other app", "import: the page")
         check(I.needVault == "First put your KEY in VAULT, with its PIN in." && I.passkeys == "Passkeys do not come across. Your KEY makes its own: sign in with the password, then add a new passkey on the site.", "import: said first")
         check(I.stillThere == "Your passwords are still in the old app. Check a few on your KEY and make a vault backup before you delete them there." && I.fileStill == "The file still has every password in it. Delete it." && I.noApp == "No app on this phone offers its passwords this way. Use a file instead.", "import: the end")
         check(I.iphoneSteps == ["Open Passwords", "Tap the three dots", "Export Data to Another App", "Choose Favilla"] && I.iphoneOthers == "1Password, Bitwarden and Chrome have their own export: look for Export in their settings.", "import: the iPhone's steps")

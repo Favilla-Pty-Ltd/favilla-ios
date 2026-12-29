@@ -394,7 +394,10 @@ final class AccountsModel: ObservableObject, VaultHost {
     /// The list: from this iPhone's copy when the KEY says nothing changed
     /// (LIST_STATE, 11gm), else LIST with health, all pages.
     func load() {
-        if Demo.mode != nil { entries = Demo.mode == "vault-empty" ? [] : Demo.accounts; passkeySites = Demo.passkeySites; passkeys = Demo.passkeys; listRead = true; countDups(); return }
+        if Demo.mode != nil {
+            let empty = Demo.mode == "vault-empty"      // sample run: a new owner's vault
+            entries = empty ? [] : Demo.accounts; passkeySites = empty ? [] : Demo.passkeySites; passkeys = empty ? [] : Demo.passkeys; listRead = true; countDups(); return
+        }
         guard busy.isEmpty else { return }
         busy = "Reading the KEY's list…"
         status = ""

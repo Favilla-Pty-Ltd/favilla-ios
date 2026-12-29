@@ -174,7 +174,7 @@ public enum KeyMenu {
         public static let notNow = "Not now"
         public static let fromApp = "From another app"
         public static let fromFile = "From a file"
-        public static let fileLine = "A CSV export, if the other app has no direct way"
+        public static let fileLine = "A CSV export from the other app"
         /// Said first, before the owner exports anything.
         public static let needVault = "First put your KEY in VAULT, with its PIN in."
         public static let passkeys = "Passkeys do not come across. Your KEY makes its own: sign in with the password, then add a new passkey on the site."

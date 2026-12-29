@@ -228,6 +228,7 @@ struct ImportFlowView: View {
             }
             Text(KeyMenu.Import.stillThere).font(Brand.body).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true)
         }
+        let passkeySites = Demo.mode == "vault-import-done" ? ["github.example", "bank.example"] : self.passkeySites      // sample run: made-up sites
         if !passkeySites.isEmpty {
             card {
                 Text(KeyMenu.Import.passkeySites(passkeySites.count)).font(Brand.font(17, .semibold)).foregroundStyle(Brand.ink)

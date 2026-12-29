@@ -8,17 +8,22 @@
 // token; ASCredentialImportManager turns the token into the exported data,
 // decrypted by iOS, in this process's memory.
 //
-// What happens to it: only the password logins go on, through the KEY's
-// import window over the app channel in VAULT mode (KEY 11bf, issue #36;
-// ImportFlowView): duplicates of what the KEY lists are skipped, the KEY asks
-// for the passkey PIN once and seals each one, marked "imported". Nothing is
+// What happens to it: the logins and their one-time codes go on, through the
+// KEY's import window over the app channel in VAULT mode (KEY 11bf, issue #36;
+// ImportFlowView): a login is IMPORT_ITEM kind 0x01 and a code kind 0x02 under
+// the same site string, so the code joins its login (firmware issue #177,
+// 30 Dec 2026). Duplicates of what the KEY lists are skipped, the KEY asks for
+// the passkey PIN once and seals each one, marked "imported". Nothing is
 // written on the phone; the logins are dropped when the sheet goes.
 //
-// Not imported, and said so on the summary: passkeys (CXF carries the private
-// key; the KEY's passkeys are derived in its G0 from the words, and there is
-// no path to load a foreign key), one-time codes (no KEY endpoint yet; the KEY
-// takes them from the site's setup QR), and everything else (cards, notes,
-// Wi-Fi, identities).
+// Not imported, and said so: passkeys (CXF carries the private key; the KEY's
+// passkeys are derived in its G0 from the words, and there is no path to load
+// a foreign key; their sites are listed at the end so new ones can be made),
+// and everything else (cards, notes, Wi-Fi, identities).
+//
+// The reading is VaultImport.gather (Shared/VaultImport.swift), the same rules
+// as the Android app's and held to the same vector: this file only turns
+// Apple's types into VaultImport.CxfItem.
 
 import AuthenticationServices
 import Foundation
@@ -47,17 +52,20 @@ final class CredentialImport: ObservableObject {
 
     struct Summary {
         var from: String             // the exporting app's name
-        var logins: Int
+        var logins: Int              // rows with a password
         var noPassword: Int          // password items with an empty password
         var passkeys: Int
-        var codes: Int               // TOTP
+        var codes: Int               // one-time codes that come across
         var other: Int               // cards, notes, Wi-Fi, identities...
         var error: String?
+        var passkeySites: [String] = []
     }
 
     @Published var summary: Summary?
     @Published private(set) var busy = false
-    private var logins: [Login] = []
+    private var held: [VaultImport.Row] = []
+    /// The sites that had a passkey in the last hand-over, for the end of the import. Site names only.
+    private(set) var passkeySites: [String] = []
 
     /// The launch activity: fetch the export and summarise it for the sheet.
     func handle(_ activity: NSUserActivity) {
@@ -76,10 +84,13 @@ final class CredentialImport: ObservableObject {
             defer { busy = false }
             do {
                 let data = try await ASCredentialImportManager().importCredentials(token: token)
-                let (list, s) = CredentialImport.convert(data)
-                logins = list
+                let g = CredentialImport.convert(data)
+                held = g.rows
+                passkeySites = g.passkeySites
+                let s = Summary(from: g.exporter, logins: g.rows.filter { !$0.pass.isEmpty }.count, noPassword: g.noPassword, passkeys: g.passkeys,
+                                codes: g.rows.filter { !$0.otp.isEmpty }.count, other: g.other, passkeySites: g.passkeySites)
                 summary = s
-                Bunker.log("import: \(s.logins) logins from \(s.from), \(s.passkeys) passkeys, \(s.codes) codes, \(s.other) other not imported")
+                Bunker.log("import: \(s.logins) logins and \(s.codes) codes from \(s.from); \(s.passkeys) passkeys and \(s.other) other not imported")
             } catch {
                 summary = Summary(from: "", logins: 0, noPassword: 0, passkeys: 0, codes: 0, other: 0, error: "The other app's export couldn't be read: \(error.localizedDescription)")
                 Bunker.log("import: failed: \(error.localizedDescription)")
@@ -87,54 +98,46 @@ final class CredentialImport: ObservableObject {
         }
     }
 
-    /// CXF accounts > items > credentials. One login per item that has a
-    /// basic-auth credential with a password; the item's title and first URL
-    /// name the site (the PWA's normSite picks the host), its note credentials
-    /// go in the note.
+    /// CXF accounts > items > credentials, as Apple's types, into the shared
+    /// reading (VaultImport.gather): one row per item with a login or a code.
     @available(iOS 26, *)
-    static func convert(_ data: ASExportedCredentialData) -> ([Login], Summary) {
-        var out: [Login] = []
-        var s = Summary(from: data.exporterDisplayName, logins: 0, noPassword: 0, passkeys: 0, codes: 0, other: 0)
+    static func convert(_ data: ASExportedCredentialData) -> VaultImport.Gathered {
+        var items: [VaultImport.CxfItem] = []
         for account in data.accounts {
             for item in account.items {
-                var user = "", pass = "", notes: [String] = []
-                var hasAuth = false, hasOther = false
+                var creds: [VaultImport.CxfCred] = []
                 for c in item.credentials {
                     switch c {
                     case .basicAuthentication(let a):
-                        hasAuth = true
-                        if user.isEmpty, let u = a.userName?.value { user = u }
-                        if pass.isEmpty, let p = a.password?.value { pass = p }
-                    case .passkey: s.passkeys += 1
-                    case .totp: s.codes += 1
+                        creds.append(.basic(user: a.userName?.value ?? "", pass: a.password?.value ?? ""))
+                    case .totp(let t):
+                        // The algorithm by its name ("sha1", "sha256", "sha512"): anything but SHA-1 is refused by the planner, in words.
+                        let name = String(describing: t.algorithm).lowercased()
+                        let alg = name.contains("512") ? "SHA512" : name.contains("256") ? "SHA256" : name.contains("sha1") ? "SHA1" : name.uppercased()
+                        creds.append(.totp(secret: VaultImport.base32Text(t.secret), digits: Int(t.digits), period: Int(t.period), algorithm: alg, user: t.userName ?? ""))
+                    case .passkey(let p):
+                        creds.append(.passkey(rpId: p.relyingPartyIdentifier))      // the site's name only: the key is never read
                     case .note(let n):
-                        let t = n.content.value.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !t.isEmpty { notes.append(t) }
-                    default: hasOther = true
+                        creds.append(.note(n.content.value))
+                    default:
+                        creds.append(.other)
                     }
                 }
-                if hasAuth {
-                    if pass.isEmpty { s.noPassword += 1; continue }
-                    if let sub = item.subtitle?.trimmingCharacters(in: .whitespacesAndNewlines), !sub.isEmpty, sub != user { notes.insert(sub, at: 0) }
-                    out.append(Login(title: item.title, url: item.scope?.urls.first?.absoluteString ?? "", user: user, pass: pass, note: notes.joined(separator: "\n")))
-                    s.logins += 1
-                } else if hasOther || notes.count == item.credentials.count {
-                    s.other += 1     // a card, a secure note, Wi-Fi...: no login here
-                }
+                items.append(VaultImport.CxfItem(title: item.title, subtitle: item.subtitle ?? "", urls: item.scope?.urls.map { $0.absoluteString } ?? [], creds: creds))
             }
         }
-        return (out, s)
+        return VaultImport.gather(exporter: data.exporterDisplayName, items: items)
     }
 
-    /// The logins as import rows (VaultImport), for the KEY's window.
+    /// The rows for the KEY's window.
     func rows() -> (source: String, rows: [VaultImport.Row]) {
-        (summary?.from.isEmpty == false ? summary!.from : "another app",
-         logins.map { VaultImport.Row(url: $0.url, name: $0.title, user: $0.user, pass: $0.pass, note: $0.note) })
+        (summary?.from.isEmpty == false ? summary!.from : "another app", held)
     }
 
     /// IMPORT: the logins go to the Nostr client's Passwords page, and this
     /// side forgets them. (Before KEY 11bf; kept for the Wi-Fi route.)
     func send() {
+        let logins = held.filter { !$0.pass.isEmpty }.map { Login(title: $0.name, url: $0.url, user: $0.user, pass: $0.pass, note: $0.note) }
         guard !logins.isEmpty, let d = try? JSONEncoder().encode(logins), let json = String(data: d, encoding: .utf8) else { discard(); return }
         let from = summary?.from ?? ""
         let note = CredentialImport.leftOut(summary)
@@ -145,7 +148,7 @@ final class CredentialImport: ObservableObject {
     /// Drop the copy held here. (Swift strings are values: this releases the
     /// buffers; nothing was written to disk.)
     func discard() {
-        logins.removeAll(keepingCapacity: false)
+        held.removeAll(keepingCapacity: false)
         summary = nil
     }
 
@@ -153,8 +156,7 @@ final class CredentialImport: ObservableObject {
     static func leftOut(_ s: Summary?) -> String {
         guard let s else { return "" }
         var parts: [String] = []
-        if s.passkeys > 0 { parts.append("\(s.passkeys) passkey\(s.passkeys == 1 ? "" : "s") not imported: create new ones on those sites with your KEY") }
-        if s.codes > 0 { parts.append("\(s.codes) one-time code\(s.codes == 1 ? "" : "s") not imported from this hand-over: a CSV export from that manager brings codes, or add them on the KEY from each site's setup QR") }
+        if s.passkeys > 0 { parts.append("\(s.passkeys) passkey\(s.passkeys == 1 ? "" : "s") not imported") }
         if s.noPassword > 0 { parts.append("\(s.noPassword) with no password skipped") }
         if s.other > 0 { parts.append("\(s.other) other item\(s.other == 1 ? "" : "s") (cards, notes, Wi-Fi) not imported") }
         return parts.joined(separator: ". ")
@@ -167,13 +169,14 @@ struct CredentialImportSheet: View {
     @ObservedObject var model = CredentialImport.shared
     @StateObject private var accounts = AccountsModel()
     @State private var flow: (source: String, rows: [VaultImport.Row])?
+    @State private var sites: [String] = []
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
             if let f = flow {
-                ImportFlowView(model: accounts, preset: f) { flow = nil; accounts.close(); dismiss() }
-                    .navigationTitle("Import passwords")
+                ImportFlowView(model: accounts, preset: f, passkeySites: sites) { flow = nil; accounts.close(); dismiss() }
+                    .navigationTitle(KeyMenu.Import.title)
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbarBackground(Brand.bg, for: .navigationBar)
             } else {
@@ -200,6 +203,9 @@ struct CredentialImportSheet: View {
                                     Text("\(s.logins)").font(Brand.font(34, .bold)).monospacedDigit().foregroundStyle(Brand.ink)
                                     Text(s.logins == 1 ? "login" : "logins").font(Brand.body).foregroundStyle(Brand.grey)
                                 }
+                                if s.codes > 0 {
+                                    Text("and \(s.codes) sign-in code\(s.codes == 1 ? "" : "s")").font(Brand.body).foregroundStyle(Brand.ink)
+                                }
                                 Text("from " + (s.from.isEmpty ? "another app" : s.from) + ", held in Favilla's memory only")
                                     .font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
                             }
@@ -210,13 +216,16 @@ struct CredentialImportSheet: View {
                                     ForEach(left.components(separatedBy: ". "), id: \.self) { line in
                                         Text("• " + line).font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
                                     }
-                                    Text("Passkeys made on the KEY are derived from its words, so they are restorable; one brought in from another manager would not be. Create new ones on those sites once the password is on the KEY.")
-                                        .font(Brand.small).foregroundStyle(Brand.faint).fixedSize(horizontal: false, vertical: true)
+                                    if s.passkeys > 0 {
+                                        Text(KeyMenu.Import.passkeys)
+                                            .font(Brand.small).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true)
+                                    }
                                 }
                             }
-                            if s.logins > 0 {
+                            if s.logins + s.codes > 0 {
                                 VStack(alignment: .leading, spacing: 12) {
-                                    BrandButton(title: "NEXT") { flow = model.rows(); model.discard() }
+                                    OnYourKey(prompt: .backup)
+                                    BrandButton(title: "NEXT") { sites = model.passkeySites; flow = model.rows(); model.discard() }
                                     Text("Next: the KEY's list is read so nothing is added twice, then the KEY asks for your passkey PIN and saves each one, marked imported. The KEY must be in VAULT mode. Nothing is written on this iPhone.")
                                         .font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
                                 }
@@ -233,7 +242,7 @@ struct CredentialImportSheet: View {
                 .padding(20)
             }
             .background(Brand.bg.ignoresSafeArea())
-            .navigationTitle("Import passwords")
+            .navigationTitle(KeyMenu.Import.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(Brand.bg, for: .navigationBar)
     }

@@ -2,10 +2,14 @@
 // (KEY 11bf, firmware issue #36, 16 Nov 2026). The reading is in
 // Shared/VaultImport.swift, the KEY's window in AccountsModel.runImport.
 //
-// One sheet, four steps: choose the export (a CSV file, or the iOS 26
-// hand-over from Apple Passwords), see what goes on and what is skipped and
-// why, type the passkey PIN on the KEY, watch the count. Nothing is written
-// on the phone: the file is read into memory and dropped when the sheet goes.
+// One sheet (firmware issue #177, 30 Dec 2026: "Bring your passwords"): what
+// the KEY needs is said first and the KEY's list is read before anything is
+// chosen; then the direct way from another app (Apple makes the old app start
+// it, so the page shows the steps) or, second, a CSV file; then the numbers
+// (how many go, how many are there already, how many do not fit), the passkey
+// PIN on the KEY, the count, and at the end what is still in the old app.
+// Nothing is written on the phone: the file is read into memory and dropped
+// when the sheet goes.
 
 import SwiftUI
 import UniformTypeIdentifiers
@@ -14,6 +18,8 @@ struct ImportFlowView: View {
     @ObservedObject var model: AccountsModel
     /// Rows already in hand (the iOS 26 hand-over); nil: choose a file.
     var preset: (source: String, rows: [VaultImport.Row])?
+    /// The sites that had a passkey in the hand-over: listed at the end, each with a way to open it.
+    var passkeySites: [String] = []
     var onClose: () -> Void
 
     @State private var rows: [VaultImport.Row] = []
@@ -43,6 +49,17 @@ struct ImportFlowView: View {
         .onAppear {
             model.importPhase = .idle
             if let p = preset { source = p.source; rows = p.rows }
+            if let d = Demo.mode, d.hasPrefix("vault-import-") {
+                // Sample runs: the numbers before sending, and the end. Made-up logins.
+                source = "Old Manager"
+                rows = [VaultImport.Row(url: "https://github.example/login", name: "GitHub", user: "you", pass: "sample-password-1", otp: "otpauth://totp/you?secret=JBSWY3DPEHPK3PXP"),
+                        VaultImport.Row(url: "https://bank.example", name: "Bank", user: "you@example.com", pass: "sample-password-2", note: "Joint account"),
+                        VaultImport.Row(url: "https://mail.example.com", name: "Mail", user: "you@example.com", pass: "sample-password-3"),
+                        VaultImport.Row(url: "https://travel.example", name: "Travel", user: "you", pass: "sample-password-4"),
+                        VaultImport.Row(url: "https://old.example", name: "Old forum", user: "you", pass: "p\u{7}")]
+                listReady = true
+                if d == "vault-import-done" { model.importPhase = .finished(saved: 4, kept: [], failed: [], note: "") }
+            }
             if model.entries.isEmpty && model.busy.isEmpty { model.load() } else if model.busy.isEmpty { listReady = true }
             replan()
         }
@@ -60,29 +77,52 @@ struct ImportFlowView: View {
     // MARK: Steps
 
     @ViewBuilder private var chooseOrPlan: some View {
-        Text("Import from another manager").font(Brand.font(20, .semibold)).foregroundStyle(Brand.ink)
-        if rows.isEmpty {
-            card {
-                Text("Choose the export file").font(Brand.font(17, .semibold)).foregroundStyle(Brand.ink)
-                Text("A CSV export from 1Password, Bitwarden, Apple Passwords, Chrome, Edge, Firefox or KeePassXC. One-time codes in it (otpauth) come across too.")
-                    .font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
-                BrandButton(title: "CHOOSE FILE") { picking = true }
-                if !readError.isEmpty { Text(readError).font(Brand.small).foregroundStyle(Brand.danger).fixedSize(horizontal: false, vertical: true) }
-                Text("The file is read into this app's memory only. Delete the export from Files when the import is done: it holds every password in plain text.")
-                    .font(Brand.small).foregroundStyle(Brand.faint).fixedSize(horizontal: false, vertical: true)
-            }
-        } else if !listReady {
+        Text(KeyMenu.Import.title).font(Brand.font(24, .bold)).foregroundStyle(Brand.ink)
+        if !listReady {
+            // What the KEY needs comes first, before the owner exports anything.
+            OnYourKey(prompt: .backup)
             card {
                 Text("Reading what's on the KEY…").font(Brand.font(17, .semibold)).foregroundStyle(Brand.ink)
                 Text("So nothing already there is added twice.").font(Brand.small).foregroundStyle(Brand.grey)
                 ProgressView().tint(Brand.brass)
             }
         } else if model.entries.isEmpty && !model.status.isEmpty {
+            OnYourKey(prompt: .backup)
             card {
-                Text("Import works in VAULT mode").font(Brand.font(17, .semibold)).foregroundStyle(Brand.ink)
+                Text(KeyMenu.Import.needVault).font(Brand.font(17, .semibold)).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true)
                 Text(model.status).font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
                 BrandButton(title: "TRY AGAIN", filled: false) { listReady = false; model.load() }
             }
+        } else if rows.isEmpty {
+            Text(KeyMenu.Import.line).font(Brand.font(15)).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true).padding(.top, -12)
+            card {
+                Text(KeyMenu.Import.fromApp).font(Brand.font(17, .semibold)).foregroundStyle(Brand.ink)
+                ForEach(Array(KeyMenu.Import.iphoneSteps.enumerated()), id: \.offset) { i, step in
+                    HStack(spacing: 12) {
+                        Text("\(i + 1)").font(Brand.font(13, .bold)).foregroundStyle(Brand.bg)
+                            .frame(width: 24, height: 24).background(Brand.brass).clipShape(Circle())
+                        Group {
+                            if i == 3 { EmberMark(size: 18) } else { Image(systemName: ["key.fill", "ellipsis.circle", "square.and.arrow.up"][i]).font(.system(size: 17, weight: .medium)).foregroundStyle(Brand.ink) }
+                        }
+                        .frame(width: 26)
+                        Text(step).font(Brand.font(16)).foregroundStyle(Brand.ink)
+                        Spacer(minLength: 0)
+                    }
+                    .frame(minHeight: 30)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("Step \(i + 1). \(step)")
+                }
+                Text(KeyMenu.Import.appLine(android: false)).font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
+                Text(KeyMenu.Import.iphoneOthers).font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
+            }
+            card {
+                Text(KeyMenu.Import.fromFile).font(Brand.font(17, .semibold)).foregroundStyle(Brand.ink)
+                Text(KeyMenu.Import.fileLine + ": 1Password, Bitwarden, Apple Passwords, Chrome, Edge, Firefox or KeePassXC. Sign-in codes in it come across too.")
+                    .font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
+                BrandButton(title: "CHOOSE FILE", filled: false) { picking = true }
+                if !readError.isEmpty { Text(readError).font(Brand.small).foregroundStyle(Brand.danger).fixedSize(horizontal: false, vertical: true) }
+            }
+            Text(KeyMenu.Import.passkeys).font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
         } else if let p = plan {
             planCards(p)
         }
@@ -94,8 +134,11 @@ struct ImportFlowView: View {
                 Text("\(p.items.count)").font(Brand.font(34, .bold)).monospacedDigit().foregroundStyle(Brand.ink)
                 Text("to import").font(Brand.body).foregroundStyle(Brand.grey)
             }
-            Text("\(p.passwords) password\(p.passwords == 1 ? "" : "s"), \(p.codes) one-time code\(p.codes == 1 ? "" : "s"), from \(p.source)")
-                .font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
+            // Before anything is sent: how many go, how many are there already, how many do not fit.
+            let k = p.counts
+            Text(KeyMenu.Import.summary(passwords: k.passwords, codes: k.codes, already: k.already, noFit: k.noFit, noRoom: k.noRoom))
+                .font(Brand.body).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true)
+            Text("From \(p.source)").font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
             if p.cutNotes > 0 {
                 Text("\(p.cutNotes) note\(p.cutNotes == 1 ? " was" : "s were") shortened to fit the KEY.").font(Brand.small).foregroundStyle(Brand.faint)
             }
@@ -104,7 +147,7 @@ struct ImportFlowView: View {
             card {
                 Button { showSkipped.toggle() } label: {
                     HStack {
-                        Text("\(p.skipped.count) skipped").font(Brand.font(17, .semibold)).foregroundStyle(Brand.ink)
+                        Text("\(p.skipped.count) not coming").font(Brand.font(17, .semibold)).foregroundStyle(Brand.ink)
                         Spacer()
                         Image(systemName: showSkipped ? "chevron.up" : "chevron.down").font(.system(size: 13, weight: .semibold)).foregroundStyle(Brand.grey)
                     }
@@ -176,8 +219,35 @@ struct ImportFlowView: View {
                 Text("\(failed.count) failed").font(Brand.font(17, .semibold)).foregroundStyle(Brand.danger)
                 itemList(failed)
             }
-            Text("Delete the export file from Files now: it holds your passwords in plain text.")
-                .font(Brand.small).foregroundStyle(Brand.faint).fixedSize(horizontal: false, vertical: true)
+        }
+        // The old copies are still out there: said plainly, with what to do first.
+        card {
+            if preset == nil {
+                Text(KeyMenu.Import.fileStill).font(Brand.font(17, .semibold)).foregroundStyle(Brand.danger).fixedSize(horizontal: false, vertical: true)
+                Text("It holds them in plain text. Delete it in the Files app, then empty Recently Deleted.").font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
+            }
+            Text(KeyMenu.Import.stillThere).font(Brand.body).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true)
+        }
+        if !passkeySites.isEmpty {
+            card {
+                Text(KeyMenu.Import.passkeySites(passkeySites.count)).font(Brand.font(17, .semibold)).foregroundStyle(Brand.ink)
+                Text(KeyMenu.Import.passkeys).font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
+                ForEach(Array(passkeySites.prefix(100).enumerated()), id: \.offset) { _, site in
+                    if let url = URL(string: "https://" + site), url.host != nil {
+                        Link(destination: url) {
+                            HStack {
+                                Text(site).font(Brand.font(16)).foregroundStyle(Brand.ink).lineLimit(1)
+                                Spacer(minLength: 8)
+                                Image(systemName: "arrow.up.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(Brand.brass)
+                            }
+                            .frame(minHeight: 44)
+                        }
+                        .accessibilityLabel("Open \(site)")
+                    } else {
+                        Text(site).font(Brand.font(16)).foregroundStyle(Brand.ink).lineLimit(1).frame(minHeight: 44)
+                    }
+                }
+            }
         }
         BrandButton(title: "DONE") { model.importPhase = .idle; onClose() }
     }

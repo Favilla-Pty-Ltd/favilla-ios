@@ -31,6 +31,8 @@ final class AccountsModel: ObservableObject, VaultHost {
     /// While the list is being read: entries in hand, and the KEY's total (issue #59).
     @Published private(set) var reading: (got: Int, total: Int)?
     @Published private(set) var status = ""
+    /// The KEY's list has been read in this sitting (so an empty list means an empty vault).
+    @Published private(set) var listRead = false
     @Published private(set) var oldFirmware = false
     @Published private(set) var listOff = false     // codes on the KEY, but the keyboard list is off: iOS can't offer them
     @Published private(set) var log: [String] = []
@@ -392,7 +394,7 @@ final class AccountsModel: ObservableObject, VaultHost {
     /// The list: from this iPhone's copy when the KEY says nothing changed
     /// (LIST_STATE, 11gm), else LIST with health, all pages.
     func load() {
-        if Demo.mode != nil { entries = Demo.accounts; passkeySites = Demo.passkeySites; passkeys = Demo.passkeys; countDups(); return }
+        if Demo.mode != nil { entries = Demo.mode == "vault-empty" ? [] : Demo.accounts; passkeySites = Demo.passkeySites; passkeys = Demo.passkeys; listRead = true; countDups(); return }
         guard busy.isEmpty else { return }
         busy = "Reading the KEY's list…"
         status = ""
@@ -426,6 +428,7 @@ final class AccountsModel: ObservableObject, VaultHost {
                             let dated = !cached.contains { !$0.passkey && $0.id != nil && !$0.sited }   // 11ht: and the websites
                             if kept.state == d, dated || AccountsModel.askedDated {
                                 show(cached, keyboard: false)
+                                listRead = true
                                 memState = d
                                 note("list: \(entries.count) accounts, unchanged on the KEY")
                                 await ListCache.rewrap(s, kept, key: opened.key)
@@ -459,6 +462,7 @@ final class AccountsModel: ObservableObject, VaultHost {
                     start += page.entries.count
                 }
                 show(got, keyboard: true)
+                listRead = true
                 note("list: \(entries.count) accounts" + (oldFirmware ? " (no health: KEY before 11s)" : ""))
                 if let now { memState = now; await ListCache.store(s, pages: raw, state: now) }
             } catch {
@@ -1091,6 +1095,8 @@ struct AccountsView: View {
     @State private var dropOld: AppChannel.ListEntry?
     @State private var dropNote = ""
     @State private var importing = false
+    /// The owner said "Not now" to "Bring your passwords" on an empty vault (firmware issue #177).
+    @AppStorage("importOfferPutAway") private var importOfferAway = false
     @State private var folder = Demo.mode?.hasPrefix("vault-folder") == true    // the sealed folder (3 Dec)
     @State private var linking = Demo.mode?.hasPrefix("vault-link") == true     // the browser link (firmware issue #136)
     @State private var voice = false
@@ -1159,6 +1165,21 @@ struct AccountsView: View {
                             chip("Has a code", nil, .code)
                             if scope == .dups { chip("Different passwords", m.dupIds.isEmpty ? nil : m.dupIds.count, .dups) }
                         }
+                        .padding(.horizontal, 16)
+                    }
+                    // A new owner's first job (firmware issue #177): offered where the vault is empty, with "Not now".
+                    if m.listRead, m.entries.isEmpty, !selecting, !importOfferAway {
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(KeyMenu.Import.title).font(Brand.font(20, .semibold)).foregroundStyle(Brand.ink)
+                            Text(KeyMenu.Import.line).font(Brand.font(15)).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true).padding(.top, 4).padding(.bottom, 14)
+                            BrandButton(title: KeyMenu.Import.title.uppercased()) { importing = true }
+                            Button { importOfferAway = true } label: {
+                                Text(KeyMenu.Import.notNow).font(Brand.font(15, .semibold)).foregroundStyle(Brand.grey).frame(maxWidth: .infinity, minHeight: 48)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(18)
+                        .background(Brand.card).clipShape(RoundedRectangle(cornerRadius: 16))
                         .padding(.horizontal, 16)
                     }
                     LazyVStack(spacing: 0) {
@@ -1235,7 +1256,7 @@ struct AccountsView: View {
                 if d == "vault-sheet", let e = m.entries.first(where: { urgent($0) && $0.health?.hasCode != true }) ?? m.entries.first { picked = PickedAccount(e: e) }
                 if d == "vault-sheet-ok", let e = m.entries.first(where: { !urgent($0) && $0.health?.hasCode == true }) ?? m.entries.first(where: { !urgent($0) }) { picked = PickedAccount(e: e) }
                 if d == "vault-add" { adding = true }
-                if d == "vault-import" { importing = true }
+                if d.hasPrefix("vault-import") { importing = true }
                 if d == "vault-voice" || d == "vault-voice-key" { voice = true }
             }
             .task {
@@ -1319,7 +1340,7 @@ struct AccountsView: View {
             Text("Add or sign in").font(Brand.font(22, .bold)).foregroundStyle(Brand.ink).padding(.bottom, 8)
             SimpleRow(icon: "sf:plus", title: "New account", subtitle: "Save a login on your KEY", big: false, action: go { adding = true })
             SimpleRow(icon: "sf:desktopcomputer", title: "Sign in on a computer", subtitle: "Scan the browser's code", big: false, action: go { linking = true })
-            SimpleRow(icon: "sf:square.and.arrow.down", title: "Import", subtitle: "From another password manager", big: false, action: go { importing = true })
+            SimpleRow(icon: "sf:square.and.arrow.down", title: KeyMenu.Import.title, subtitle: "From another password app", big: false, action: go { importing = true })
             DropHeader(icon: "sf:ellipsis", title: "More", open: more) { plusMore.toggle() }
             if more {
                 SimpleRow(icon: "qr", title: "Setup key to QR", subtitle: "For a code the site shows as words", big: false, action: go { qr = SetupKeyQR.Prefill(site: "", account: "") })

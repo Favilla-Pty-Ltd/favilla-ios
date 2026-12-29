@@ -350,6 +350,53 @@ do {   // issue #9: a 1.2 KB answer in three notifications (MTU 527: 8 + 8 + 4 r
         check(AppChannel.pwSaveBody(id: Data(count: 8), site: String(repeating: "a", count: 200), user: "", pass: "", note: "") == .failure(.siteTooLong), "11ax: site over 199 bytes refused")
         check(AppChannel.parsePwResult(Data([1] + [UInt8](repeating: 9, count: 8) + [0])) == AppChannel.PwResult(state: 1, id: Data(repeating: 9, count: 8), reason: 0), "11ax: PW_RESULT parses")
     }
+    // Bringing passwords over (firmware issue #177): the hand-over is FIDO CXF 1.0. Held to
+    // Tests/cxf_import_vectors.json, the same file as the Android app's.
+    do {
+        let data = FileManager.default.contents(atPath: "Tests/cxf_import_vectors.json") ?? Data()
+        let V = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+        check(!V.isEmpty, "cxf: the vector file is read")
+        let e = V["expect"] as? [String: Any] ?? [:]
+        func n(_ v: Any?) -> Int { (v as? NSNumber)?.intValue ?? -1 }
+        if let got = VaultImport.readCxf(V["export"] as? [String: Any] ?? [:]) {
+            check(got.exporter == e["exporter"] as? String && got.passkeys == n(e["passkeys"]) && got.passkeySites == e["passkeySites"] as? [String] ?? ["?"]
+                  && got.noPassword == n(e["noPassword"]) && got.other == n(e["other"]), "cxf: what the hand-over held")
+            let rows = e["rows"] as? [[String: String]] ?? []
+            check(rows.count == got.rows.count && !rows.isEmpty, "cxf: the number of rows")
+            for (i, x) in rows.enumerated() where i < got.rows.count {
+                let g = got.rows[i]
+                check([x["url"], x["name"], x["user"], x["pass"], x["note"], x["otp"]] == [g.url, g.name, g.user, g.pass, g.note, g.otp], "cxf: row \(i)")
+            }
+            check(!got.rows.contains { $0.name == "Passkey only" || $0.pass.contains("not-a-real-key") || $0.note.contains("not-a-real-key") || $0.otp.contains("not-a-real-key") }, "cxf: a passkey never becomes a row")
+            func plan(_ name: String, _ records: Int) {
+                let x = e[name] as? [String: Any] ?? [:]
+                var on = VaultImport.OnKey()
+                for q in (V["onKey"] as? [String: Any])?["pairs"] as? [[String: String]] ?? [] { on.pairs.insert(VaultImport.key(q["site"] ?? "", q["user"] ?? "")) }
+                on.records = records
+                let p = VaultImport.plan(got.rows, source: got.exporter, onKey: on)
+                check(p.items.map { ($0.kind == .code ? "code " : "password ") + $0.label } == x["items"] as? [String] ?? ["?"], "cxf \(name): the items")
+                check(p.skipped.map { [$0.label, $0.why] } == x["skipped"] as? [[String]] ?? [["?"]], "cxf \(name): what is skipped and why")
+                let c = x["counts"] as? [String: Any] ?? [:], k = p.counts
+                check(k == VaultImport.Counts(passwords: n(c["passwords"]), codes: n(c["codes"]), already: n(c["already"]), noFit: n(c["noFit"]), noRoom: n(c["noRoom"]), leftOut: n(c["leftOut"])), "cxf \(name): the numbers")
+                if name == "plan" {
+                    check(p.items.first { $0.site == "bank.example" }?.note == x["bankNote"] as? String, "cxf: the note")
+                    let mc = x["mailCode"] as? [String: Any] ?? [:]
+                    let code = p.items.first { $0.kind == .code && $0.site == "mail.example.org" }
+                    check(code.map { Int($0.digits) } == n(mc["digits"]) && code.map { Int($0.period) } == n(mc["period"]) && code.map { hx($0.secret) } == mc["secretHex"] as? String, "cxf: a code with no login")
+                    check(p.items.filter { $0.site == "github.com" }.map { $0.body.first ?? 0 } == [0x01, 0x02], "cxf: a code goes as IMPORT_ITEM kind 0x02 under its login's site")
+                }
+            }
+            plan("plan", n((V["onKey"] as? [String: Any])?["records"]))
+            plan("planFull", n((V["full"] as? [String: Any])?["records"]))
+        } else { check(false, "cxf: the hand-over is read") }
+        check(VaultImport.readCxf(["hello": 1]) == nil, "cxf: what is not CXF is refused")
+        check(VaultImport.readCxf(["accounts": [["items": [7, "x", ["credentials": "no"]]]]])?.rows.count == 0, "cxf: odd shapes give no rows")
+        let plain = VaultImport.readCxf(["items": [["title": "Plain", "scope": ["urls": ["https://plain.example"]], "credentials": [["type": "basic-auth", "username": "u", "password": "p"]]]]])
+        check(plain?.rows.count == 1 && plain?.rows.first?.user == "u" && plain?.rows.first?.pass == "p", "cxf: one account alone, plain strings")
+        // The iPhone hands a code's secret over as bytes: base32 and back.
+        check(VaultImport.base32Text(Data("Hello!".utf8) + Data([0xDE, 0xAD, 0xBE, 0xEF])) == "JBSWY3DPEHPK3PXP" && VaultImport.base32Text(Data("1234567890".utf8)) == "GEZDGNBVGY3TQOJQ", "cxf: base32 of a secret")
+        check(VaultImport.base32(VaultImport.base32Text(Data([1, 2, 3]))) == Data([1, 2, 3]) && VaultImport.base32(VaultImport.base32Text(Data([0xFF]))) == Data([0xFF]), "cxf: base32 round trip, odd lengths")
+    }
     // 11bf (issue #36): IMPORT_ITEM bodies, encrypted with 0x4C (the doc's vectors).
     do {
         let vk = Credentials(key: Data((0..<32).map { UInt8($0) }), clientId: Data((0..<8).map { UInt8(0xA0 + $0) }))

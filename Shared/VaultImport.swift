@@ -55,6 +55,15 @@ enum VaultImport {
 
     struct Skipped: Equatable { var label: String; var why: String }
 
+    static let keyHolds = 400          // records on the KEY, passkeys and passwords together (KEY 11dr)
+    static let already = "already on the KEY"
+    static let alreadyCode = "a code for this site is already on the KEY"
+    static let noRoom = "the KEY is full: it holds 400"
+    static let overWindow = "over the 300 the KEY takes in one import"
+
+    /// The numbers shown before anything is sent (firmware issue #177).
+    struct Counts: Equatable { var passwords: Int, codes: Int, already: Int, noFit: Int, noRoom: Int, leftOut: Int }
+
     struct Plan {
         var source = ""                  // "Bitwarden CSV", "Apple Passwords"...
         var items: [Item] = []
@@ -62,6 +71,14 @@ enum VaultImport {
         var passwords: Int { items.filter { $0.kind == .password }.count }
         var codes: Int { items.filter { $0.kind == .code }.count }
         var cutNotes: Int { items.filter { $0.noteCut }.count }
+        /// What goes, what is on the KEY already, what does not fit, what there is no room for, and the
+        /// rest (listed twice, no password).
+        var counts: Counts {
+            let a = skipped.filter { $0.why == VaultImport.already || $0.why == VaultImport.alreadyCode }.count
+            let r = skipped.filter { $0.why == VaultImport.noRoom || $0.why == VaultImport.overWindow }.count
+            let l = skipped.filter { $0.why == "no password" || $0.why.hasPrefix("same login as") || $0.why.hasPrefix("listed twice") }.count
+            return Counts(passwords: passwords, codes: codes, already: a, noFit: skipped.count - a - r - l, noRoom: r, leftOut: l)
+        }
     }
 
     /// A row from any source, before fitting: what one login looked like there.
@@ -83,7 +100,12 @@ enum VaultImport {
     struct OnKey {
         var pairs = Set<String>()
         var codeSites = Set<String>()
+        /// How many records the KEY's list has, passkeys and passwords together.
+        var records = 0
+        /// How many more the KEY can hold.
+        var room: Int { max(0, VaultImport.keyHolds - records) }
         init(_ entries: [AppChannel.ListEntry]) {
+            records = entries.count
             for e in entries {
                 pairs.insert(key(e.site, e.user))
                 for w in e.websites ?? [] { pairs.insert(key(w, e.user)) }   // 11ht: a website is one of the login's names
@@ -114,7 +136,7 @@ enum VaultImport {
             } else if let why = fitWhy(site: site, user: r.user, pass: r.pass) {
                 p.skipped.append(Skipped(label: label, why: why))
             } else if seen.contains(key(site, r.user)) {
-                p.skipped.append(Skipped(label: label, why: "already on the KEY"))
+                p.skipped.append(Skipped(label: label, why: already))
                 passwordSite = site      // a code can still link to the existing entry
             } else if let twin = taken[key(site, r.user)]?.first(where: { $0.pass == r.pass }) {
                 // The same login listed under another of the site's addresses:
@@ -147,7 +169,7 @@ enum VaultImport {
                 if bytes(s) > AppChannel.pwSiteMax || bytes(account) > AppChannel.pwFieldMax || !AppChannel.pwTextOK(s) || !AppChannel.pwTextOK(account) {
                     p.skipped.append(Skipped(label: codeLabel, why: "too long for the KEY")); continue
                 }
-                if codeSeen.contains(s.lowercased()) { p.skipped.append(Skipped(label: codeLabel, why: "a code for this site is already on the KEY")); continue }
+                if codeSeen.contains(s.lowercased()) { p.skipped.append(Skipped(label: codeLabel, why: alreadyCode)); continue }
                 p.items.append(Item(kind: .code, site: s, user: account, digits: c.digits, period: c.period, secret: c.secret))
                 codeSeen.insert(s.lowercased())
             }
@@ -162,10 +184,150 @@ enum VaultImport {
             p.items[i].site = main
         }
         if p.items.count > maxItems {
-            for it in p.items[maxItems...] { p.skipped.append(Skipped(label: it.label + (it.kind == .code ? ", code" : ""), why: "over the 300 the KEY takes in one import")) }
+            for it in p.items[maxItems...] { p.skipped.append(Skipped(label: it.label + (it.kind == .code ? ", code" : ""), why: overWindow)) }
             p.items.removeSubrange(maxItems...)
         }
+        // The KEY holds 400 records: passwords past its room are said before anything is sent. A code
+        // whose password is not going is left too, unless the site is on the KEY already.
+        var room = onKey.room
+        var dropped = Set<String>()
+        var kept: [Item] = []
+        for it in p.items {
+            if it.kind == .password {
+                if room > 0 { room -= 1; kept.append(it) }
+                else { p.skipped.append(Skipped(label: it.label, why: noRoom)); dropped.insert(it.site.lowercased()) }
+            } else { kept.append(it) }
+        }
+        if !dropped.isEmpty {
+            let going = Set(kept.filter { $0.kind == .password }.map { $0.site.lowercased() })
+            var left: [Item] = []
+            for it in kept {
+                if it.kind == .code, dropped.contains(it.site.lowercased()), !going.contains(it.site.lowercased()) {
+                    p.skipped.append(Skipped(label: it.label + ", code", why: noRoom))
+                } else { left.append(it) }
+            }
+            p.items = left
+        }
         return p
+    }
+
+    // MARK: FIDO CXF 1.0 (firmware issue #177): what another password app hands over directly
+
+    /// One CXF item, whichever way it came: the iPhone's own types, or JSON (Android, and the tests).
+    struct CxfItem { var title: String; var subtitle: String; var urls: [String]; var creds: [CxfCred] }
+
+    enum CxfCred {
+        case basic(user: String, pass: String)
+        /// `secret` is base32, as CXF writes it.
+        case totp(secret: String, digits: Int, period: Int, algorithm: String, user: String)
+        case passkey(rpId: String)
+        case note(String)
+        case other
+    }
+
+    /// What a hand-over held: the rows for the planner, and what will not come across.
+    struct Gathered { var exporter: String; var rows: [Row]; var passkeySites: [String]; var passkeys: Int; var noPassword: Int; var other: Int }
+
+    /// The otpauth link for a CXF code, so the planner reads it as it reads a file's.
+    static func otpLink(secret: String, digits: Int, period: Int, algorithm: String, user: String) -> String {
+        func enc(_ s: String) -> String {
+            s.utf8.map { c in
+                (0x30...0x39).contains(c) || (0x41...0x5A).contains(c) || (0x61...0x7A).contains(c) ? String(UnicodeScalar(c)) : String(format: "%%%02X", c)
+            }.joined()
+        }
+        let a = algorithm.uppercased().replacingOccurrences(of: "-", with: "")
+        let sec = secret.replacingOccurrences(of: " ", with: "").replacingOccurrences(of: "=", with: "")
+        return "otpauth://totp/\(enc(user))?secret=\(enc(sec))&digits=\(digits)&period=\(period)&algorithm=\(a.isEmpty ? "SHA1" : a)"
+    }
+
+    /// RFC 4648 base32 without padding (the iPhone hands a code's secret over as bytes).
+    static func base32Text(_ d: Data) -> String {
+        let alphabet = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567")
+        var out = "", buf: UInt32 = 0, bits = 0
+        for b in d {
+            buf = (buf << 8) | UInt32(b); bits += 8
+            while bits >= 5 { bits -= 5; out.append(alphabet[Int((buf >> UInt32(bits)) & 31)]) }
+            buf &= (1 << UInt32(bits)) - 1
+        }
+        if bits > 0 { out.append(alphabet[Int((buf << UInt32(5 - bits)) & 31)]) }
+        return out
+    }
+
+    /// One row per item with a login or a code. Passkeys never come across: their sites are listed.
+    static func gather(exporter: String, items: [CxfItem]) -> Gathered {
+        var g = Gathered(exporter: exporter, rows: [], passkeySites: [], passkeys: 0, noPassword: 0, other: 0)
+        for item in items {
+            var user = "", pass = "", notes: [String] = []
+            var hasAuth = false, hasOther = false, hasPasskey = false
+            var code: (secret: String, digits: Int, period: Int, algorithm: String, user: String)?
+            for c in item.creds {
+                switch c {
+                case .basic(let u, let p):
+                    hasAuth = true
+                    if user.isEmpty { user = u }
+                    if pass.isEmpty { pass = p }
+                case .totp(let s, let d, let p, let a, let u):
+                    if code == nil { code = (s, d, p, a, u) }
+                case .passkey(let rp):
+                    g.passkeys += 1; hasPasskey = true
+                    var site = rp.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    if site.isEmpty { site = normSite(item.urls.first ?? "", item.title) }
+                    if !site.isEmpty, !g.passkeySites.contains(site) { g.passkeySites.append(site) }
+                case .note(let n):
+                    let t = n.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !t.isEmpty { notes.append(t) }
+                case .other: hasOther = true
+                }
+            }
+            if hasAuth || code != nil {
+                if pass.isEmpty && code == nil { g.noPassword += 1; continue }
+                let sub = item.subtitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                if hasAuth, !sub.isEmpty, sub != user { notes.insert(sub, at: 0) }
+                if user.isEmpty, let c = code { user = c.user }
+                g.rows.append(Row(url: item.urls.first ?? "", name: item.title, user: user, pass: pass,
+                                  note: pass.isEmpty ? "" : notes.joined(separator: "\n"),
+                                  otp: code.map { otpLink(secret: $0.secret, digits: $0.digits, period: $0.period, algorithm: $0.algorithm, user: $0.user) } ?? ""))
+            } else if !hasPasskey && (hasOther || !notes.isEmpty || item.creds.isEmpty) { g.other += 1 }
+        }
+        return g
+    }
+
+    /// Read a CXF 1.0 JSON object: the header with its accounts, or one account. nil if it is not CXF.
+    static func readCxf(_ root: [String: Any]) -> Gathered? {
+        func str(_ v: Any?) -> String {
+            if let s = v as? String { return s }
+            if let m = v as? [String: Any] { return m["value"] as? String ?? "" }      // an editable field
+            return ""
+        }
+        func int(_ v: Any?, _ d: Int) -> Int {
+            if v is Bool { return d }
+            if let n = v as? NSNumber { return n.intValue }
+            if let s = v as? String { return Int(s) ?? d }
+            return d
+        }
+        let accounts: [Any]
+        if let a = root["accounts"] as? [Any] { accounts = a } else if root["items"] is [Any] { accounts = [root] } else { return nil }
+        var items: [CxfItem] = []
+        for a in accounts {
+            guard let list = (a as? [String: Any])?["items"] as? [Any] else { continue }
+            for raw in list {
+                guard let it = raw as? [String: Any] else { continue }
+                let urls = ((it["scope"] as? [String: Any])?["urls"] as? [Any])?.compactMap { $0 as? String } ?? []
+                var creds: [CxfCred] = []
+                for cr in it["credentials"] as? [Any] ?? [] {
+                    guard let c = cr as? [String: Any] else { continue }
+                    switch c["type"] as? String {
+                    case "basic-auth": creds.append(.basic(user: str(c["username"]), pass: str(c["password"])))
+                    case "totp": creds.append(.totp(secret: str(c["secret"]), digits: int(c["digits"], 6), period: int(c["period"], 30), algorithm: str(c["algorithm"]), user: str(c["username"])))
+                    case "passkey": creds.append(.passkey(rpId: str(c["rpId"])))
+                    case "note": creds.append(.note(str(c["content"])))
+                    default: creds.append(.other)
+                    }
+                }
+                items.append(CxfItem(title: str(it["title"]), subtitle: str(it["subtitle"]), urls: urls, creds: creds))
+            }
+        }
+        return gather(exporter: str(root["exporterDisplayName"]), items: items)
     }
 
     static func bytes(_ s: String) -> Int { s.utf8.count }

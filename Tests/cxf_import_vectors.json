@@ -1,0 +1,359 @@
+{
+ "about": "FIDO CXF 1.0 hand-over for the import (firmware issue #177). The same file in favilla-ios (Tests/cxf_import_vectors.json) and favilla-android (protocol/src/test/resources). Every name and secret here is made up.",
+ "export": {
+  "version": {
+   "major": 1,
+   "minor": 0
+  },
+  "exporterRpId": "oldmanager.example",
+  "exporterDisplayName": "Old Manager",
+  "timestamp": 1798600000,
+  "accounts": [
+   {
+    "id": "YWNjdA",
+    "username": "owner",
+    "email": "owner@example.org",
+    "collections": [],
+    "items": [
+     {
+      "id": "MQ",
+      "title": "GitHub",
+      "scope": {
+       "urls": [
+        "https://github.com/login"
+       ],
+       "androidApps": []
+      },
+      "credentials": [
+       {
+        "type": "basic-auth",
+        "username": {
+         "fieldType": "string",
+         "value": "octo"
+        },
+        "password": {
+         "fieldType": "concealed-string",
+         "value": "hunter2"
+        }
+       },
+       {
+        "type": "totp",
+        "secret": "JBSWY3DPEHPK3PXP",
+        "period": 30,
+        "digits": 6,
+        "username": "octo",
+        "algorithm": "sha1",
+        "issuer": "GitHub"
+       },
+       {
+        "type": "passkey",
+        "credentialId": "AAAA",
+        "rpId": "github.com",
+        "username": "octo",
+        "userDisplayName": "Octo",
+        "userHandle": "AAAA",
+        "key": "not-a-real-key"
+       }
+      ]
+     },
+     {
+      "id": "Mg",
+      "title": "Example Bank",
+      "subtitle": "Joint account",
+      "scope": {
+       "urls": [
+        "https://www.bank.example/signin",
+        "https://bank.example"
+       ]
+      },
+      "credentials": [
+       {
+        "type": "basic-auth",
+        "username": {
+         "fieldType": "string",
+         "value": "me@example.org"
+        },
+        "password": {
+         "fieldType": "concealed-string",
+         "value": "päss word 1"
+        }
+       },
+       {
+        "type": "note",
+        "content": {
+         "fieldType": "string",
+         "value": "Security question: blue\nBranch 12"
+        }
+       }
+      ]
+     },
+     {
+      "id": "Mw",
+      "title": "Old forum",
+      "scope": {
+       "urls": [
+        "https://forum.example"
+       ]
+      },
+      "credentials": [
+       {
+        "type": "basic-auth",
+        "username": {
+         "fieldType": "string",
+         "value": "lurker"
+        }
+       }
+      ]
+     },
+     {
+      "id": "NA",
+      "title": "Passkey only",
+      "scope": {
+       "urls": [
+        "https://passkeys.example"
+       ]
+      },
+      "credentials": [
+       {
+        "type": "passkey",
+        "credentialId": "BBBB",
+        "rpId": "passkeys.example",
+        "username": "me",
+        "userDisplayName": "Me",
+        "userHandle": "BBBB",
+        "key": "not-a-real-key"
+       }
+      ]
+     },
+     {
+      "id": "NQ",
+      "title": "Home Wi-Fi",
+      "credentials": [
+       {
+        "type": "wifi",
+        "ssid": {
+         "fieldType": "string",
+         "value": "home"
+        }
+       }
+      ]
+     },
+     {
+      "id": "Ng",
+      "title": "Mailbox",
+      "scope": {
+       "urls": [
+        "https://mail.example.org"
+       ]
+      },
+      "credentials": [
+       {
+        "type": "totp",
+        "secret": "GEZDGNBVGY3TQOJQ",
+        "period": 60,
+        "digits": 8,
+        "username": "me@mail.example.org",
+        "algorithm": "sha1"
+       }
+      ]
+     },
+     {
+      "id": "Nw",
+      "title": "Sha site",
+      "scope": {
+       "urls": [
+        "https://sha.example"
+       ]
+      },
+      "credentials": [
+       {
+        "type": "basic-auth",
+        "username": {
+         "fieldType": "string",
+         "value": "sam"
+        },
+        "password": {
+         "fieldType": "concealed-string",
+         "value": "correct horse"
+        }
+       },
+       {
+        "type": "totp",
+        "secret": "JBSWY3DPEHPK3PXP",
+        "period": 30,
+        "digits": 6,
+        "username": "sam",
+        "algorithm": "sha256"
+       }
+      ]
+     },
+     {
+      "id": "OA",
+      "title": "Example",
+      "scope": {
+       "urls": [
+        "https://example.com/"
+       ]
+      },
+      "credentials": [
+       {
+        "type": "basic-auth",
+        "username": {
+         "fieldType": "string",
+         "value": "me"
+        },
+        "password": {
+         "fieldType": "concealed-string",
+         "value": "already-there"
+        }
+       }
+      ]
+     },
+     {
+      "id": "OQ",
+      "title": "A secure note",
+      "credentials": [
+       {
+        "type": "note",
+        "content": {
+         "fieldType": "string",
+         "value": "just words"
+        }
+       }
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ "onKey": {
+  "pairs": [
+   {
+    "site": "example.com",
+    "user": "me"
+   }
+  ],
+  "codeSites": [],
+  "records": 10
+ },
+ "full": {
+  "records": 398
+ },
+ "expect": {
+  "exporter": "Old Manager",
+  "passkeys": 2,
+  "passkeySites": [
+   "github.com",
+   "passkeys.example"
+  ],
+  "noPassword": 1,
+  "other": 2,
+  "rows": [
+   {
+    "url": "https://github.com/login",
+    "name": "GitHub",
+    "user": "octo",
+    "pass": "hunter2",
+    "note": "",
+    "otp": "otpauth://totp/octo?secret=JBSWY3DPEHPK3PXP&digits=6&period=30&algorithm=SHA1"
+   },
+   {
+    "url": "https://www.bank.example/signin",
+    "name": "Example Bank",
+    "user": "me@example.org",
+    "pass": "päss word 1",
+    "note": "Joint account\nSecurity question: blue\nBranch 12",
+    "otp": ""
+   },
+   {
+    "url": "https://mail.example.org",
+    "name": "Mailbox",
+    "user": "me@mail.example.org",
+    "pass": "",
+    "note": "",
+    "otp": "otpauth://totp/me%40mail%2Eexample%2Eorg?secret=GEZDGNBVGY3TQOJQ&digits=8&period=60&algorithm=SHA1"
+   },
+   {
+    "url": "https://sha.example",
+    "name": "Sha site",
+    "user": "sam",
+    "pass": "correct horse",
+    "note": "",
+    "otp": "otpauth://totp/sam?secret=JBSWY3DPEHPK3PXP&digits=6&period=30&algorithm=SHA256"
+   },
+   {
+    "url": "https://example.com/",
+    "name": "Example",
+    "user": "me",
+    "pass": "already-there",
+    "note": "",
+    "otp": ""
+   }
+  ],
+  "plan": {
+   "items": [
+    "password github.com (octo)",
+    "code github.com (octo)",
+    "password bank.example (me@example.org)",
+    "code mail.example.org (me@mail.example.org)",
+    "password sha.example (sam)"
+   ],
+   "bankNote": "Joint account / Security question: blue / Branch 12",
+   "mailCode": {
+    "digits": 8,
+    "period": 60,
+    "secretHex": "31323334353637383930"
+   },
+   "skipped": [
+    [
+     "sha.example (sam), code",
+     "SHA256 code: the KEY takes SHA1 codes only"
+    ],
+    [
+     "example.com (me)",
+     "already on the KEY"
+    ]
+   ],
+   "counts": {
+    "passwords": 3,
+    "codes": 2,
+    "already": 1,
+    "noFit": 1,
+    "noRoom": 0,
+    "leftOut": 0
+   },
+   "summary": "3 logins and 2 sign-in codes to bring. 1 already on your KEY. 1 does not fit."
+  },
+  "planFull": {
+   "items": [
+    "password github.com (octo)",
+    "code github.com (octo)",
+    "password bank.example (me@example.org)",
+    "code mail.example.org (me@mail.example.org)"
+   ],
+   "skipped": [
+    [
+     "sha.example (sam), code",
+     "SHA256 code: the KEY takes SHA1 codes only"
+    ],
+    [
+     "example.com (me)",
+     "already on the KEY"
+    ],
+    [
+     "sha.example (sam)",
+     "the KEY is full: it holds 400"
+    ]
+   ],
+   "counts": {
+    "passwords": 2,
+    "codes": 2,
+    "already": 1,
+    "noFit": 1,
+    "noRoom": 1,
+    "leftOut": 0
+   },
+   "summary": "2 logins and 2 sign-in codes to bring. 1 already on your KEY. 1 does not fit. No room for 1: your KEY holds 400."
+  }
+ }
+}

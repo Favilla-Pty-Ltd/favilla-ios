@@ -604,6 +604,18 @@ func vaultSpendChecks() {
 /// The KEY's menu names the app sends people to (firmware issue #164). The titles are the
 /// KEY's own rows in src/multisig_ui.inc: with #163 (branch bitcoin-menus, 741a5b39) and before it.
 func keyMenuChecks() {
+    // Bringing passwords over (firmware issue #177): the same words in both apps.
+    do {
+        typealias I = KeyMenu.Import
+        check(I.title == "Bring your passwords" && I.line == "Straight from the password app you use now. No files." && I.notNow == "Not now" && I.fromApp == "From another app" && I.fromFile == "From a file" && I.fileLine == "A CSV export, if the other app has no direct way", "import: the page")
+        check(I.needVault == "First put your KEY in VAULT, with its PIN in." && I.passkeys == "Passkeys do not come across. Your KEY makes its own: sign in with the password, then add a new passkey on the site.", "import: said first")
+        check(I.stillThere == "Your passwords are still in the old app. Check a few on your KEY and make a vault backup before you delete them there." && I.fileStill == "The file still has every password in it. Delete it." && I.noApp == "No app on this phone offers its passwords this way. Use a file instead.", "import: the end")
+        check(I.iphoneSteps == ["Open Passwords", "Tap the three dots", "Export Data to Another App", "Choose Favilla"] && I.iphoneOthers == "1Password, Bitwarden and Chrome have their own export: look for Export in their settings.", "import: the iPhone's steps")
+        check(I.appLine(android: true) == "Pick the app and approve. Your KEY asks for its PIN once." && I.appLine(android: false) == "The old app hands them to Favilla. Your KEY asks for its PIN once.", "import: the line under the button")
+        check(I.summary(passwords: 1, codes: 0, already: 0, noFit: 0, noRoom: 0) == "1 login to bring." && I.summary(passwords: 2, codes: 1, already: 3, noFit: 2, noRoom: 0) == "2 logins and 1 sign-in code to bring. 3 already on your KEY. 2 do not fit.", "import: the numbers")
+        check(I.summary(passwords: 2, codes: 2, already: 1, noFit: 1, noRoom: 1) == "2 logins and 2 sign-in codes to bring. 1 already on your KEY. 1 does not fit. No room for 1: your KEY holds 400.", "import: no room")
+        check(I.passkeySites(1) == "1 site had a passkey" && I.passkeySites(4) == "4 sites had a passkey", "import: passkey sites")
+    }
     // Asking to turn AutoFill on (firmware issue #176): the same words in both apps.
     check(KeyMenu.AutoFill.title == "Let Favilla fill passwords" && KeyMenu.AutoFill.line == "A sign-in box then offers Favilla, and a press on your KEY fills it." && KeyMenu.AutoFill.turnOn == "TURN ON" && KeyMenu.AutoFill.notNow == "Not now", "autofill ask: the page")
     check(KeyMenu.AutoFill.rowTitle == "AutoFill is off" && KeyMenu.AutoFill.rowHide == "Don't show this again" && KeyMenu.AutoFill.done(android: false) == "Favilla fills passwords on this iPhone." && KeyMenu.AutoFill.done(android: true) == "Favilla fills passwords on this phone.", "autofill ask: the row and the end")

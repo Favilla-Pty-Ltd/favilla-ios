@@ -165,6 +165,40 @@ public enum KeyMenu {
         return s + "."
     }
 
+    // MARK: Bringing passwords over from another app (firmware issue #177)
+
+    /// The words of "Bring your passwords", the same in both apps.
+    public enum Import {
+        public static let title = "Bring your passwords"
+        public static let line = "Straight from the password app you use now. No files."
+        public static let notNow = "Not now"
+        public static let fromApp = "From another app"
+        public static let fromFile = "From a file"
+        public static let fileLine = "A CSV export, if the other app has no direct way"
+        /// Said first, before the owner exports anything.
+        public static let needVault = "First put your KEY in VAULT, with its PIN in."
+        public static let passkeys = "Passkeys do not come across. Your KEY makes its own: sign in with the password, then add a new passkey on the site."
+        public static let stillThere = "Your passwords are still in the old app. Check a few on your KEY and make a vault backup before you delete them there."
+        public static let fileStill = "The file still has every password in it. Delete it."
+        public static let noApp = "No app on this phone offers its passwords this way. Use a file instead."
+        /// The iPhone's way in: Apple makes the old app start it.
+        public static let iphoneSteps = ["Open Passwords", "Tap the three dots", "Export Data to Another App", "Choose Favilla"]
+        public static let iphoneOthers = "1Password, Bitwarden and Chrome have their own export: look for Export in their settings."
+        public static func appLine(android: Bool) -> String {
+            android ? "Pick the app and approve. Your KEY asks for its PIN once." : "The old app hands them to Favilla. Your KEY asks for its PIN once."
+        }
+        private static func n(_ k: Int, _ one: String, _ many: String) -> String { "\(k) " + (k == 1 ? one : many) }
+        /// What is about to go, in one or two sentences, before anything is sent.
+        public static func summary(passwords: Int, codes: Int, already: Int, noFit: Int, noRoom: Int) -> String {
+            var s = n(passwords, "login", "logins") + (codes > 0 ? " and " + n(codes, "sign-in code", "sign-in codes") : "") + " to bring."
+            if already > 0 { s += " \(already) already on your KEY." }
+            if noFit > 0 { s += " " + (noFit == 1 ? "1 does not fit." : "\(noFit) do not fit.") }
+            if noRoom > 0 { s += " No room for \(noRoom): your KEY holds 400." }
+            return s
+        }
+        public static func passkeySites(_ k: Int) -> String { k == 1 ? "1 site had a passkey" : "\(k) sites had a passkey" }
+    }
+
     // MARK: Asking to turn AutoFill on (firmware issue #176)
 
     /// The words of the page that ends pairing and of the row in VAULT, the same in both apps.

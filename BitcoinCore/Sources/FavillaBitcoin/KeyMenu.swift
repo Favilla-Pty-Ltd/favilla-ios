@@ -165,6 +165,25 @@ public enum KeyMenu {
         return s + "."
     }
 
+    // MARK: Asking to turn AutoFill on (firmware issue #176)
+
+    /// The words of the page that ends pairing and of the row in VAULT, the same in both apps.
+    public enum AutoFill {
+        public static let title = "Let Favilla fill passwords"
+        public static let line = "A sign-in box then offers Favilla, and a press on your KEY fills it."
+        public static let turnOn = "TURN ON"
+        public static let notNow = "Not now"
+        public static func done(android: Bool) -> String { "Favilla fills passwords on this " + (android ? "phone." : "iPhone.") }
+        /// The row at the top of VAULT while it is off.
+        public static let rowTitle = "AutoFill is off"
+        public static let rowHide = "Don't show this again"
+        /// What there is to turn on, in order. The iPhone has one thing; Android has up to three.
+        public static func items(android: Bool) -> [(title: String, line: String)] {
+            android ? [("Password boxes", "In apps and browsers"), ("Passkeys", "Sign in without a password"), ("Chrome", "Autofill using another service")]
+                    : [("Passwords and passkeys", "In apps and in Safari")]
+        }
+    }
+
     // MARK: A login's page (firmware issue #167)
 
     /// The words of a login's page and the two pages under it, the same in both apps.

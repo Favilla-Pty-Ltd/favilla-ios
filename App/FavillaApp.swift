@@ -27,6 +27,8 @@ struct FavillaApp: App {
         // The Bluetooth bunker listens to the relays itself while the app is open (BunkerService).
         .onChange(of: phase, initial: true) { _, p in
             BunkerService.shared.appActive(p == .active)
+            // Whether AutoFill is on is read from iOS each time the app comes to the front, never remembered.
+            if p == .active { AutoFillState.shared.refresh(); if Demo.mode == "pair-autofill" { AutoFillState.shared.asking = true } }
             if p == .background { BitcoinBackground.schedule() }
         }
     }
@@ -39,6 +41,7 @@ struct RootView: View {
     @State private var routeText = LinkSettingsView.routeText(KeyRoute.current)
     @State private var pageColour = UIColor.black
     @State private var paired = KeyLink.appPaired
+    @ObservedObject private var autofill = AutoFillState.shared
     @ObservedObject private var life = KeyLife.shared
     @ObservedObject private var importer = CredentialImport.shared   // Apple Passwords > Export to another app (issue #16)
     @State private var showImport = false
@@ -194,6 +197,9 @@ struct RootView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: PairIdentity.cleared)) { _ in paired = false }
         .onReceive(link.$outcome) { _ in paired = KeyLink.appPaired }
+        // Pairing has just finished: its last page asks to turn AutoFill on, if it is off (firmware issue #176).
+        .onChange(of: paired) { was, now in if !was && now { autofill.afterPairing() } }
+        .fullScreenCover(isPresented: $autofill.asking) { AutoFillAskView { autofill.asking = false } }
         .onChange(of: mode) { old, new in Bunker.log("app: \(old.name) -> \(new.name)") }
         .onAppear { if Demo.settings { DispatchQueue.main.asyncAfter(deadline: .now() + 1) { showSettings = true } } }
     }

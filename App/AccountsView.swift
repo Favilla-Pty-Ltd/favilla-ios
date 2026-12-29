@@ -1140,6 +1140,8 @@ struct AccountsView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     // The simpler page (26 Dec 2026, firmware issue #165): search, three tiles, the score, the list.
                     if home || !pushed { Text("Vault").font(Simple.title).foregroundStyle(Brand.ink).padding(.horizontal, 20) }
+                    // AutoFill is off: one quiet row, with a way to put it away (firmware issue #176).
+                    if !selecting { AutoFillRow() }
                     searchBar
                     if !selecting { quickTiles }
                     summary

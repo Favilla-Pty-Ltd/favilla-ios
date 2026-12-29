@@ -604,6 +604,10 @@ func vaultSpendChecks() {
 /// The KEY's menu names the app sends people to (firmware issue #164). The titles are the
 /// KEY's own rows in src/multisig_ui.inc: with #163 (branch bitcoin-menus, 741a5b39) and before it.
 func keyMenuChecks() {
+    // Asking to turn AutoFill on (firmware issue #176): the same words in both apps.
+    check(KeyMenu.AutoFill.title == "Let Favilla fill passwords" && KeyMenu.AutoFill.line == "A sign-in box then offers Favilla, and a press on your KEY fills it." && KeyMenu.AutoFill.turnOn == "TURN ON" && KeyMenu.AutoFill.notNow == "Not now", "autofill ask: the page")
+    check(KeyMenu.AutoFill.rowTitle == "AutoFill is off" && KeyMenu.AutoFill.rowHide == "Don't show this again" && KeyMenu.AutoFill.done(android: false) == "Favilla fills passwords on this iPhone." && KeyMenu.AutoFill.done(android: true) == "Favilla fills passwords on this phone.", "autofill ask: the row and the end")
+    check(KeyMenu.AutoFill.items(android: true).map { $0.title } == ["Password boxes", "Passkeys", "Chrome"] && KeyMenu.AutoFill.items(android: true).map { $0.line } == ["In apps and browsers", "Sign in without a password", "Autofill using another service"] && KeyMenu.AutoFill.items(android: false).map { $0.title } == ["Passwords and passkeys"], "autofill ask: what there is to turn on")
     // KEY drop 11iu (firmware issue #168): the table in the issue, row for row. Off until the owner has flashed it.
     func iuNames(_ r: KeyMenu.Route, _ iu: Bool, guided: Bool = true) -> [String] { KeyMenu.steps(r, guided: guided, connect: iu).map { $0.name } }
     func iuIcons(_ r: KeyMenu.Route) -> [String] { KeyMenu.steps(r, guided: true, connect: true).map { $0.icon } }

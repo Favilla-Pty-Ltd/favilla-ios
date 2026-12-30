@@ -1,0 +1,291 @@
+// SignIn.swift - "Sign in with Favilla" (firmware issue #183, KEY 11jh):
+// another Nostr app shows a nostrconnect:// request (NIP-46), as a link that
+// opens Favilla or as a QR code Favilla scans. The owner says ALLOW on the
+// iPhone and presses ENTER on the KEY; the KEY makes the answer and the iPhone
+// carries it to the relays the request named. The twin of the Android app's
+// protocol/.../SignIn.kt, held to the same vectors (Tests/sign_in_vectors.json).
+//
+// The request holds the secret: it is never logged and never stored. Any web
+// page can open the link, so nothing is relaxed for it and nothing is asked of
+// the KEY before the owner's ALLOW.
+
+import Foundation
+
+enum SignIn {
+    static let cAccept: UInt8 = 0x5F        // encrypted body: [n][name][client pubkey 32][s][secret] -> 0xB1 [status]
+    static let cResult: UInt8 = 0x5D        // BUNKER_MINT_RESULT, no body
+    static let rResult: UInt8 = 0xC8        // encrypted: [state] (+ [shown] while asking, + [bunker key 32] when allowed)
+    static let webPrefix = "https://favillakey.io/connect/#"
+    static let scheme = "nostrconnect://"
+    static let oldFirmware = "This KEY's firmware cannot do Sign in with Favilla yet. It needs KEY 11jh or later."
+    static let maxRelays = 4
+
+    /// What a request asks, read and checked. name: as the app calls itself, for the iPhone's page.
+    struct Request: Equatable {
+        var client: String        // 64 hex, lower case
+        var relays: [String]
+        var secret: String
+        var name: String
+        var callback: String?
+        /// The name the KEY shows (BUNKER_MINT's rules).
+        var label: String { SignIn.label(name) }
+        /// What tells one request from another: the same one opened again within a minute gets the same answer.
+        var same: String { client + "|" + secret }
+    }
+
+    /// The name the KEY shows: printable ASCII, spaces folded, 23 bytes at most; "app" when no letter or digit is left.
+    static func label(_ name: String) -> String {
+        var s = ""
+        var space = false
+        for u in name.unicodeScalars {
+            let ch: Character = (u.value >= 0x20 && u.value <= 0x7E) ? Character(u) : " "
+            if ch == " " { space = !s.isEmpty } else { if space { s.append(" "); space = false }; s.append(ch) }
+        }
+        let ascii = s.unicodeScalars
+        if !ascii.contains(where: { ($0.value >= 0x30 && $0.value <= 0x39) || ($0.value >= 0x41 && $0.value <= 0x5A) || ($0.value >= 0x61 && $0.value <= 0x7A) }) { return "app" }
+        var cut = String(s.prefix(23))
+        while cut.hasSuffix(" ") { cut.removeLast() }
+        return cut
+    }
+
+    private static func hexVal(_ c: UInt8) -> UInt8? {
+        switch c {
+        case 0x30...0x39: return c - 0x30
+        case 0x61...0x66: return c - 0x61 + 10
+        case 0x41...0x46: return c - 0x41 + 10
+        default: return nil
+        }
+    }
+
+    private static func percentDecode(_ s: String) -> String? {
+        let b = Array(s.utf8)
+        var out = [UInt8]()
+        var i = 0
+        while i < b.count {
+            if b[i] == 0x25 {
+                guard i + 2 < b.count, let h = hexVal(b[i + 1]), let l = hexVal(b[i + 2]) else { return nil }
+                out.append(h * 16 + l); i += 3
+            } else { out.append(b[i]); i += 1 }
+        }
+        return String(bytes: out, encoding: .utf8)       // nil when it is not valid UTF-8
+    }
+
+    private static func isAlnum(_ c: UInt8) -> Bool { (c >= 0x30 && c <= 0x39) || (c >= 0x41 && c <= 0x5A) || (c >= 0x61 && c <= 0x7A) }
+
+    /// wss://host[:port][/path], the characters a relay address has and no others.
+    static func relayOk(_ r: String) -> Bool {
+        guard r.hasPrefix("wss://") else { return false }
+        let b = Array(r.utf8.dropFirst(6))
+        var i = 0
+        while i < b.count, isAlnum(b[i]) || b[i] == 0x2E || b[i] == 0x2D { i += 1 }
+        guard i >= 1, i <= 80 else { return false }
+        if i < b.count, b[i] == 0x3A {
+            var n = 0; i += 1
+            while i < b.count, b[i] >= 0x30, b[i] <= 0x39 { n += 1; i += 1 }
+            guard n >= 1, n <= 5 else { return false }
+        }
+        if i < b.count {
+            guard b[i] == 0x2F else { return false }
+            i += 1
+            var n = 0
+            while i < b.count, isAlnum(b[i]) || [0x2E, 0x5F, 0x7E, 0x2F, 0x2D].contains(b[i]) { n += 1; i += 1 }
+            guard n <= 60 else { return false }
+        }
+        return i == b.count
+    }
+
+    /// Schemes a callback may never have: a page's own, a file's, or one the phone itself acts on.
+    private static let schemeNo: Set<String> = ["http", "javascript", "data", "file", "content", "intent", "about", "blob", "vbscript", "tel", "sms", "mailto", "market", "android-app", "ws", "wss", "ftp", "nostrconnect", "bunker", "nostrsigner"]
+
+    /// A callback is https or an app's own scheme, and nothing else. nil: there is none to open.
+    static func callback(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let b = Array(s.utf8)
+        guard !b.isEmpty, b.count <= 512, !b.contains(where: { $0 < 0x21 || $0 > 0x7E }) else { return nil }
+        guard let colon = b.firstIndex(of: 0x3A), colon >= 1 else { return nil }
+        let sch = String(decoding: b[0..<colon], as: UTF8.self).lowercased()
+        if sch == "https" { return b.count > 8 && b[5] == 0x3A && b[6] == 0x2F && b[7] == 0x2F && b[8] != 0x2F ? s : nil }
+        let sb = Array(sch.utf8)
+        guard sb.count >= 2, sb.count <= 41, sb[0] >= 0x61, sb[0] <= 0x7A else { return nil }
+        guard sb.dropFirst().allSatisfy({ ($0 >= 0x61 && $0 <= 0x7A) || ($0 >= 0x30 && $0 <= 0x39) || $0 == 0x2B || $0 == 0x2E || $0 == 0x2D }) else { return nil }
+        return schemeNo.contains(sch) ? nil : s
+    }
+
+    /// A scanned code or an opened link as a request, or nil. Takes "nostrconnect://..." and
+    /// "https://favillakey.io/connect/#" followed by that, percent-encoded; both exactly as written.
+    static func parse(_ text: String) -> Request? {
+        var t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard t.utf16.count <= 4096 else { return nil }
+        if t.hasPrefix(webPrefix) {
+            guard let d = percentDecode(String(t.dropFirst(webPrefix.count))) else { return nil }
+            t = d
+        }
+        guard t.hasPrefix(scheme) else { return nil }
+        let rest = Array(t.utf8.dropFirst(scheme.utf8.count))
+        guard rest.count > 65, rest[64] == 0x3F, rest[0..<64].allSatisfy({ hexVal($0) != nil }) else { return nil }
+        let client = String(decoding: rest[0..<64], as: UTF8.self).lowercased()
+        let query = String(decoding: rest[65...], as: UTF8.self)
+        var relays: [String] = []
+        var secret: String?
+        var name = ""
+        var cb: String?
+        for part in query.split(separator: "&", omittingEmptySubsequences: false) {
+            guard let eq = part.firstIndex(of: "="), eq != part.startIndex else { continue }
+            guard let v = percentDecode(String(part[part.index(after: eq)...])) else { return nil }
+            switch String(part[..<eq]) {
+            case "relay":
+                var r = v.trimmingCharacters(in: .whitespacesAndNewlines)
+                while r.hasSuffix("/") { r.removeLast() }
+                if relayOk(r), !relays.contains(r), relays.count < maxRelays { relays.append(r) }
+            case "secret":
+                if secret != nil { return nil }
+                secret = v
+            case "name":
+                if name.isEmpty {
+                    let kept = String(String.UnicodeScalarView(v.unicodeScalars.filter { $0.value >= 0x20 && $0.value != 0x7F }))
+                    name = String(kept.trimmingCharacters(in: .whitespaces).prefix(40))
+                }
+            case "callback":
+                if cb == nil { cb = v }
+            default: break
+            }
+        }
+        guard let s = secret else { return nil }
+        let sb = Array(s.utf8)
+        guard !sb.isEmpty, sb.count <= 64, !sb.contains(where: { $0 < 0x21 || $0 > 0x7E }), !relays.isEmpty else { return nil }
+        return Request(client: client, relays: relays, secret: s, name: name, callback: callback(cb))
+    }
+
+    /// BUNKER_ACCEPT's body (it crosses encrypted).
+    static func acceptBody(_ r: Request) -> Data {
+        let label = Array(r.label.utf8), s = Array(r.secret.utf8)
+        var d = Data([UInt8(label.count)]); d.append(contentsOf: label)
+        d.append(contentsOf: AppChannel.packHex(r.client) ?? [])
+        d.append(UInt8(s.count)); d.append(contentsOf: s)
+        return d
+    }
+
+    /// BUNKER_MINT_RESULT after BUNKER_ACCEPT, decrypted.
+    enum Result: Equatable { case asking(shown: Bool), allowed(bunkerKey: String), declined, timedOut, nothing }
+    static func parseResult(_ b: Data) -> Result? {
+        let a = [UInt8](b)
+        guard let st = a.first else { return nil }
+        switch st {
+        case 0x00: return a.count == 2 && a[1] <= 1 ? .asking(shown: a[1] == 1) : nil
+        case 0x01: return a.count == 33 ? .allowed(bunkerKey: a[1...].map { String(format: "%02x", $0) }.joined()) : nil
+        case 0x02: return a.count == 1 ? .declined : nil
+        case 0x03: return a.count == 1 ? .timedOut : nil
+        case 0x04: return a.count == 1 ? .nothing : nil
+        default: return nil
+        }
+    }
+
+    /// The 0xB1 status of BUNKER_ACCEPT when it is not 0x00.
+    static func acceptText(_ st: UInt8) -> String {
+        switch st {
+        case 0x06: return "Your KEY is busy, or a new app was declined a moment ago. Wait 15 seconds and try again."
+        case 0x07: return oldFirmware
+        case 0x0C: return "Your KEY already has 16 apps. Remove one on the KEY (NOSTR > Apps), then try again."
+        default: return Bunker.refusal(st)
+        }
+    }
+
+    /// The KEY's answer to the other app: a relay message holding a kind 24133 event from the new
+    /// bunker key, tagged to the request's client. Anything else among the replies is not it.
+    static func isAnswer(_ message: Data, bunkerKey: String, client: String) -> Bool {
+        guard let arr = (try? JSONSerialization.jsonObject(with: message)) as? [Any], arr.first as? String == "EVENT",
+              let ev = arr.last as? [String: Any], (ev["kind"] as? NSNumber)?.intValue == 24133,
+              (ev["pubkey"] as? String)?.lowercased() == bunkerKey.lowercased(), let tags = ev["tags"] as? [[Any]] else { return false }
+        return tags.contains { $0.count >= 2 && $0[0] as? String == "p" && ($0[1] as? String)?.lowercased() == client.lowercased() }
+    }
+
+    /// BUNKER_ACCEPT, then BUNKER_MINT_RESULT about once a second until the owner has answered on
+    /// the KEY, then the 0x3C poll that holds the answer event. Returns the new bunker key and the
+    /// relay message to publish on the request's relays. Replies that are not the answer go to `stray`.
+    static func accept(_ r: Request, via k: ChannelCaller, poll: TimeInterval = 1,
+                       onAsking: @escaping (Bool) -> Void = { _ in }, stray: @escaping (Data) -> Void = { _ in }) async throws -> (bunkerKey: String, message: Data) {
+        func pause(_ s: TimeInterval) async { try? await Task.sleep(nanoseconds: UInt64(s * 1_000_000_000)) }
+        let a = try await k.request(cAccept, acceptBody(r), timeout: 8)
+        let st = a.body.first ?? 0xFF
+        if a.rsp == AppChannel.rErr { throw KeySession.Failure(st == 0x07 ? oldFirmware : Bunker.refusal(st)) }
+        guard a.rsp == AppChannel.rAck else { throw KeySession.Failure(oldFirmware) }
+        guard st == 0x00 else { throw KeySession.Failure(acceptText(st)) }
+        onAsking(true)
+        var key: String?
+        for _ in 0..<110 {
+            await pause(poll)
+            try Task.checkCancellation()
+            let res = try await k.request(cResult, Data(), timeout: 8)
+            if res.rsp == AppChannel.rErr { throw KeySession.Failure(Bunker.refusal(res.body.first ?? 0xFF)) }
+            guard res.rsp == rResult, let p = parseResult(res.body) else { throw KeySession.Failure("The KEY's answer couldn't be read. Try again.") }
+            switch p {
+            case .asking(let shown): onAsking(shown)
+            case .allowed(let bk): key = bk
+            case .declined: throw KeySession.Failure("Not signed in: DECLINE was pressed on the KEY, or the KEY locked.")
+            case .timedOut: throw KeySession.Failure("Not signed in: nobody pressed ENTER on the KEY in time.")
+            case .nothing: throw KeySession.Failure("The KEY has no answer waiting. Try again.")
+            }
+            if key != nil { break }
+        }
+        guard let bunkerKey = key else { throw KeySession.Failure("Not signed in: nobody pressed ENTER on the KEY in time.") }
+        for _ in 0..<20 {
+            let p = try await k.request(Bunker.cPoll, Data(), timeout: 8)
+            let replies = try Bunker.replies(p).get()
+            var found: Data?
+            for m in replies.messages { if found == nil, isAnswer(m, bunkerKey: bunkerKey, client: r.client) { found = m } else { stray(m) } }
+            if let found { return (bunkerKey, found) }
+            await pause(min(poll, 0.5))
+        }
+        throw KeySession.Failure("You pressed ENTER, but the KEY did not hand over its answer. Open the request again within a minute.")
+    }
+
+    /// The answers of the last minute, by request: the same request opened again (the other app was
+    /// asleep) gets the same event again and the KEY is not asked. In memory only.
+    final class Kept: @unchecked Sendable {
+        private var held: [String: (at: Date, message: Data)] = [:]
+        private let lock = NSLock()
+        private let now: () -> Date
+        init(now: @escaping () -> Date = { Date() }) { self.now = now }
+        func put(_ r: Request, _ message: Data) { lock.lock(); trim(); held[r.same] = (now(), message); lock.unlock() }
+        func get(_ r: Request) -> Data? { lock.lock(); defer { lock.unlock() }; trim(); return held[r.same]?.message }
+        private func trim() { let t = now(); held = held.filter { t.timeIntervalSince($0.value.at) < 60 } }
+    }
+
+    // MARK: - The relays to listen on for apps signed in this way, beside the KEY's own
+
+    static func relaysLine(_ r: Request) -> String { r.client + "|" + r.relays.joined(separator: ",") }
+
+    /// The relays in the stored lines ("client|relay,relay") that are not the KEY's own: 8 at most.
+    static func extraRelays(_ lines: String, own: [String]) -> [String] {
+        var out: [String] = []
+        for l in lines.split(separator: "\n", omittingEmptySubsequences: true) {
+            let b = Array(l.utf8)
+            guard b.count > 65, b[64] == 0x7C else { continue }
+            for u in String(decoding: b[65...], as: UTF8.self).split(separator: ",") {
+                let s = String(u)
+                if relayOk(s), !own.contains(s), !out.contains(s) { out.append(s) }
+            }
+        }
+        return Array(out.prefix(8))
+    }
+
+    /// The stored lines with this request's added: one line a client, the newest 16 kept.
+    static func withRelays(_ lines: String, _ r: Request) -> String {
+        let old = lines.split(separator: "\n", omittingEmptySubsequences: true).map(String.init).filter { $0.utf8.count > 65 && !$0.hasPrefix(r.client + "|") }
+        return (old + [relaysLine(r)]).suffix(16).joined(separator: "\n")
+    }
+
+    /// Kept while the app is paired (in the app group, beside the bunker's own record); dropped when
+    /// the iPhone's pairing is forgotten. Never a secret.
+    static var storedRelays: String {
+        get { Bunker.store.string(forKey: "signInRelays") ?? "" }
+        set { Bunker.store.set(newValue, forKey: "signInRelays") }
+    }
+}
+
+extension Bunker.Info {
+    /// The relays to listen and publish on: the KEY's own, and those named by apps that signed in
+    /// with "Sign in with Favilla" (firmware issue #183), for as long as they are paired.
+    var allRelays: [String] { relays + SignIn.extraRelays(SignIn.storedRelays, own: relays) }
+}

@@ -14,4 +14,10 @@ enum Parked {
     /// nobody loses sight of a coin: only adding a new one is hidden. Its page says
     /// in one line that spending it needs a KEY whose firmware has the vault.
     static let quantumVault = false
+
+    /// Sign in with Favilla (firmware issue #183): another Nostr app's nostrconnect request, scanned or
+    /// opened as favillakey.io/connect/. A TEST on branch issue-183 until the owner has benched it: keep
+    /// that branch off main. While false the scan row is not in Settings and a link gets one line saying
+    /// this build does not have it.
+    static let signInWithFavilla = true
 }

@@ -185,6 +185,7 @@ struct RoutePage: View {
 struct BunkerPage: View {
     @ObservedObject private var b = BunkerService.shared
     @State private var showAll = false
+    @State private var scanning = false
 
     var body: some View {
         SettingsPage(title: "Sign for other apps") {
@@ -204,12 +205,21 @@ struct BunkerPage: View {
                         .font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
                 }
             }
+            if Parked.signInWithFavilla {
+                SettingsCard {
+                    Text("Sign in with Favilla").font(Brand.body).foregroundStyle(Brand.ink)
+                    Text("An app on another device, or one with a \"Sign in with Favilla\" button, shows a code. Scan it here. A test.")
+                        .font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
+                    BrandButton(title: "SCAN AN APP'S CODE", filled: false) { scanning = true }
+                }
+            }
             Footnote("Lets Nostr apps like Amethyst, Primal and Coracle sign with your KEY while it is in Bluetooth mode. This iPhone passes each request to the KEY over Bluetooth and sends the answer back, even with Favilla closed. Make each app's bunker link in the Nostr client: Settings > Connect apps.")
             if !b.log.isEmpty {
                 BunkerLogCard(showAll: $showAll)
             }
         }
         .onAppear { b.reloadLog() }
+        .fullScreenCover(isPresented: $scanning) { SignInWithFavillaView(onClose: { scanning = false }) }
     }
 }
 

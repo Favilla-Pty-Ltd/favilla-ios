@@ -1067,5 +1067,123 @@ do {
     check(Bunker.pushPlan(bunkerOn: true, paired: true, calls: false, info: info, client: Bunker.ClientInfo(pubkey: other, relays: [])).allSatisfy { !$0.ring && $0.pubkey != other }, "push plan: calls off: the client's own key is never registered")
 }
 
+// Sign in with Favilla (firmware issue #183, KEY 11jh). Held to Tests/sign_in_vectors.json, the same file
+// as the Android app's. Not run against a KEY.
+do {
+    let data = FileManager.default.contents(atPath: "Tests/sign_in_vectors.json") ?? Data()
+    let cases = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["cases"] as? [[String: Any]] ?? []
+    check(cases.count >= 20, "sign in: the vector file is read")
+    for c in cases {
+        let note = c["note"] as? String ?? "?"
+        let r = SignIn.parse(c["text"] as? String ?? "")
+        guard let client = c["client"] as? String else { check(r == nil, "sign in: refused: \(note)"); continue }
+        guard let r else { check(false, "sign in: read: \(note)"); continue }
+        check(r.client == client && r.relays == c["relays"] as? [String] ?? ["?"] && r.secret == c["secret"] as? String && r.name == c["name"] as? String, "sign in: fields: \(note)")
+        check(r.callback == c["callback"] as? String, "sign in: callback: \(note)")
+        check(r.label == c["label"] as? String, "sign in: the KEY's name: \(note)")
+        check(SignIn.acceptBody(r).map { String(format: "%02x", $0) }.joined() == c["body"] as? String, "sign in: BUNKER_ACCEPT's body: \(note)")
+    }
+    check(AppChannel.encryptedRequests.contains(SignIn.cAccept) && SignIn.cAccept == 0x5F && AppChannel.encrypted.contains(SignIn.rResult), "sign in: 0x5F crosses encrypted, 0xC8 comes back encrypted")
+
+    check(SignIn.callback("myapp://x") == "myapp://x" && SignIn.callback(" https://example.com/a?b=c ") == "https://example.com/a?b=c", "sign in: a callback is https or an app's own scheme")
+    for bad in ["http://example.com", "javascript:alert(1)", "JavaScript:alert(1)", "data:text/html,x", "file:///etc/passwd", "content://x", "intent://x", "tel:123", "https:example.com", "https:///x",
+                "noscheme", ":x", "my app://x", "x:" + String(repeating: "a", count: 600), "nostrconnect://x", "", "a\nb://x"] {
+        check(SignIn.callback(bad) == nil, "sign in: callback refused: \(bad.prefix(24))")
+    }
+    check(SignIn.callback(nil) == nil, "sign in: no callback")
+
+    let key = String(repeating: "5a", count: 32), client = String(repeating: "ab", count: 32)
+    check(SignIn.parseResult(Data([1] + [UInt8](repeating: 0x5A, count: 32))) == .allowed(bunkerKey: key), "sign in: allowed is the bunker key alone")
+    check(SignIn.parseResult(Data([0, 1])) == .asking(shown: true) && SignIn.parseResult(Data([0, 0])) == .asking(shown: false), "sign in: asking, shown or not")
+    check(SignIn.parseResult(Data([2])) == .declined && SignIn.parseResult(Data([3])) == .timedOut && SignIn.parseResult(Data([4])) == .nothing, "sign in: declined, timed out, nothing")
+    check(SignIn.parseResult(Data()) == nil && SignIn.parseResult(Data([0])) == nil && SignIn.parseResult(Data([1] + [UInt8](repeating: 0x5A, count: 33))) == nil && SignIn.parseResult(Data([2, 0])) == nil && SignIn.parseResult(Data([9])) == nil, "sign in: a result that is not one")
+
+    func answer(from: String = key, to: String = client, kind: Int = 24133) -> Data {
+        Data("[\"EVENT\",{\"id\":\"00\",\"pubkey\":\"\(from)\",\"created_at\":1800000000,\"kind\":\(kind),\"tags\":[[\"p\",\"\(to)\"]],\"content\":\"sealed\",\"sig\":\"00\"}]".utf8)
+    }
+    check(SignIn.isAnswer(answer(), bunkerKey: key, client: client) && SignIn.isAnswer(answer(), bunkerKey: key.uppercased(), client: client.uppercased()), "sign in: the answer is known")
+    check(!SignIn.isAnswer(answer(from: client), bunkerKey: key, client: client) && !SignIn.isAnswer(answer(to: key), bunkerKey: key, client: client)
+          && !SignIn.isAnswer(answer(kind: 1), bunkerKey: key, client: client) && !SignIn.isAnswer(Data("nothing".utf8), bunkerKey: key, client: client), "sign in: other replies are not the answer")
+
+    let good = "nostrconnect://\(client)?relay=wss%3A%2F%2Frelay.favillakey.io&relay=wss%3A%2F%2Fnos.lol&secret=0123456789abcdef&name=Nostr%20Vault&callback=nostrvault%3A%2F%2Fback"
+    if let r = SignIn.parse(good) {
+        // accept(): asks, collects, takes the answer, passes another client's reply on.
+        final class AcceptKey: ChannelCaller, @unchecked Sendable {
+            var sent: [UInt8] = []
+            var results = 0, polls = 0
+            let key: [UInt8], other: Data, mine: Data
+            init(key: [UInt8], other: Data, mine: Data) { self.key = key; self.other = other; self.mine = mine }
+            func one(_ m: Data, more: Bool) -> Data { var d = Data([more ? 1 : 0, 1, UInt8(m.count & 0xFF), UInt8(m.count >> 8)]); d.append(m); return d }
+            func request(_ cmd: UInt8, _ body: Data, timeout: TimeInterval) async throws -> AppChannel.Answer {
+                sent.append(cmd)
+                switch cmd {
+                case SignIn.cAccept: return AppChannel.Answer(rsp: AppChannel.rAck, ctr: 1, body: Data([0]))
+                case SignIn.cResult:
+                    results += 1
+                    return AppChannel.Answer(rsp: SignIn.rResult, ctr: 1, body: results < 3 ? Data([0, results == 1 ? 0 : 1]) : Data([1] + key))
+                default:
+                    polls += 1
+                    return AppChannel.Answer(rsp: Bunker.rNip46, ctr: 1, body: polls == 1 ? one(other, more: true) : one(mine, more: false))
+                }
+            }
+        }
+        final class AcceptBox: @unchecked Sendable { var key = ""; var message = Data(); var why = ""; var shown: [Bool] = []; var stray: [Data] = [] }
+        let other = answer(to: key)
+        let ak = AcceptKey(key: [UInt8](repeating: 0x5A, count: 32), other: other, mine: answer())
+        let ab = AcceptBox()
+        let acceptDone = DispatchSemaphore(value: 0)
+        Task {
+            do { let got = try await SignIn.accept(r, via: ak, poll: 0.01, onAsking: { ab.shown.append($0) }, stray: { ab.stray.append($0) }); ab.key = got.bunkerKey; ab.message = got.message }
+            catch { ab.why = "\(error)" }
+            acceptDone.signal()
+        }
+        acceptDone.wait()
+        check(ab.why.isEmpty && ab.key == key && ab.message == answer(), "sign in: accept returns the bunker key and the answer")
+        check(ak.sent == [SignIn.cAccept, SignIn.cResult, SignIn.cResult, SignIn.cResult, Bunker.cPoll, Bunker.cPoll], "sign in: accept asks, collects, then polls")
+        check(ab.shown == [true, false, true] && ab.stray == [other], "sign in: shown or not is passed on, and another client's reply is not lost")
+
+        // A KEY before 11jh, and a decline.
+        final class OneAnswer: ChannelCaller, @unchecked Sendable {
+            let first: AppChannel.Answer, then: AppChannel.Answer
+            init(_ f: AppChannel.Answer, _ t: AppChannel.Answer) { first = f; then = t }
+            func request(_ cmd: UInt8, _ body: Data, timeout: TimeInterval) async throws -> AppChannel.Answer { cmd == SignIn.cAccept ? first : then }
+        }
+        func fails(_ first: AppChannel.Answer, _ then: AppChannel.Answer = AppChannel.Answer(rsp: SignIn.rResult, ctr: 1, body: Data([4]))) -> String {
+            final class W: @unchecked Sendable { var why = "" }
+            let w = W(); let s = DispatchSemaphore(value: 0)
+            let k = OneAnswer(first, then)
+            Task { do { _ = try await SignIn.accept(r, via: k, poll: 0.01) } catch { w.why = "\(error)" }; s.signal() }
+            s.wait()
+            return w.why
+        }
+        check(fails(AppChannel.Answer(rsp: AppChannel.rErr, ctr: 1, body: Data([0x07]))) == SignIn.oldFirmware && fails(AppChannel.Answer(rsp: AppChannel.rAck, ctr: 1, body: Data([0x07]))) == SignIn.oldFirmware, "sign in: a KEY before 11jh says so")
+        check(fails(AppChannel.Answer(rsp: AppChannel.rErr, ctr: 1, body: Data([0x05]))).contains("locked") && fails(AppChannel.Answer(rsp: AppChannel.rAck, ctr: 1, body: Data([0x0C]))).contains("16 apps"), "sign in: locked, and full")
+        check(fails(AppChannel.Answer(rsp: AppChannel.rAck, ctr: 1, body: Data([0])), AppChannel.Answer(rsp: SignIn.rResult, ctr: 1, body: Data([2]))).contains("DECLINE")
+              && fails(AppChannel.Answer(rsp: AppChannel.rAck, ctr: 1, body: Data([0])), AppChannel.Answer(rsp: SignIn.rResult, ctr: 1, body: Data([3]))).contains("in time"), "sign in: declined, and nobody pressed")
+
+        // The same request again within a minute.
+        final class Clock: @unchecked Sendable { var t = Date(timeIntervalSince1970: 1_800_000_000) }
+        let clock = Clock()
+        let kept = SignIn.Kept(now: { clock.t })
+        check(kept.get(r) == nil, "sign in: nothing kept at first")
+        kept.put(r, Data("answer".utf8))
+        clock.t = clock.t.addingTimeInterval(59)
+        check(kept.get(r) == Data("answer".utf8), "sign in: the same request within a minute gets the same answer")
+        check(SignIn.parse(good.replacingOccurrences(of: "0123456789abcdef", with: "0123456789abcdee")).map { kept.get($0) == nil } == true, "sign in: another secret is another request")
+        clock.t = clock.t.addingTimeInterval(1)
+        check(kept.get(r) == nil, "sign in: after a minute it is gone")
+
+        // The request's relays, beside the KEY's own.
+        let own = ["wss://relay.favillakey.io"]
+        var lines = SignIn.withRelays("", r)
+        check(lines == "\(client)|wss://relay.favillakey.io,wss://nos.lol" && SignIn.extraRelays(lines, own: own) == ["wss://nos.lol"], "sign in: the request's relays are kept, the KEY's own left out")
+        if let r2 = SignIn.parse(good.replacingOccurrences(of: "nos.lol", with: "relay.damus.io")) { lines = SignIn.withRelays(lines, r2) }
+        check(SignIn.extraRelays(lines, own: own) == ["wss://relay.damus.io"], "sign in: the same client again replaces its line")
+        if let r3 = SignIn.parse(good.replacingOccurrences(of: client, with: String(repeating: "cd", count: 32))) { lines = SignIn.withRelays(lines, r3) }
+        check(SignIn.extraRelays(lines, own: own) == ["wss://relay.damus.io", "wss://nos.lol"], "sign in: another client adds a line")
+        check(SignIn.extraRelays("junk\n" + client + "|ws://plain.example,javascript:x", own: own).isEmpty && SignIn.extraRelays("", own: own).isEmpty, "sign in: a stored line that is not one is ignored")
+    } else { check(false, "sign in: the sample request is read") }
+}
+
 print(failures == 0 ? "ALL PASSED" : "\(failures) FAILED")
 exit(failures == 0 ? 0 : 1)

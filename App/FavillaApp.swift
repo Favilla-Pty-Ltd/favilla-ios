@@ -200,6 +200,7 @@ struct RootView: View {
         .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { activity in
             LinkOpener.shared.open(activity.webpageURL)
         }
+        .task { LinkOpener.shared.sample() }
         .alert(arrived?.ok == true ? "Sealed" : "Not sealed", isPresented: Binding(get: { arrived != nil }, set: { if !$0 { arrived = nil } })) {
             Button("OK", role: .cancel) { arrived = nil }
         } message: {

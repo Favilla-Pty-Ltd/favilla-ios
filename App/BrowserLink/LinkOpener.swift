@@ -21,6 +21,23 @@ final class LinkOpener: ObservableObject {
     private var waiting: String?
     private var last: (text: String, at: Date)?
 
+    // Sign in with Favilla (firmware issue #183): https://favillakey.io/connect/#<a nostrconnect request>.
+    // The request holds the secret: never logged, and kept only until the page has it.
+    var signInOpen = 0
+    @Published private(set) var signInArrived = 0
+    private var signInWaiting: String?
+    func takeSignIn() -> String? { defer { signInWaiting = nil }; return signInWaiting }
+
+    static func isSignIn(_ url: URL) -> Bool {
+        url.scheme?.lowercased() == "https" && url.host?.lowercased() == "favillakey.io" && (url.path == "/connect/" || url.path == "/connect")
+    }
+
+    /// Sample runs of the sign-in page (the simulator).
+    func sample() {
+        guard let m = Demo.mode, m.hasPrefix("signin-"), signInOpen == 0 else { return }
+        present(tries: 10) { close in AnyView(SignInWithFavillaView(initial: nil, onClose: close)) }
+    }
+
     /// The link an open page was told about, once.
     func take() -> String? { defer { waiting = nil }; return waiting }
 
@@ -29,12 +46,22 @@ final class LinkOpener: ObservableObject {
     /// within a few seconds is the same tap, not a second QR.
     @discardableResult
     func open(_ url: URL?) -> Bool {
-        guard let url, LinkOpener.isOurs(url) else { return false }
+        guard let url else { return false }
+        if LinkOpener.isSignIn(url) {
+            let text = url.absoluteString
+            if let last, last.text == text, Date().timeIntervalSince(last.at) < 5 { return true }
+            last = (text, Date())
+            Bunker.log("sign in with Favilla: a link from outside the app")       // never the link itself
+            if signInOpen > 0 { signInWaiting = text; signInArrived += 1 }
+            else { present(tries: 10) { close in AnyView(SignInWithFavillaView(initial: text, onClose: close)) } }
+            return true
+        }
+        guard LinkOpener.isOurs(url) else { return false }
         let text = url.absoluteString
         if let last, last.text == text, Date().timeIntervalSince(last.at) < 5 { return true }
         last = (text, Date())
         Bunker.log("browser link: a link from outside the app")       // never the link itself
-        if pagesOpen > 0 { waiting = text; arrived += 1 } else { present(text, tries: 10) }
+        if pagesOpen > 0 { waiting = text; arrived += 1 } else { present(tries: 10) { close in AnyView(BrowserLinkView(initial: text, onClose: close)) } }
         return true
     }
 
@@ -46,17 +73,17 @@ final class LinkOpener: ObservableObject {
 
     /// Over whatever is on screen: Home, VAULT, NOSTR, BITCOIN, Settings or
     /// another sheet. From a cold start the window may not be up yet.
-    private func present(_ text: String, tries: Int) {
+    private func present(tries: Int, _ page: @escaping (@escaping () -> Void) -> AnyView) {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         let window = scenes.first { $0.activationState == .foregroundActive }?.keyWindow ?? scenes.compactMap(\.keyWindow).first
         guard var top = window?.rootViewController else {
             guard tries > 0 else { return }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self.present(text, tries: tries - 1) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self.present(tries: tries - 1, page) }
             return
         }
         while let next = top.presentedViewController, !next.isBeingDismissed { top = next }
         let host = UIHostingController(rootView: AnyView(EmptyView()))
-        host.rootView = AnyView(BrowserLinkView(initial: text) { [weak host] in host?.dismiss(animated: true) })
+        host.rootView = page { [weak host] in host?.dismiss(animated: true) }
         host.modalPresentationStyle = .fullScreen
         top.present(host, animated: true)
     }

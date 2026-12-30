@@ -117,11 +117,11 @@ enum AppChannel {
     // 11bi (issue #38): a password made by the KEY for a new-password field.
     static let cGenPw: UInt8 = 0x4F         // [kind][minLen][maxLen][required][allowed][sLen][specials] -> rGenPw
     static let rGenPw: UInt8 = 0xC1         // encrypted: [status][pLen][password]
-    static let encryptedRequests: Set<UInt8> = [cPwSave, cImportItem, cPwAlso]
+    static let encryptedRequests: Set<UInt8> = [cPwSave, cImportItem, cPwAlso, SignIn.cAccept]
     static let rErr: UInt8 = 0xBF
 
     /// Answers whose body is encrypted.
-    static let encrypted: Set<UInt8> = [rLogin, rCtap, rList, rOtp, rApi, rHealth, rGenPw, rFind, rListState, rListAnswer, rDupCount, rDupGroups, SealedFolder.rResult]
+    static let encrypted: Set<UInt8> = [rLogin, rCtap, rList, rOtp, rApi, rHealth, rGenPw, rFind, rListState, rListAnswer, rDupCount, rDupGroups, SealedFolder.rResult, SignIn.rResult]
 
     // The account list cache (KEY 11gm, issues #92 and #93). VAULT mode, VAULT
     // PIN in; none of the three shows anything on the KEY.

@@ -1,0 +1,169 @@
+{
+ "about": "Sign in with Favilla (firmware issue #183): what the phone takes from a nostrconnect request. Written by the app chat from the KEY's docs/BLE_PASSKEY_PROTOCOL.md and docs/SIGN_IN_WITH_FAVILLA.md; the same file in both apps. body is BUNKER_ACCEPT's body before it is encrypted.",
+ "cases": [
+  {
+   "note": "plain request",
+   "text": "nostrconnect://abababababababababababababababababababababababababababababababab?relay=wss%3A%2F%2Frelay.favillakey.io&secret=0123456789abcdef&name=Nostr%20Vault",
+   "client": "abababababababababababababababababababababababababababababababab",
+   "relays": [
+    "wss://relay.favillakey.io"
+   ],
+   "secret": "0123456789abcdef",
+   "name": "Nostr Vault",
+   "callback": null,
+   "label": "Nostr Vault",
+   "body": "0b4e6f737472205661756c74abababababababababababababababababababababababababababababababab1030313233343536373839616263646566"
+  },
+  {
+   "note": "two relays, a callback with its own scheme, things we ignore",
+   "text": "nostrconnect://abababababababababababababababababababababababababababababababab?relay=wss%3A%2F%2Frelay.favillakey.io&relay=wss%3A%2F%2Fnos.lol%2F&secret=s3cr-et_1&name=My+App&perms=sign_event%3A1&url=https%3A%2F%2Fexample.com&image=x&callback=myapp%3A%2F%2Fsigner",
+   "client": "abababababababababababababababababababababababababababababababab",
+   "relays": [
+    "wss://relay.favillakey.io",
+    "wss://nos.lol"
+   ],
+   "secret": "s3cr-et_1",
+   "name": "My+App",
+   "callback": "myapp://signer",
+   "label": "My+App",
+   "body": "064d792b417070abababababababababababababababababababababababababababababababab09733363722d65745f31"
+  },
+  {
+   "note": "the web link form",
+   "text": "https://favillakey.io/connect/#nostrconnect%3A%2F%2Fabababababababababababababababababababababababababababababababab%3Frelay%3Dwss%253A%252F%252Frelay.favillakey.io%26secret%3Dabc%26name%3DWeb%2520App%26callback%3Dhttps%253A%252F%252Fexample.com%252Fdone",
+   "client": "abababababababababababababababababababababababababababababababab",
+   "relays": [
+    "wss://relay.favillakey.io"
+   ],
+   "secret": "abc",
+   "name": "Web App",
+   "callback": "https://example.com/done",
+   "label": "Web App",
+   "body": "0757656220417070abababababababababababababababababababababababababababababababab03616263"
+  },
+  {
+   "note": "upper-case key, no name, a long name cut for the KEY",
+   "text": "nostrconnect://ABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABAB?relay=wss://relay.example.com:4848/path&secret=x&name=A%20very%20long%20application%20name%20that%20goes%20on%20and%20on",
+   "client": "abababababababababababababababababababababababababababababababab",
+   "relays": [
+    "wss://relay.example.com:4848/path"
+   ],
+   "secret": "x",
+   "name": "A very long application name that goes o",
+   "callback": null,
+   "label": "A very long application",
+   "body": "17412076657279206c6f6e67206170706c69636174696f6eabababababababababababababababababababababababababababababababab0178"
+  },
+  {
+   "note": "a name the KEY cannot show falls back; a web callback over http is dropped",
+   "text": "nostrconnect://abababababababababababababababababababababababababababababababab?relay=wss%3A%2F%2Fr.example&secret=x&name=%E7%B4%AB&callback=http%3A%2F%2Fexample.com",
+   "client": "abababababababababababababababababababababababababababababababab",
+   "relays": [
+    "wss://r.example"
+   ],
+   "secret": "x",
+   "name": "紫",
+   "callback": null,
+   "label": "app",
+   "body": "03617070abababababababababababababababababababababababababababababababab0178"
+  },
+  {
+   "note": "dangerous callbacks are dropped, the request stands",
+   "text": "nostrconnect://abababababababababababababababababababababababababababababababab?relay=wss%3A%2F%2Fr.example&secret=x&name=A&callback=javascript%3Aalert(1)",
+   "client": "abababababababababababababababababababababababababababababababab",
+   "relays": [
+    "wss://r.example"
+   ],
+   "secret": "x",
+   "name": "A",
+   "callback": null,
+   "label": "A",
+   "body": "0141abababababababababababababababababababababababababababababababab0178"
+  },
+  {
+   "note": "an intent callback is dropped",
+   "text": "nostrconnect://abababababababababababababababababababababababababababababababab?relay=wss%3A%2F%2Fr.example&secret=x&name=A&callback=intent%3A%2F%2Fx%23Intent%3Bend",
+   "client": "abababababababababababababababababababababababababababababababab",
+   "relays": [
+    "wss://r.example"
+   ],
+   "secret": "x",
+   "name": "A",
+   "callback": null,
+   "label": "A",
+   "body": "0141abababababababababababababababababababababababababababababababab0178"
+  },
+  {
+   "note": "only wss relays count; five given, four kept; one twice",
+   "text": "nostrconnect://abababababababababababababababababababababababababababababababab?relay=ws%3A%2F%2Fplain.example&relay=wss%3A%2F%2Fa.example&relay=wss%3A%2F%2Fa.example&relay=wss%3A%2F%2Fb.example&relay=wss%3A%2F%2Fc.example&relay=wss%3A%2F%2Fd.example&relay=wss%3A%2F%2Fe.example&secret=x",
+   "client": "abababababababababababababababababababababababababababababababab",
+   "relays": [
+    "wss://a.example",
+    "wss://b.example",
+    "wss://c.example",
+    "wss://d.example"
+   ],
+   "secret": "x",
+   "name": "",
+   "callback": null,
+   "label": "app",
+   "body": "03617070abababababababababababababababababababababababababababababababab0178"
+  },
+  {
+   "note": "no secret",
+   "text": "nostrconnect://abababababababababababababababababababababababababababababababab?relay=wss%3A%2F%2Fr.example&name=A"
+  },
+  {
+   "note": "an empty secret",
+   "text": "nostrconnect://abababababababababababababababababababababababababababababababab?relay=wss%3A%2F%2Fr.example&secret="
+  },
+  {
+   "note": "a secret with a space",
+   "text": "nostrconnect://abababababababababababababababababababababababababababababababab?relay=wss%3A%2F%2Fr.example&secret=a%20b"
+  },
+  {
+   "note": "a secret of 65 characters",
+   "text": "nostrconnect://abababababababababababababababababababababababababababababababab?relay=wss%3A%2F%2Fr.example&secret=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  {
+   "note": "two secrets",
+   "text": "nostrconnect://abababababababababababababababababababababababababababababababab?relay=wss%3A%2F%2Fr.example&secret=a&secret=b"
+  },
+  {
+   "note": "no relay",
+   "text": "nostrconnect://abababababababababababababababababababababababababababababababab?secret=abc"
+  },
+  {
+   "note": "only a plain ws relay",
+   "text": "nostrconnect://abababababababababababababababababababababababababababababababab?relay=ws%3A%2F%2Fr.example&secret=abc"
+  },
+  {
+   "note": "a short key",
+   "text": "nostrconnect://ababababababababababababababababababababababababababababababab?relay=wss%3A%2F%2Fr.example&secret=abc"
+  },
+  {
+   "note": "a key that is not hex",
+   "text": "nostrconnect://zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz?relay=wss%3A%2F%2Fr.example&secret=abc"
+  },
+  {
+   "note": "a bunker link is not a request",
+   "text": "bunker://abababababababababababababababababababababababababababababababab?relay=wss%3A%2F%2Fr.example&secret=abc"
+  },
+  {
+   "note": "another site's link",
+   "text": "https://example.com/connect/#nostrconnect%3A%2F%2Fabababababababababababababababababababababababababababababababab%3Frelay%3Dwss%253A%252F%252Fr.example%26secret%3Dabc"
+  },
+  {
+   "note": "our link with a query in place of the fragment",
+   "text": "https://favillakey.io/connect/?nostrconnect%3A%2F%2Fabababababababababababababababababababababababababababababababab%3Frelay%3Dwss%253A%252F%252Fr.example%26secret%3Dabc"
+  },
+  {
+   "note": "a broken percent escape",
+   "text": "nostrconnect://abababababababababababababababababababababababababababababababab?relay=wss%3A%2F%2Fr.example&secret=a%2"
+  },
+  {
+   "note": "empty",
+   "text": ""
+  }
+ ]
+}

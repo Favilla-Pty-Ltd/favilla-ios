@@ -119,7 +119,7 @@ final class BunkerService: ObservableObject {
             }
             guard !reqs.isEmpty || waiting > 0 else { return }
             if !reqs.isEmpty { Bunker.log("nudge: \(reqs.count) request\(reqs.count == 1 ? "" : "s") from the bridge") }
-            var o = await Bunker.serve(reqs, via: NostrLink.shared, relays: i.relays, until: Date().addingTimeInterval(8), poll: waiting > 0)
+            var o = await Bunker.serve(reqs, via: NostrLink.shared, relays: i.allRelays, until: Date().addingTimeInterval(8), poll: waiting > 0)
             if o.taken + o.replies > 0 || o.error != nil {
                 Bunker.log("nudge: taken \(o.taken), replies \(o.replies), accepted \(o.sent)" + (o.waiting ? ", still waiting" : "") + (o.error.map { ", \($0)" } ?? ""))
             }
@@ -135,7 +135,7 @@ final class BunkerService: ObservableObject {
                 guard !next.isEmpty else { continue }
                 Bunker.log("follow-on: \(next.count) request\(next.count == 1 ? "" : "s") from the bridge")
                 reqs += next
-                o = await Bunker.serve(next, via: NostrLink.shared, relays: i.relays, until: Date().addingTimeInterval(8))
+                o = await Bunker.serve(next, via: NostrLink.shared, relays: i.allRelays, until: Date().addingTimeInterval(8))
                 Bunker.log("follow-on: taken \(o.taken), replies \(o.replies), accepted \(o.sent)" + (o.waiting ? ", still waiting" : "") + (o.error.map { ", \($0)" } ?? ""))
                 quietAt = Date().addingTimeInterval(6)
             }
@@ -373,6 +373,7 @@ final class BunkerService: ObservableObject {
         var keys = info?.all ?? []
         if let pk = Bunker.ClientInfo.load()?.pubkey, !keys.contains(pk) { keys.append(pk) }
         Bunker.store.removeObject(forKey: Bunker.ClientInfo.key)
+        Bunker.store.removeObject(forKey: "signInRelays")
         bridgeRetry?.cancel(); bridgeRetry = nil
         Bunker.log("pairing forgotten: taking back \(keys.count) registration\(keys.count == 1 ? "" : "s") at the push bridge")
         Task { await takeBack(keys); reloadLog() }
@@ -433,6 +434,12 @@ final class BunkerService: ObservableObject {
     }
 
     /// The route changed: the listener only runs on Bluetooth.
+    /// An app was just let in by "Sign in with Favilla" (firmware issue #183): it has its own bunker key
+    /// and its own relays. Listen again with both; if the bunker was off, turn it on, as the page said.
+    func signedIn() {
+        if on { stop(); refreshKeys(why: "after a sign-in"); if active { startIfReady() } } else { turnOn() }
+    }
+
     func refresh() { stop(); if active { startIfReady() }; NostrLink.shared.stayUp() }
 
     private func startIfReady() {
@@ -441,7 +448,9 @@ final class BunkerService: ObservableObject {
         Bunker.beat()
         beatTimer?.invalidate()
         beatTimer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { _ in Bunker.beat() }
-        for r in i.relays { if let u = URL(string: r) { listen(u, pubkeys: i.all) } }
+        // The KEY's relays, and those of apps signed in with "Sign in with Favilla" (firmware issue #183).
+        // The push bridge is told the KEY's own only: nothing new leaves the iPhone for it.
+        for r in i.allRelays { if let u = URL(string: r) { listen(u, pubkeys: i.all) } }
         // Anything the extension missed, and replies the KEY finished after it stopped.
         Task {
             let missed = await pendingAll(i)
@@ -515,7 +524,7 @@ final class BunkerService: ObservableObject {
         repeat {
             let batch = queue; queue = []
             // An approval on the KEY can take a while; keep polling up to a minute (the KEY keeps replies 60 s).
-            let o = await Bunker.serve(batch, via: NostrLink.shared, relays: i.relays, until: Date().addingTimeInterval(60), poll: poll)
+            let o = await Bunker.serve(batch, via: NostrLink.shared, relays: i.allRelays, until: Date().addingTimeInterval(60), poll: poll)
             if o.taken + o.replies > 0 || o.error != nil {
                 Bunker.log("app: taken \(o.taken), replies \(o.replies), accepted \(o.sent)" + (o.error.map { ", \($0)" } ?? ""))
             }

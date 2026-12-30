@@ -604,6 +604,21 @@ func vaultSpendChecks() {
 /// The KEY's menu names the app sends people to (firmware issue #164). The titles are the
 /// KEY's own rows in src/multisig_ui.inc: with #163 (branch bitcoin-menus, 741a5b39) and before it.
 func keyMenuChecks() {
+    // Settings (firmware issue #180): the same words in both apps.
+    do {
+        typealias S = KeyMenu.Settings
+        check(S.title == "Settings" && S.done == "Done" && S.keyName == "Favilla KEY" && S.paired == "Paired with this phone" && S.noKey == "No KEY yet" && S.noKeyLine == "Pair one to get started" && S.pair == "PAIR MY KEY", "settings: the KEY card")
+        check([S.passwords, S.nostr, S.help] == ["PASSWORDS", "NOSTR", "HELP"] && [S.autofill, S.backup, S.computers, S.connection, S.connectApps, S.ring, S.guide, S.troubleshooting, S.privacy] == ["AutoFill", "Vault backup", "Computers", "Connection", "Connect apps", "Ring for calls", "Setup guide", "Troubleshooting", "Privacy policy"], "settings: the rows")
+        check(S.guideUrl == "https://favillakey.io/start/" && [S.on, S.off, S.turnOn, S.never, S.none] == ["On", "Off", "Turn on", "Never", "None"] && S.computers(0) == "None" && S.computers(2) == "2", "settings: the states")
+        check(S.yourKey == "Your KEY" && S.find == "Find my KEY" && S.switchMode == "Switch mode" && S.lockedLink == "Everything goes over the app's own locked link. Other apps on this phone can't ask your KEY for anything." && S.forget == "Forget this KEY" && S.forgetLine == "Your logins stay on the KEY. You can pair it again any time.", "settings: Your KEY")
+        check(S.forgetAsk == "Forget this KEY?" && S.forgetAskLine == "This phone will no longer reach your KEY until you pair it again." && S.forgetAgain == "Tap again to forget", "settings: forgetting is asked twice")
+        check(S.troubleLine == "If something isn't working, send these to support. They never hold a password or a message." && S.logs == "LOGS" && [S.lastSignIn, S.bluetoothLog, S.appsLog, S.chatLog] == ["Last sign-in", "Bluetooth", "Connect apps and calls", "Secure chat"], "settings: Troubleshooting")
+        check(S.copyAll == "COPY ALL LOGS" && S.copied == "COPIED" && S.email == "EMAIL SUPPORT" && S.support == "support@favillakey.io" && S.emailLine == "The logs are not put in the email. To send them, copy them first and paste them in." && S.emailSubject == "Favilla app: help", "settings: support")
+    }
+    // The connection (firmware issue #180): the same words in both apps, and what counts as the KEY answering on Wi-Fi.
+    check(KeyMenu.Connection.bluetooth == "Bluetooth" && KeyMenu.Connection.wifi == "Wi-Fi" && KeyMenu.Connection.onWifi == "Your KEY is on Wi-Fi." && KeyMenu.Connection.maybeWifi == "Not found over Bluetooth. Is your KEY on Wi-Fi?" && KeyMenu.Connection.useWifi == "USE WI-FI", "connection: the words")
+    check(KeyMenu.Connection.isKey(status: 200, body: "{\"ok\":true,\"unlocked\":false}") && KeyMenu.Connection.isKey(status: 200, body: "{\"ok\":true,\"unlocked\":true,\"x\":1}"), "connection: the KEY's heartbeat is the KEY")
+    check(!KeyMenu.Connection.isKey(status: 404, body: "{\"ok\":true,\"unlocked\":false}") && !KeyMenu.Connection.isKey(status: 200, body: "<html>router</html>") && !KeyMenu.Connection.isKey(status: 200, body: "{\"ok\":true}") && !KeyMenu.Connection.isKey(status: 200, body: "{\"ok\":true,\"unlocked\":false}" + String(repeating: " ", count: 400)), "connection: anything else is not")
     // Bringing passwords over (firmware issue #177): the same words in both apps.
     do {
         typealias I = KeyMenu.Import

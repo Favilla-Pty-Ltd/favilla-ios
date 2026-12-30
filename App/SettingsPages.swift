@@ -116,6 +116,7 @@ enum SettingsStart {
 
 enum SettingsDest: Hashable {
     case route, bunker, accounts, keyboard, backup, browsers, lastRequest, bluetoothLog, bunkerLog, chatLog
+    case yourKey, autofill, ring, troubleshooting       // the simpler Settings (firmware issue #180)
 }
 
 /// NOSTR > Route: how this iPhone reaches the KEY for the Nostr client.
@@ -126,7 +127,7 @@ struct RoutePage: View {
     @State private var host = UserDefaults.standard.string(forKey: WifiTransport.hostKey) ?? ""
 
     var body: some View {
-        SettingsPage(title: "Route") {
+        SettingsPage(title: KeyMenu.Settings.connection) {
             SettingsCard {
                 Picker("Route", selection: $route) {
                     ForEach(KeyRoute.allCases, id: \.self) { Text($0.title).tag($0) }
@@ -156,7 +157,7 @@ struct RoutePage: View {
     }
 
     private var btStatus: String {
-        guard KeyLink.appPaired else { return "Pair the app with the KEY first (the card at the top of This iPhone)." }
+        guard KeyLink.appPaired else { return "Pair your KEY first: Settings, then the card at the top." }
         if life.isVault { return NostrLink.vaultMode }
         switch nostr.state {
         case .ready: return "Connected to your KEY over Bluetooth."
@@ -489,6 +490,257 @@ struct ChatLogPage: View {
 }
 
 
+// MARK: - The simpler Settings (firmware issue #180)
+
+/// One setting on one line: the KEY's own icon, the name, its state at the right.
+struct SetRow: View {
+    enum Trailing { case chevron, out, none }
+    let icon: String
+    let title: String
+    var state: String? = nil
+    var brass = false
+    var trailing: Trailing = .chevron
+
+    var body: some View {
+        HStack(spacing: 14) {
+            MenuIcon(name: icon, size: 22).foregroundStyle(Brand.brass).frame(width: 26)
+            Text(title).font(Brand.font(17)).foregroundStyle(Brand.ink)
+            Spacer(minLength: 8)
+            if let st = state, !st.isEmpty {
+                Text(st).font(Brand.font(16, brass ? .semibold : .regular)).foregroundStyle(brass ? Brand.brass : Brand.grey).lineLimit(1)
+            }
+            switch trailing {
+            case .chevron: Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(Brand.faint)
+            case .out: Image(systemName: "arrow.up.right").font(.system(size: 12, weight: .semibold)).foregroundStyle(Brand.faint)
+            case .none: EmptyView()
+            }
+        }
+        .padding(.horizontal, 16).frame(minHeight: 50)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+    }
+}
+
+struct SetGroup<Content: View>: View {
+    let title: String
+    @ViewBuilder let content: Content
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title).font(Brand.label).tracking(2).foregroundStyle(Brand.brass).padding(.leading, 4).accessibilityAddTraits(.isHeader)
+            VStack(spacing: 0) { content }.background(Brand.card).clipShape(RoundedRectangle(cornerRadius: 16))
+        }
+    }
+}
+
+struct SetLine: View {
+    var body: some View { Divider().overlay(Brand.line).padding(.leading, 56) }
+}
+
+/// Opening a page of ours, or the mail app, from Settings.
+enum Support {
+    static func open(_ url: URL) { UIApplication.shared.open(url) }
+
+    /// Every log in one text, for COPY ALL LOGS. The logs hold steps, lengths and reasons, never a
+    /// password or a message (each log's own page says what it keeps).
+    @MainActor static func allLogs() -> String {
+        typealias S = KeyMenu.Settings
+        BunkerService.shared.reloadLog()
+        let chat = (Bunker.store.stringArray(forKey: "chatLog") ?? []).reversed().joined(separator: "\n")
+        let parts: [(String, String)] = [
+            (S.lastSignIn, LastRequest.load() ?? ""),
+            (S.bluetoothLog, LinkLog.shared.text),
+            (S.appsLog, BunkerService.shared.log.joined(separator: "\n")),
+            (S.chatLog, chat),
+        ]
+        return (["Favilla \(ThisPhoneView.version), iOS \(UIDevice.current.systemVersion)"]
+                + parts.map { "== \($0.0) ==\n" + ($0.1.isEmpty ? "(nothing yet)" : $0.1) }).joined(separator: "\n\n")
+    }
+
+    /// The mail to support: the address, a subject and the app's version. The logs are not in it.
+    static var mail: URL? {
+        var c = URLComponents()
+        c.scheme = "mailto"; c.path = KeyMenu.Settings.support
+        c.queryItems = [URLQueryItem(name: "subject", value: KeyMenu.Settings.emailSubject),
+                        URLQueryItem(name: "body", value: "\n\nFavilla \(ThisPhoneView.version), iOS \(UIDevice.current.systemVersion)")]
+        return c.url
+    }
+}
+
+/// Settings > the KEY card: find it, switch mode, forget it. Not paired: the pairing run.
+struct YourKeyPage: View {
+    @ObservedObject var link: KeyLink
+    @Binding var appPaired: Bool
+    var modeName: String?
+    var onSwitch: (() -> Void)?
+    @ObservedObject private var life = KeyLife.shared
+    @State private var asking = false
+    @State private var armed = false
+    private typealias S = KeyMenu.Settings
+    private var paired: Bool { Demo.mode != nil ? true : appPaired }
+    private var mode: String? {
+        if Demo.mode != nil { return "VAULT" }
+        if let m = modeName { return m }
+        switch life.shape { case 1, 2: return "VAULT"; case 3: return "NOSTR"; default: return nil }
+    }
+
+    var body: some View {
+        SettingsPage(title: S.yourKey) {
+            if paired, !link.maybeReset {
+                HStack(spacing: 14) {
+                    EmberMark(size: 40)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(S.keyName).font(Brand.font(19, .semibold)).foregroundStyle(Brand.ink)
+                        HStack(spacing: 8) {
+                            Circle().fill(Brand.ink).frame(width: 8, height: 8)
+                            Text(S.paired).font(Brand.font(15)).foregroundStyle(Brand.grey)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 16).frame(minHeight: 76)
+                .background(Brand.card).clipShape(RoundedRectangle(cornerRadius: 16))
+                .accessibilityElement(children: .combine)
+
+                VStack(spacing: 0) {
+                    Button { link.busy ? link.cancel() : link.probe() } label: {
+                        SetRow(icon: "sf:magnifyingglass", title: S.find, state: link.busy ? "Cancel" : nil)
+                    }
+                    if let onSwitch {
+                        SetLine()
+                        Button(action: onSwitch) { SetRow(icon: "sf:square.grid.2x2", title: S.switchMode, state: mode) }
+                    }
+                }
+                .buttonStyle(.plain)
+                .background(Brand.card).clipShape(RoundedRectangle(cornerRadius: 16))
+                if link.busy || link.result != nil {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(KeyStatus.headline(link)).font(Brand.font(15, .semibold)).foregroundStyle(Brand.ink)
+                        if let d = KeyStatus.detail(link) { Text(d).font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true) }
+                    }
+                    .padding(.horizontal, 4)
+                }
+                Footnote(S.lockedLink)
+
+                // Asked twice: the question, then a second tap.
+                Button {
+                    if armed { forget() } else { asking = true }
+                } label: {
+                    Text(armed ? S.forgetAgain : S.forget).font(Brand.font(17, armed ? .semibold : .regular)).foregroundStyle(armed ? Brand.danger : Brand.brass)
+                        .frame(maxWidth: .infinity, minHeight: 56)
+                        .background(Brand.card).clipShape(RoundedRectangle(cornerRadius: 16))
+                }
+                .buttonStyle(.plain)
+                .confirmationDialog(S.forgetAsk, isPresented: $asking, titleVisibility: .visible) {
+                    Button(S.forget, role: .destructive) {
+                        armed = true
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 6) { armed = false }
+                    }
+                    Button("Cancel", role: .cancel) {}
+                } message: { Text(S.forgetAskLine) }
+                Footnote(S.forgetLine)
+            } else {
+                // Not paired, or the KEY may have been reset: the pairing run, with its search and its code.
+                KeyCard(link: link, appPaired: $appPaired)
+            }
+        }
+        .onReceive(link.$outcome) { _ in appPaired = KeyLink.appPaired }
+    }
+
+    private func forget() {
+        armed = false
+        guard Demo.mode == nil else { return }
+        link.cancel()
+        link.forgetApp(); appPaired = false
+        BunkerService.shared.pairingForgotten()     // every registration at the push bridge is taken back (issue #157)
+    }
+}
+
+/// Settings > AutoFill: whether iOS lets Favilla fill, and the keyboard bar inside it.
+struct AutoFillPage: View {
+    var listOn: Bool
+    @ObservedObject private var state = AutoFillState.shared
+    private typealias S = KeyMenu.Settings
+
+    var body: some View {
+        SettingsPage(title: S.autofill) {
+            SettingsCard {
+                HStack {
+                    Text(KeyMenu.AutoFill.items(android: false)[0].title).font(Brand.font(17, .semibold)).foregroundStyle(Brand.ink)
+                    Spacer()
+                    if let on = state.on { Text(on ? S.on : S.off).font(Brand.font(16)).foregroundStyle(on ? Brand.good : Brand.grey) }
+                }
+                Text(KeyMenu.AutoFill.line).font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
+                if state.on == false { BrandButton(title: KeyMenu.AutoFill.turnOn) { state.turnOn() } }
+            }
+            VStack(spacing: 0) {
+                NavigationLink(value: SettingsDest.keyboard) { SetRow(icon: "sf:keyboard", title: "Keyboard bar", state: listOn ? S.on : S.off) }
+            }
+            .buttonStyle(.plain)
+            .background(Brand.card).clipShape(RoundedRectangle(cornerRadius: 16))
+            Footnote("The keyboard bar shows your accounts above the keyboard. It holds sites and usernames only, never a password.")
+        }
+        .onAppear { state.refresh() }
+    }
+}
+
+/// Settings > Ring for calls: the switch, and what the push service keeps while it is on (firmware issue #157).
+struct RingPage: View {
+    @ObservedObject private var bunker = BunkerService.shared
+    private var text: String {
+        if bunker.ringClosed {
+            return "On: Favilla's push service keeps your Nostr public key, your call relays and this iPhone's alert tokens, so a call can ring."
+        }
+        return bunker.forgetDue
+            ? "Off: calls ring only while Favilla is open. The push service could not be reached to forget this iPhone; Favilla tells it again when next opened."
+            : "Off: calls ring only while Favilla is open, and the push service has been told to forget this iPhone for calls."
+    }
+    var body: some View {
+        SettingsPage(title: KeyMenu.Settings.ring) {
+            SettingsCard {
+                Toggle(isOn: Binding(get: { bunker.ringClosed }, set: { bunker.setRingClosed($0) })) {
+                    Text("Ring for calls when Favilla is closed").font(Brand.body).foregroundStyle(Brand.ink)
+                }
+                .tint(Brand.brass)
+                Text(text).font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
+
+/// Settings > Troubleshooting: every log in one place, one tap to copy them all, and the way to support.
+struct TroubleshootingPage: View {
+    @State private var copied = false
+    @State private var noMail = false
+    private typealias S = KeyMenu.Settings
+
+    var body: some View {
+        SettingsPage(title: S.troubleshooting) {
+            Text(S.troubleLine).font(Brand.font(16)).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true).padding(.horizontal, 4)
+            SetGroup(title: S.logs) {
+                NavigationLink(value: SettingsDest.lastRequest) { SetRow(icon: "password", title: S.lastSignIn) }
+                SetLine()
+                NavigationLink(value: SettingsDest.bluetoothLog) { SetRow(icon: "bluetooth", title: S.bluetoothLog) }
+                SetLine()
+                NavigationLink(value: SettingsDest.bunkerLog) { SetRow(icon: "sign", title: S.appsLog) }
+                SetLine()
+                NavigationLink(value: SettingsDest.chatLog) { SetRow(icon: "sf:bubble.left", title: S.chatLog) }
+            }
+            .buttonStyle(.plain)
+            BrandButton(title: copied ? S.copied : S.copyAll) {
+                guard Demo.mode == nil else { return }
+                UIPasteboard.general.string = Support.allLogs()
+                copied = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) { copied = false }
+            }
+            BrandButton(title: S.email, filled: false) {
+                guard Demo.mode == nil, let u = Support.mail else { return }
+                UIApplication.shared.open(u) { ok in if !ok { DispatchQueue.main.async { noMail = true } } }
+            }
+            Footnote(noMail ? "No mail app is set up on this iPhone. Write to \(S.support)." : S.emailLine)
+        }
+    }
+}
+
 // MARK: - The screen
 
 /// Settings > This iPhone.
@@ -512,135 +764,112 @@ struct ThisPhoneView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var path: [SettingsDest] = []
 
-    /// What the calls switch does, in plain words.
-    private var ringText: String {
-        if bunker.ringClosed {
-            return "On: Favilla's push service keeps your Nostr public key, your call relays and this iPhone's alert tokens, so a call can ring."
+    // One screen (30 Dec 2026, firmware issue #180; the picture is the firmware branch bitcoin-menus,
+    // docs/design/app-settings): the KEY card, then PASSWORDS, NOSTR and HELP, one line a setting with
+    // its state at the right. The same page whichever mode it was opened from. Every explanation is on
+    // the setting's own page. A state the app does not know is left blank, never guessed.
+    private typealias S = KeyMenu.Settings
+    @ObservedObject private var autofill = AutoFillState.shared
+    @ObservedObject private var browsers = BrowserStore.shared
+    private var sample: String? { Demo.mode }
+    private var newOwner: Bool { sample == "settings-new" }
+    private var isPaired: Bool { sample != nil ? !newOwner : appPaired }
+    private var autofillOn: Bool? { sample != nil ? !newOwner : autofill.on }
+    private var backupState: String? {
+        if sample != nil { return newOwner ? S.never : "28 Dec" }
+        guard let i = vault.info else { return nil }                // not known with no KEY near: blank
+        guard let d = i.lastBackup else { return S.never }
+        let f = DateFormatter(); f.locale = Locale(identifier: "en_AU"); f.dateFormat = "d MMM"
+        return f.string(from: d)
+    }
+    private var computerCount: Int { sample != nil ? (newOwner ? 0 : 2) : browsers.browsers.count }
+
+    private var keyCard: some View {
+        HStack(spacing: 14) {
+            EmberMark(size: 40)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(isPaired ? S.keyName : S.noKey).font(Brand.font(19, .semibold)).foregroundStyle(Brand.ink)
+                HStack(spacing: 8) {
+                    Circle().fill(isPaired ? Brand.ink : Brand.grey).frame(width: 8, height: 8)
+                    Text(isPaired ? S.paired : S.noKeyLine).font(Brand.font(15)).foregroundStyle(Brand.grey)
+                }
+            }
+            Spacer(minLength: 8)
+            if isPaired { Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(Brand.faint) }
         }
-        return bunker.forgetDue
-            ? "Off: calls ring only while Favilla is open. The push service could not be reached to forget this iPhone; Favilla tells it again when next opened."
-            : "Off: calls ring only while Favilla is open, and the push service has been told to forget this iPhone for calls."
+        .padding(.horizontal, 16).frame(minHeight: 76)
+        .background(Brand.card).clipShape(RoundedRectangle(cornerRadius: 16))
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
     }
 
     var body: some View {
         NavigationStack(path: $path) {
             ScrollView {
-                VStack(alignment: .leading, spacing: 24) {
-                    KeyCard(link: link, appPaired: $appPaired)
+                VStack(alignment: .leading, spacing: 16) {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(S.title).font(Brand.font(26, .bold)).foregroundStyle(Brand.ink).accessibilityAddTraits(.isHeader)
+                        Spacer()
+                        Button(S.done) { dismiss() }.font(Brand.font(17, .semibold)).foregroundStyle(Brand.brass).frame(minWidth: 44, minHeight: 44)
+                    }
+                    if isPaired {
+                        NavigationLink(value: SettingsDest.yourKey) { keyCard }.buttonStyle(.plain)
+                    } else {
+                        keyCard
+                        BrandButton(title: S.pair) { path = [.yourKey]; if sample == nil { link.pairApp() } }
+                    }
 
-                    if let door, let go {
-                        let other: Door = door == .nostr ? .vault : .nostr
-                        SettingsGroup(title: "MODE") {
-                            Button { dismiss(); go(nil) } label: {
-                                SettingsRow(icon: "square.grid.2x2", title: "Home", subtitle: "Choose NOSTR, VAULT or BITCOIN")
-                            }
-                            RowLine()
-                            Button { dismiss(); go(other) } label: {
-                                SettingsRow(icon: "arrow.left.arrow.right", title: "Go to \(other.title)", subtitle: "You're in \(door.title) now")
-                            }
+                    SetGroup(title: S.passwords) {
+                        NavigationLink(value: SettingsDest.autofill) {
+                            SetRow(icon: "password", title: S.autofill, state: autofillOn.map { $0 ? S.on : S.turnOn }, brass: autofillOn == false)
+                        }
+                        SetLine()
+                        NavigationLink(value: SettingsDest.backup) { SetRow(icon: "backup", title: S.backup, state: backupState) }
+                        SetLine()
+                        NavigationLink(value: SettingsDest.browsers) { SetRow(icon: "browser", title: S.computers, state: S.computers(computerCount)) }
+                    }
+
+                    SetGroup(title: S.nostr) {
+                        NavigationLink(value: SettingsDest.route) {
+                            SetRow(icon: route == .bluetooth ? "bluetooth" : "sf:wifi", title: S.connection, state: route == .bluetooth ? KeyMenu.Connection.bluetooth : KeyMenu.Connection.wifi)
+                        }
+                        SetLine()
+                        // One page for the bunker: the client's Connect apps (its switch, the apps, the links).
+                        Button {
+                            dismiss(); go?(.nostr)
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { NotificationCenter.default.post(name: SettingsStart.openConnect, object: nil) }
+                        } label: { SetRow(icon: "sign", title: S.connectApps, state: bunker.on ? S.on : S.off) }
+                        SetLine()
+                        // What the switch means for the push service is on the row's own page (firmware issue #157).
+                        HStack(spacing: 0) {
+                            NavigationLink(value: SettingsDest.ring) { SetRow(icon: "sf:phone", title: S.ring, trailing: .none) }
+                            Toggle(S.ring, isOn: Binding(get: { bunker.ringClosed }, set: { bunker.setRingClosed($0) }))
+                                .labelsHidden().tint(Brand.brass).padding(.trailing, 14)
                         }
                     }
 
-                    if mode != .vault {
-                        SettingsGroup(title: "NOSTR") {
-                            NavigationLink(value: SettingsDest.route) {
-                                SettingsRow(icon: route == .bluetooth ? "dot.radiowaves.left.and.right" : "wifi", title: "Route", subtitle: routeSubtitle)
-                            }
-                            if mode == .nostr {
-                                RowLine()
-                                // One page for the bunker: the client's Connect apps
-                                // (its switch, the apps, the links). This row goes there.
-                                Button {
-                                    dismiss(); go?(.nostr)
-                                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { NotificationCenter.default.post(name: SettingsStart.openConnect, object: nil) }
-                                } label: {
-                                    SettingsRow(icon: "signature", title: "Connect apps", subtitle: bunkerSubtitle)
-                                }
-                                RowLine()
-                                // Firmware issue #131: one row that says where it went.
-                                SettingsRow(icon: "externaldrive.badge.timemachine", title: "Vault backup", subtitle: "Backup and restore are in VAULT mode", tint: Brand.grey)
-                            }
-                        }
+                    SetGroup(title: S.help) {
+                        Button { Support.open(URL(string: S.guideUrl)!) } label: { SetRow(icon: "book", title: S.guide, trailing: .out) }
+                        SetLine()
+                        NavigationLink(value: SettingsDest.troubleshooting) { SetRow(icon: "sf:wrench.adjustable", title: S.troubleshooting) }
+                        SetLine()
+                        Button { PrivacyPolicy.open() } label: { SetRow(icon: "sf:checkmark.shield", title: S.privacy, trailing: .out) }
                     }
 
-                    if mode == .vault {
-                        SettingsGroup(title: "BACKUP") {
-                            NavigationLink(value: SettingsDest.backup) {
-                                SettingsRow(icon: "externaldrive.badge.timemachine", title: "Vault backup", subtitle: backupSubtitle)
-                            }
-                        }
-                        SettingsGroup(title: "COMPUTERS") {
-                            NavigationLink(value: SettingsDest.browsers) {
-                                SettingsRow(icon: "desktopcomputer", title: "Paired browsers", subtitle: "Browsers whose QR this iPhone answers: sign up, change a password or sign in on a computer")
-                            }
-                        }
-                        SettingsGroup(title: "AUTOFILL") {
-                            Button {
-                                if let u = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(u) }
-                            } label: {
-                                SettingsRow(icon: "key.horizontal", title: "Turn on AutoFill", subtitle: "iOS Settings > General > AutoFill & Passwords > Favilla")
-                            }
-                            RowLine()
-                            NavigationLink(value: SettingsDest.keyboard) {
-                                SettingsRow(icon: "keyboard", title: "Keyboard bar", subtitle: listOn ? "On · \(listCount) account\(listCount == 1 ? "" : "s") listed" : "Off · Favilla is one entry under the key icon")
-                            }
-                        }
-                    }
-
-                    // Firmware issue #157: what leaves this iPhone for calls, and a way to stop it.
-                    // Always here, whichever mode the KEY is in.
-                    SettingsGroup(title: "CALLS") {
-                        SettingsSwitch(icon: "phone.arrow.down.left", title: "Ring for calls when Favilla is closed",
-                                       subtitle: ringText,
-                                       isOn: Binding(get: { bunker.ringClosed }, set: { bunker.setRingClosed($0) }))
-                    }
-
-                    SettingsGroup(title: "DIAGNOSTICS") {
-                        if mode != .nostr {
-                            NavigationLink(value: SettingsDest.lastRequest) {
-                                SettingsRow(icon: "clock.arrow.circlepath", title: "Last sign-in", subtitle: "The steps of the last AutoFill request", tint: Brand.grey)
-                            }
-                            RowLine()
-                        }
-                        NavigationLink(value: SettingsDest.bluetoothLog) {
-                            SettingsRow(icon: "list.bullet.rectangle", title: "Bluetooth log", subtitle: "\(LinkLog.shared.lines.count) lines", tint: Brand.grey)
-                        }
-                        if mode != .vault {
-                            RowLine()
-                            NavigationLink(value: SettingsDest.bunkerLog) {
-                                SettingsRow(icon: "text.alignleft", title: "Bunker and calls log", subtitle: "\(bunker.log.count) lines, with the client's own", tint: Brand.grey)
-                            }
-                            RowLine()
-                            NavigationLink(value: SettingsDest.chatLog) {
-                                SettingsRow(icon: "lock.doc", title: "Secure chat log", subtitle: "The client's own secure-chat lines, last 120", tint: Brand.grey)
-                            }
-                        }
-                    }
-
-                    VStack(alignment: .leading, spacing: 8) {
-                        switch mode {
-                        case .nostr: Text(AppMode.vaultAdds).font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
-                        case .vault:
-                            Text(AppMode.nostrAdds).font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
-                        case .unknown:
-                            Text("Turn on your KEY and choose a mode: Settings then shows what that mode can do.").font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                    .padding(.horizontal, 4)
-
-                    SettingsGroup(title: "ABOUT") {
-                        Button { PrivacyPolicy.open() } label: {
-                            SettingsRow(icon: "hand.raised", title: "Privacy policy", subtitle: PrivacyPolicy.shown)
-                        }
-                    }
-
-                    Text("Favilla \(ThisPhoneView.version)").font(Brand.small).foregroundStyle(Brand.faint).padding(.horizontal, 4)
+                    Text("Favilla \(ThisPhoneView.version)").font(Brand.font(13)).foregroundStyle(Brand.faint).frame(maxWidth: .infinity)
                 }
-                .padding(20)
+                .buttonStyle(.plain)
+                .padding(.horizontal, 20).padding(.top, 14).padding(.bottom, 16)
             }
-            .defaultScrollAnchor(Demo.mode?.hasSuffix("-end") == true ? .bottom : .top)   // sample runs "settings-...-end" show the foot of the page
             .background(Brand.bg.ignoresSafeArea())
-            .onAppear { if let s = SettingsStart.next { SettingsStart.next = nil; path = [s] } }
+            .navigationTitle(S.title)
+            .toolbar(.hidden, for: .navigationBar)
+            .onAppear {
+                if let s = SettingsStart.next { SettingsStart.next = nil; path = [s] }
+                else if sample == "settings-key" { path = [.yourKey] }
+                else if sample == "settings-help" { path = [.troubleshooting] }
+                autofill.refresh()
+            }
             .navigationDestination(for: SettingsDest.self) { d in
                 switch d {
                 case .route: RoutePage(route: $route)
@@ -653,12 +882,10 @@ struct ThisPhoneView: View {
                 case .bluetoothLog: BluetoothLogPage()
                 case .bunkerLog: BunkerLogPage()
                 case .chatLog: ChatLogPage()
-                }
-            }
-            .toolbar {
-                ToolbarItem(placement: .principal) { Lockup(mark: 22, word: 15) }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }.font(Brand.button).foregroundStyle(Brand.brass)
+                case .yourKey: YourKeyPage(link: link, appPaired: $appPaired, modeName: door?.title, onSwitch: go.map { g in { dismiss(); g(nil) } })
+                case .autofill: AutoFillPage(listOn: listOn)
+                case .ring: RingPage()
+                case .troubleshooting: TroubleshootingPage()
                 }
             }
             .toolbarBackground(Brand.bg, for: .navigationBar)

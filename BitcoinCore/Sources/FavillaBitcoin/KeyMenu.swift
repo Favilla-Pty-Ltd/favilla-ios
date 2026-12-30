@@ -165,6 +165,63 @@ public enum KeyMenu {
         return s + "."
     }
 
+    // MARK: Settings (firmware issue #180)
+
+    /// The words of the Settings page and the two pages under its top and its foot, the same in both apps.
+    public enum Settings {
+        public static let title = "Settings"
+        public static let done = "Done"
+        // The KEY card.
+        public static let keyName = "Favilla KEY"
+        public static let paired = "Paired with this phone"
+        public static let noKey = "No KEY yet"
+        public static let noKeyLine = "Pair one to get started"
+        public static let pair = "PAIR MY KEY"
+        // The groups and their rows.
+        public static let passwords = "PASSWORDS", nostr = "NOSTR", help = "HELP"
+        public static let autofill = "AutoFill", backup = "Vault backup", computers = "Computers"
+        public static let connection = "Connection", connectApps = "Connect apps", ring = "Ring for calls"
+        public static let guide = "Setup guide", troubleshooting = "Troubleshooting", privacy = "Privacy policy"
+        public static let guideUrl = "https://favillakey.io/start/"
+        // The states at the right.
+        public static let on = "On", off = "Off", turnOn = "Turn on", never = "Never", none = "None"
+        public static func computers(_ n: Int) -> String { n <= 0 ? none : "\(n)" }
+        // Your KEY.
+        public static let yourKey = "Your KEY"
+        public static let find = "Find my KEY", switchMode = "Switch mode"
+        public static let lockedLink = "Everything goes over the app's own locked link. Other apps on this phone can't ask your KEY for anything."
+        public static let forget = "Forget this KEY"
+        public static let forgetLine = "Your logins stay on the KEY. You can pair it again any time."
+        public static let forgetAsk = "Forget this KEY?"
+        public static let forgetAskLine = "This phone will no longer reach your KEY until you pair it again."
+        public static let forgetAgain = "Tap again to forget"
+        // Troubleshooting.
+        public static let troubleLine = "If something isn't working, send these to support. They never hold a password or a message."
+        public static let logs = "LOGS"
+        public static let lastSignIn = "Last sign-in", bluetoothLog = "Bluetooth", appsLog = "Connect apps and calls", chatLog = "Secure chat"
+        public static let copyAll = "COPY ALL LOGS", copied = "COPIED", email = "EMAIL SUPPORT"
+        public static let support = "support@favillakey.io"
+        public static let emailLine = "The logs are not put in the email. To send them, copy them first and paste them in."
+        public static let emailSubject = "Favilla app: help"
+    }
+
+    // MARK: The connection to the KEY for NOSTR (firmware issue #180)
+
+    /// Bluetooth is the default; these are the words when the KEY turns out to be on Wi-Fi.
+    public enum Connection {
+        public static let bluetooth = "Bluetooth"
+        public static let wifi = "Wi-Fi"
+        /// The KEY answered on the local network.
+        public static let onWifi = "Your KEY is on Wi-Fi."
+        /// Not found over Bluetooth, and the app cannot tell where it is.
+        public static let maybeWifi = "Not found over Bluetooth. Is your KEY on Wi-Fi?"
+        public static let useWifi = "USE WI-FI"
+        /// The answer of the KEY's own heartbeat (`/api/link`): only that counts as the KEY.
+        public static func isKey(status: Int, body: String) -> Bool {
+            status == 200 && body.count < 400 && body.contains("\"ok\":true") && body.contains("\"unlocked\":")
+        }
+    }
+
     // MARK: Bringing passwords over from another app (firmware issue #177)
 
     /// The words of "Bring your passwords", the same in both apps.

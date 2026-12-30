@@ -93,6 +93,16 @@ struct RootView: View {
         if let d { UserDefaults.standard.set(d.rawValue, forKey: "lastDoor") }
         door = d
     }
+    /// The owner's tap on the hand-over page, or a new pairing: the route changes as it does in Settings.
+    private func useRoute(_ r: KeyRoute) {
+        guard Demo.mode == nil else { return }
+        Bunker.log("app: connection \(KeyRoute.current.rawValue) -> \(r.rawValue)")
+        KeyRoute.current = r
+        route = r
+        routeText = LinkSettingsView.routeText(r)
+        if r == .wifi { NostrLink.shared.disconnect() }
+        BunkerService.shared.refresh()
+    }
     private var settingsMode: AppMode { door == .vault ? .vault : door == .nostr ? .nostr : mode }
 
     /// The app's shape follows the KEY's mode (AppShape.swift).
@@ -120,7 +130,7 @@ struct RootView: View {
             }
             if let d = door {
                 if !ready(d) {
-                    SwitchPage(target: d, route: route, link: link, onHome: { go(nil) }, onSettings: { showSettings = true }).transition(.opacity)
+                    SwitchPage(target: d, route: route, link: link, onHome: { go(nil) }, onSettings: { showSettings = true }, onUseWifi: { useRoute(.wifi) }).transition(.opacity)
                 } else if d == .vault {
                     AccountsView(home: true, onSettings: { showSettings = true }, modeMenu: AnyView(vaultMenu), onHome: { go(nil) }).transition(.opacity)
                 }
@@ -198,7 +208,8 @@ struct RootView: View {
         .onReceive(NotificationCenter.default.publisher(for: PairIdentity.cleared)) { _ in paired = false }
         .onReceive(link.$outcome) { _ in paired = KeyLink.appPaired }
         // Pairing has just finished: its last page asks to turn AutoFill on, if it is off (firmware issue #176).
-        .onChange(of: paired) { was, now in if !was && now { autofill.afterPairing() } }
+        // A new pairing sets Bluetooth, whatever was there before (firmware issue #180).
+        .onChange(of: paired) { was, now in if !was && now { useRoute(.bluetooth); autofill.afterPairing() } }
         .fullScreenCover(isPresented: $autofill.asking) { AutoFillAskView { autofill.asking = false } }
         .onChange(of: mode) { old, new in Bunker.log("app: \(old.name) -> \(new.name)") }
         .onAppear { if Demo.settings { DispatchQueue.main.asyncAfter(deadline: .now() + 1) { showSettings = true } } }

@@ -197,6 +197,10 @@ struct SwitchPage: View {
     @ObservedObject private var life = KeyLife.shared
     @State private var appPaired = KeyLink.appPaired
     @State private var asked = 0
+    /// One tap to use Wi-Fi, when NOSTR is asked for over Bluetooth and the KEY is not there (firmware issue #180).
+    var onUseWifi: (() -> Void)? = nil
+    /// nil: nothing to say yet. true: the KEY answered on Wi-Fi. false: not found over Bluetooth for a while.
+    @State private var wifi: Bool? = Demo.mode == "to-nostr-wifi" ? true : nil
 
     private var from: UInt8? { KeyWhere.live(life) }
     private var steps: [String] {
@@ -246,6 +250,18 @@ struct SwitchPage: View {
                             }
                         }
                         .padding(.horizontal, 4)
+                        // The KEY is on Wi-Fi, or may be: one line and one tap, never a trip to Settings.
+                        if target == .nostr, route == .bluetooth, let seen = wifi, let use = onUseWifi {
+                            VStack(alignment: .leading, spacing: 12) {
+                                Text(seen ? KeyMenu.Connection.onWifi : KeyMenu.Connection.maybeWifi)
+                                    .font(Brand.font(16, .semibold)).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true)
+                                BrandButton(title: KeyMenu.Connection.useWifi, filled: seen, action: use)
+                            }
+                            .padding(16)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Brand.card).clipShape(RoundedRectangle(cornerRadius: 14))
+                            .overlay(RoundedRectangle(cornerRadius: 14).stroke(seen ? Brand.brass : Brand.line, lineWidth: 1))
+                        }
                     } else {
                         KeyCard(link: link, appPaired: $appPaired)
                     }
@@ -254,6 +270,17 @@ struct SwitchPage: View {
                 .padding(20)
             }
             .background(Brand.bg.ignoresSafeArea())
+            .task(id: route) {
+                // Over Bluetooth, waiting for NOSTR: is the KEY on Wi-Fi instead? Asked every few
+                // seconds while this page is up; after 8 s with no KEY the question is put anyway.
+                guard Demo.mode == nil, target == .nostr, route == .bluetooth, onUseWifi != nil else { return }
+                let began = Date()
+                while !Task.isCancelled {
+                    if await KeyRoute.keyOnWifi() { wifi = true }
+                    else if wifi != true, from == nil, Date().timeIntervalSince(began) > 8 { wifi = false }
+                    try? await Task.sleep(nanoseconds: 4_000_000_000)
+                }
+            }
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(Brand.bg, for: .navigationBar)
             .toolbar {

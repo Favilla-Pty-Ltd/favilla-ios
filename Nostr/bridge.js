@@ -128,7 +128,7 @@
     hub.insertBefore(grp, list);
   }
   // The app sets the row's subtitle ("Bluetooth" / "Wi-Fi: 192.168.1.20") and the route.
-  var route = window.__favillaInitialRoute === 'bluetooth' ? 'bluetooth' : 'wifi';
+  var route = window.__favillaInitialRoute === 'wifi' ? 'wifi' : 'bluetooth';   // Bluetooth unless the owner chose Wi-Fi (firmware issue #180)
   var bunkerOn = false, bunkerLine = '', bunkerBusy = false;
   // 27 Nov: the bunker lives on one page, Connect apps. The app sends its
   // side here (on or off, what it is doing), and the switch below works it.

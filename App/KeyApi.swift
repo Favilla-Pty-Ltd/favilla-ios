@@ -64,19 +64,6 @@ enum KeyRoute: String, CaseIterable {
         set { UserDefaults.standard.set(newValue.rawValue, forKey: key) }
     }
 
-    /// Is the KEY answering on Wi-Fi at the address the page last used? Asked only on the hand-over
-    /// page, over Bluetooth, while the KEY is not found. Only an address already used is asked (so
-    /// iOS has already been asked about the local network), and only the KEY's own heartbeat counts.
-    static func keyOnWifi() async -> Bool {
-        guard let host = WifiTransport.target(for: "localhost"), WifiTransport.isLocal(host), let url = URL(string: "http://\(host)/api/link") else { return false }
-        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 3)
-        req.httpMethod = "GET"
-        let cfg = URLSessionConfiguration.ephemeral
-        cfg.httpCookieStorage = nil; cfg.urlCache = nil; cfg.timeoutIntervalForResource = 4
-        guard let (data, resp) = try? await URLSession(configuration: cfg).data(for: req), let http = resp as? HTTPURLResponse, data.count < 400 else { return false }
-        return KeyMenu.Connection.isKey(status: http.statusCode, body: String(data: data, encoding: .utf8) ?? "")
-    }
-
     var title: String { self == .bluetooth ? "Bluetooth" : "Wi-Fi" }
 }
 

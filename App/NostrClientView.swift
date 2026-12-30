@@ -296,7 +296,7 @@ struct NostrClientView: UIViewRepresentable {
             let bunker = Bunker.on ? "on" : "off"         // the Connect apps note (bridge.js)
             guard text + route + bunker != lastRoute, let wv = webView else { return }
             lastRoute = text + route + bunker
-            let arg = (try? String(data: JSONSerialization.data(withJSONObject: [text, route, bunker]), encoding: .utf8)) ?? "[\"\", \"wifi\", \"off\"]"
+            let arg = (try? String(data: JSONSerialization.data(withJSONObject: [text, route, bunker]), encoding: .utf8)) ?? "[\"\", \"bluetooth\", \"off\"]"
             wv.evaluateJavaScript("window.__favillaSetRoute && window.__favillaSetRoute(\(arg)[0], \(arg)[1], \(arg)[2])")
         }
 

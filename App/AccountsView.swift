@@ -1526,7 +1526,6 @@ struct AccountsView: View {
             .padding(.horizontal, 16)
         }
     }
-    }
 
     private func toggle(_ key: String) {
         if selected.contains(key) { selected.remove(key) }

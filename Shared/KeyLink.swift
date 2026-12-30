@@ -1559,6 +1559,9 @@ enum Demo {
         entry(5, "news.example.com", "reader", 0x4F),
         entry(6, "cloud.example.io", "you@example.com", 0x47),
     ]
+    /// The sample accounts with a changed password waiting for its answer, and an old copy whose login is
+    /// gone (firmware issue #184).
+    static let accountsOld: [AppChannel.ListEntry] = accounts + [entry(8, "mail.example.com (old)", "you@example.com", 0x41), entry(9, "forum.example.net (old)", "you", 0x41)]
     static let passkeySites: Set<String> = ["example.io"]
     /// Two passkeys of one account beside its password, and an account that is a passkey only.
     static let passkeys: [AppChannel.ListEntry] = [

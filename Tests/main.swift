@@ -1067,5 +1067,9 @@ do {
     check(Bunker.pushPlan(bunkerOn: true, paired: true, calls: false, info: info, client: Bunker.ClientInfo(pubkey: other, relays: [])).allSatisfy { !$0.ring && $0.pubkey != other }, "push plan: calls off: the client's own key is never registered")
 }
 
+// PW_PUT_BACK (firmware issue #184, KEY 11jk).
+check(AppChannel.cPwPutBack == 0x60 && AppChannel.pwPutBackBody(Data(repeating: 7, count: 8)) == Data(repeating: 7, count: 8) && AppChannel.pwPutBackBody(Data(repeating: 7, count: 7)) == nil
+      && !AppChannel.encryptedRequests.contains(AppChannel.cPwPutBack), "put back: 0x60 carries the old copy's id, not encrypted")
+
 print(failures == 0 ? "ALL PASSED" : "\(failures) FAILED")
 exit(failures == 0 ? 0 : 1)

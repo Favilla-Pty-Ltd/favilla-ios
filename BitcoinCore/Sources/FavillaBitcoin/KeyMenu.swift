@@ -278,6 +278,34 @@ public enum KeyMenu {
     // MARK: A login's page (firmware issue #167)
 
     /// The words of a login's page and the two pages under it, the same in both apps.
+    /// The old password the KEY keeps after a change, until the owner says whether the site took the new one
+    /// (firmware issue #184). The same words in both apps.
+    public enum OldCopy {
+        public static func cardTitle(_ count: Int) -> String { count == 1 ? "DID THE NEW PASSWORD WORK?" : "DID THE NEW PASSWORDS WORK?" }
+        public static let test = "Test it"
+        public static let no = "No"
+        public static let works = "It works"
+        public static let hint = "Test it first. If the site takes the new password, tap It works. If not, tap No and the old one goes back."
+        public static let askBack = "Go back to the old password?"
+        public static let askBackMore = "The new one is removed from the KEY."
+        public static let askBackYes = "Go back to the old one"
+        public static func backOnKey(_ site: String) -> String { "The KEY shows OLD PASSWORD for \(site), \"Use the old password again\". Hold ENTER there." }
+        public static let backDone = "The old password is back on your KEY. The new one is gone."
+        public static func worksOnKey(_ site: String) -> String { "The KEY shows DELETE ENTRY for \(site). Hold ENTER there to let the old password go." }
+        public static let worksDone = "The old password is gone from your KEY."
+        /// A KEY before 11jk has no PW_PUT_BACK.
+        public static let needsUpdate = "Update your KEY to do this from the phone. On the KEY: open the old login in PASSWORDS, press DOWN for MORE, then PUT THIS ONE BACK."
+        /// An old copy whose login is gone: it holds the only password.
+        public static let onlyOne = "This is the only password left for this site."
+        public static let putItBack = "PUT IT BACK"
+        public static let onlyOneMore = "The login it was kept for has been deleted. Put it back and it is the login for this site again, without the \"(old)\"."
+        public static let putBackDone = "It is the login for this site again."
+        /// Said before a login that still has an old copy is deleted.
+        public static let deleteKeepsOld = "The old password stays on the KEY, marked old."
+        /// The site of an old copy, less the tag.
+        public static func siteOf(_ old: String) -> String { old.hasSuffix(" (old)") ? String(old.dropLast(6)) : old }
+    }
+
     public enum Login {
         /// Where the KEY scans a site's two-factor QR. Until #167 the app named a row the KEY does not have ("ADD BY QR").
         public static let addCodePath = ["Vault", "Codes", "Add a code", "Scan QR"]

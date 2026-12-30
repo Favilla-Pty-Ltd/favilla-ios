@@ -142,6 +142,11 @@ enum AppChannel {
         guard id.count == 8, (3...100).contains(w.count) else { return nil }
         return Data([add ? 0x01 : 0x02]) + id + Data([UInt8(w.count)]) + w
     }
+    /// PW_PUT_BACK (KEY 11jk, firmware issue #184): the old copy's id, not encrypted. The KEY writes the old
+    /// password back into the login and deletes the copy, after a held ENTER; the app never sees it.
+    static let cPwPutBack: UInt8 = 0x60
+    static func pwPutBackBody(_ old: Data) -> Data? { old.count == 8 ? Data(old) : nil }
+
     static func pwMergeBody(keep: Data, other: Data) -> Data? {
         guard keep.count == 8, other.count == 8, keep != other else { return nil }
         return keep + other

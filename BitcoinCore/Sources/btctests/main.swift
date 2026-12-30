@@ -651,6 +651,14 @@ func keyMenuChecks() {
     check(KeyMenu.spoken(.receiveSingle, receive: 5, connect: true) == "On your KEY: Bitcoin, then Receive, then Check an address. Then scan this address.", "11iu: read as one sentence")
     check(KeyMenu.watchOnlyKey == "Bitcoin > Wallets > Connect the app > Watch-only key" && KeyMenu.steps(.receiveSingle).map { $0.name } == ["Bitcoin", "Receive", "Check an address"], "11iu: what this build says")
     // A login's page (firmware issue #167).
+    // The old password's three answers (firmware issue #184): the same words as the Android app's KeyMenuTest.
+    check(KeyMenu.OldCopy.cardTitle(1) == "DID THE NEW PASSWORD WORK?" && KeyMenu.OldCopy.cardTitle(2) == "DID THE NEW PASSWORDS WORK?", "old copy: the card's title")
+    check([KeyMenu.OldCopy.test, KeyMenu.OldCopy.no, KeyMenu.OldCopy.works] == ["Test it", "No", "It works"], "old copy: the three answers")
+    check(KeyMenu.OldCopy.hint == "Test it first. If the site takes the new password, tap It works. If not, tap No and the old one goes back.", "old copy: the hint")
+    check(KeyMenu.OldCopy.askBack == "Go back to the old password?" && KeyMenu.OldCopy.askBackMore == "The new one is removed from the KEY.", "old copy: No asks once")
+    check(KeyMenu.OldCopy.needsUpdate == "Update your KEY to do this from the phone. On the KEY: open the old login in PASSWORDS, press DOWN for MORE, then PUT THIS ONE BACK.", "old copy: a KEY before 11jk")
+    check(KeyMenu.OldCopy.onlyOne == "This is the only password left for this site." && KeyMenu.OldCopy.putItBack == "PUT IT BACK" && KeyMenu.OldCopy.deleteKeepsOld == "The old password stays on the KEY, marked old.", "old copy: the only password left")
+    check(KeyMenu.OldCopy.siteOf("example.com (old)") == "example.com" && KeyMenu.OldCopy.siteOf("example.com") == "example.com", "old copy: the site less the tag")
     check(KeyMenu.Login.addCodePath == ["Vault", "Codes", "Add a code", "Scan QR"] && KeyMenu.Login.addCodeSpoken == "On your KEY: Vault, then Codes, then Add a code, then Scan QR.", "login page: where the KEY scans a code")
     check(KeyMenu.Login.changeSteps(android: false) == ["Sign in on the site and open its change password page.", "Tap the new password box. Choose Favilla, then New password for this site.", "Hold ENTER on your KEY. It makes the new password and saves it."], "login page: change password, iPhone")
     check(KeyMenu.Login.changeSteps(android: true) == ["Sign in on the site and open its change password page.", "Come back to Favilla and choose Make the new password. Hold ENTER on your KEY: it makes the new password and saves it.", "Paste it into the site's new password box. Favilla copies it for 2 minutes."], "login page: change password, Android's way in")

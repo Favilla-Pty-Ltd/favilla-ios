@@ -1184,6 +1184,9 @@ do {
         check(SignIn.extraRelays("junk\n" + client + "|ws://plain.example,javascript:x", own: own).isEmpty && SignIn.extraRelays("", own: own).isEmpty, "sign in: a stored line that is not one is ignored")
     } else { check(false, "sign in: the sample request is read") }
 }
+// PW_PUT_BACK (firmware issue #184, KEY 11jk).
+check(AppChannel.cPwPutBack == 0x60 && AppChannel.pwPutBackBody(Data(repeating: 7, count: 8)) == Data(repeating: 7, count: 8) && AppChannel.pwPutBackBody(Data(repeating: 7, count: 7)) == nil
+      && !AppChannel.encryptedRequests.contains(AppChannel.cPwPutBack), "put back: 0x60 carries the old copy's id, not encrypted")
 
 print(failures == 0 ? "ALL PASSED" : "\(failures) FAILED")
 exit(failures == 0 ? 0 : 1)

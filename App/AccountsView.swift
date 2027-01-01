@@ -369,6 +369,36 @@ final class AccountsModel: ObservableObject, VaultHost {
         }
     }
 
+    /// The logins whose new password is waiting for an answer, each with the old copy the KEY kept.
+    var waitingChanges: [(login: AppChannel.ListEntry, old: AppChannel.ListEntry)] {
+        entries.compactMap { e in oldCopy(of: e).map { (login: e, old: $0) } }
+    }
+
+    /// "No": the site refused the new password, so the old one goes back into the login and the new one is
+    /// removed (PW_PUT_BACK 0x60, KEY 11jk, firmware issue #184; a held ENTER). The KEY has the old
+    /// password; the app never sees it. `only`: the copy's login is gone, so on a KEY before 11jk (0x07)
+    /// an ordinary edit takes the tag off instead (PW_SAVE on the copy's id, no password, an empty note).
+    func putBack(_ old: AppChannel.ListEntry, only: Bool = false) async -> String? {
+        guard let id = old.id, let body = AppChannel.pwPutBackBody(id) else { return "This entry has no id." }
+        let site = KeyMenu.OldCopy.siteOf(old.site)
+        var older = false
+        let why = await job("Putting it back…") { s in
+            let a = try await s.request(AppChannel.cPwPutBack, body, timeout: 10)
+            let st = a.body.first ?? 0xFF
+            if st == 0x07 { older = true; return (KeyMenu.OldCopy.needsUpdate, false) }
+            if a.rsp == AppChannel.rErr { return (AppChannel.pwStatusText(st), false) }
+            guard a.rsp == AppChannel.rAck else { return ("The KEY's answer couldn't be read.", false) }
+            guard st == 0x00 else { return (st == 0x03 ? "The KEY no longer has that old password. The list has been read again." : AppChannel.pwStatusText(st), st == 0x03) }
+            self.asking = KeyMenu.OldCopy.backOnKey(site)
+            self.note("put back \(site): asked on the KEY")
+            let r = try await self.result(s)
+            self.note("put back \(site): " + (r ?? "done"))
+            return (r, true)
+        }
+        if only, older { return await save(id: id, site: site, user: old.user, pass: "", note: "", flags: nil) }
+        return why
+    }
+
     func hasPasskey(_ e: AppChannel.ListEntry) -> Bool {
         guard !passkeySites.isEmpty, !Self.isOld(e) else { return false }
         let h = NewPassword.host(e.site)
@@ -396,7 +426,7 @@ final class AccountsModel: ObservableObject, VaultHost {
     func load() {
         if Demo.mode != nil {
             let empty = Demo.mode == "vault-empty"      // sample run: a new owner's vault
-            entries = empty ? [] : Demo.accounts; passkeySites = empty ? [] : Demo.passkeySites; passkeys = empty ? [] : Demo.passkeys; listRead = true; countDups(); return
+            entries = empty ? [] : (Demo.mode?.hasPrefix("vault-old") == true ? Demo.accountsOld : Demo.accounts); passkeySites = empty ? [] : Demo.passkeySites; passkeys = empty ? [] : Demo.passkeys; listRead = true; countDups(); return
         }
         guard busy.isEmpty else { return }
         busy = "Reading the KEY's list…"
@@ -1095,7 +1125,6 @@ struct AccountsView: View {
     @State private var scope: Scope = .all
     @State private var qr: SetupKeyQR.Prefill?
     @State private var adding = false
-    @State private var dropOld: AppChannel.ListEntry?
     @State private var dropNote = ""
     @State private var importing = false
     /// The owner said "Not now" to "Bring your passwords" on an empty vault (firmware issue #177).
@@ -1258,6 +1287,9 @@ struct AccountsView: View {
                 func urgent(_ e: AppChannel.ListEntry) -> Bool { e.health.map { KeyMenu.Login.passwordState(breached: $0.breached, reused: $0.reused, strength: $0.strength).urgent } ?? false }
                 if d == "vault-sheet", let e = m.entries.first(where: { urgent($0) && $0.health?.hasCode != true }) ?? m.entries.first { picked = PickedAccount(e: e) }
                 if d == "vault-sheet-ok", let e = m.entries.first(where: { !urgent($0) && $0.health?.hasCode == true }) ?? m.entries.first(where: { !urgent($0) }) { picked = PickedAccount(e: e) }
+                // The old password's three answers, and an old copy whose login is gone (firmware issue #184).
+                if d == "vault-old-login", let e = m.entries.first(where: { $0.site == "mail.example.com" }) { picked = PickedAccount(e: e) }
+                if d == "vault-old-only", let e = m.entries.first(where: { $0.site == "forum.example.net (old)" }) { picked = PickedAccount(e: e) }
                 if d == "vault-add" { adding = true }
                 if d.hasPrefix("vault-import") { importing = true }
                 if d == "vault-voice" || d == "vault-voice-key" { voice = true }
@@ -1470,44 +1502,28 @@ struct AccountsView: View {
     }
 
     @ViewBuilder private var changesCard: some View {
-        let waiting = m.entries.compactMap { e in m.oldCopy(of: e).map { (login: e, old: $0) } }
+        // A changed password waiting for its answer: Test it, No, It works (firmware issue #184).
+        let waiting = m.waitingChanges
         if !waiting.isEmpty {
             VStack(alignment: .leading, spacing: 12) {
-                Text(waiting.count == 1 ? "DID THE NEW PASSWORD WORK?" : "DID THE NEW PASSWORDS WORK?").font(Brand.label).tracking(2).foregroundStyle(Brand.brass)
+                Text(KeyMenu.OldCopy.cardTitle(waiting.count)).font(Brand.label).tracking(2).foregroundStyle(Brand.brass)
                 ForEach(Array(waiting.enumerated()), id: \.offset) { _, w in
-                    HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 10) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(w.login.site).font(Brand.font(16, .semibold)).foregroundStyle(Brand.ink).lineLimit(1)
                             if !w.login.user.isEmpty { Text(w.login.user).font(Brand.small).foregroundStyle(Brand.grey).lineLimit(1) }
                         }
-                        Spacer()
-                        Button { dropOld = w.old; dropNote = "" } label: {
-                            Text("It works").font(Brand.font(13, .semibold)).foregroundStyle(Brand.onBrass)
-                                .padding(.horizontal, 14).frame(minHeight: 36)
-                                .background(Brand.brassFill).clipShape(Capsule())
-                        }
-                        .disabled(!m.busy.isEmpty || w.old.id == nil)
+                        ThreeAnswers(model: m, login: w.login, old: w.old, note: $dropNote)
                     }
                 }
-                if !m.asking.isEmpty && m.busy == "Deleting…" { WaitCard(title: "Check your KEY", detail: m.asking) }
+                if !m.asking.isEmpty && (m.busy == "Deleting…" || m.busy == "Putting it back…") { WaitCard(title: "Check your KEY", detail: m.asking) }
                 if !dropNote.isEmpty { Text(dropNote).font(Brand.small).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true) }
-                Text("The KEY is keeping the old password in case the site refused the new one. Once you've signed in with the new one, tap It works and hold ENTER on the KEY. To go back to the old one, open the login.")
-                    .font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
+                Text(KeyMenu.OldCopy.hint).font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
             }
             .padding(16)
             .background(Brand.card)
             .clipShape(RoundedRectangle(cornerRadius: 14))
             .padding(.horizontal, 16)
-            .confirmationDialog("Drop the old password?", isPresented: Binding(get: { dropOld != nil }, set: { if !$0 { dropOld = nil } }), titleVisibility: .visible) {
-                Button("The new one works: delete the old copy", role: .destructive) {
-                    guard let old = dropOld else { return }
-                    dropOld = nil
-                    Task { dropNote = await m.delete([old]) ?? "" }
-                }
-                Button("Not yet", role: .cancel) { dropOld = nil }
-            } message: {
-                Text("Only once you've signed in with the new password. The KEY asks too.")
-            }
         }
     }
 
@@ -1803,6 +1819,69 @@ private struct AccountRow: View {
     }
 }
 
+/// Open a login's site in the in-app browser, over whatever is on screen.
+@MainActor private func openSiteInApp(_ site: String) {
+    guard let url = URL(string: site.hasPrefix("http") ? site : "https://\(site)"),
+          let top = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow?.rootViewController }).first else { return }
+    var t = top
+    while let p = t.presentedViewController { t = p }
+    let sf = SFSafariViewController(url: url)
+    sf.preferredBarTintColor = UIColor(Brand.bg)
+    sf.preferredControlTintColor = UIColor(Brand.brass)
+    t.present(sf, animated: true)
+}
+
+/// "Did the new password work?": Test it on its own row, outlined; No and It works side by side under it
+/// (firmware issue #184). Test it readies the NEW login on the KEY and opens the site, never the old copy.
+/// No asks once before the KEY is asked.
+private struct ThreeAnswers: View {
+    @ObservedObject var model: AccountsModel
+    let login: AppChannel.ListEntry
+    let old: AppChannel.ListEntry
+    @Binding var note: String
+    /// The login's own page passes its SIGN IN ON THE SITE; the Vault page's card has none of its own.
+    var test: (() -> Void)? = nil
+    @State private var askBack = false
+    @State private var askWorks = false
+
+    var body: some View {
+        VStack(spacing: 10) {
+            BrandButton(title: KeyMenu.OldCopy.test.uppercased(), filled: false) {
+                if let test { test(); return }
+                note = ""
+                Task {
+                    if let why = await model.show(login) { note = why; return }
+                    note = "On the KEY's screen. Opening \(login.site)…"
+                    openSiteInApp(login.site)
+                }
+            }
+            HStack(spacing: 10) {
+                BrandButton(title: KeyMenu.OldCopy.no.uppercased(), filled: false) { askBack = true }
+                BrandButton(title: KeyMenu.OldCopy.works.uppercased(), filled: true) { askWorks = true }
+            }
+        }
+        .disabled(!model.busy.isEmpty || old.id == nil)
+        .confirmationDialog(KeyMenu.OldCopy.askBack, isPresented: $askBack, titleVisibility: .visible) {
+            Button(KeyMenu.OldCopy.askBackYes, role: .destructive) {
+                note = ""
+                Task { note = await model.putBack(old) ?? KeyMenu.OldCopy.backDone }
+            }
+            Button("Keep the new one", role: .cancel) {}
+        } message: {
+            Text(KeyMenu.OldCopy.askBackMore + " The KEY asks too.")
+        }
+        .confirmationDialog("Delete the old password?", isPresented: $askWorks, titleVisibility: .visible) {
+            Button("The new one works: delete the old copy", role: .destructive) {
+                note = ""
+                Task { note = await model.delete([old]) ?? KeyMenu.OldCopy.worksDone }
+            }
+            Button("Not yet", role: .cancel) {}
+        } message: {
+            Text("Only once you've signed in to \(login.site) with the new password. The KEY asks too.")
+        }
+    }
+}
+
 private struct Pill: View {
     enum Tone { case bad, warn, good, quiet }
     let text: String
@@ -1839,7 +1918,7 @@ private struct AccountSheet: View {
     @State private var changing = Demo.mode == "vault-change" || Demo.mode == "vault-change-key"     // Change password (firmware issue #133)
     @State private var manageNote = ""
     @State private var checkNote = ""
-    @State private var confirmOld = false
+    @State private var confirmDelete = false
     @State private var oldNote = ""
     @State private var openStep = 0          // the Fix it step that is open; 0 = none
     @State private var webOpen = Demo.mode == "vault-websites"      // the Websites drop-down (firmware issue #165)
@@ -1945,7 +2024,7 @@ private struct AccountSheet: View {
                         if !status.isEmpty { Text(status).font(Brand.small).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true) }
                         if let old = model.oldCopy(of: e) { oldSection(old) }
                         else if AccountsModel.isOld(e) {
-                            Line("Old password", "CHANGE PASSWORD on the KEY kept this until the site takes the new one. Delete it below once the new one works, or put it back on the KEY: open it in PASSWORDS, press DOWN for MORE, then PUT THIS ONE BACK.", bad: false)
+                            onlyOneSection
                         } else if !oldNote.isEmpty {
                             Text(oldNote).font(Brand.small).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true)
                         }
@@ -1998,7 +2077,7 @@ private struct AccountSheet: View {
                                     row("pencil", "Edit details", "Site, username, note") { editing = true }.disabled(!model.busy.isEmpty)
                                     rule
                                 }
-                                row("trash", model.busy == "Deleting…" ? "Waiting for the KEY…" : "Delete from the KEY", danger: true) { deleteIt() }
+                                row("trash", model.busy == "Deleting…" ? "Waiting for the KEY…" : "Delete from the KEY", danger: true) { askDelete() }
                                     .disabled(!model.busy.isEmpty)
                             }
                             if !model.asking.isEmpty && model.busy == "Deleting…" { WaitCard(title: "Check your KEY", detail: model.asking) }
@@ -2020,6 +2099,12 @@ private struct AccountSheet: View {
             .navigationDestination(isPresented: $codeOpen) { codePage }
             .navigationDestination(isPresented: $webOpen) { websitesPage }
             .sheet(item: $qr) { p in SetupKeyQR(prefill: p) }
+            .confirmationDialog(AccountsModel.isOld(e) ? KeyMenu.OldCopy.onlyOne : "Delete this login?", isPresented: $confirmDelete, titleVisibility: .visible) {
+                Button("Delete from the KEY", role: .destructive) { deleteIt() }
+                Button("Keep it", role: .cancel) {}
+            } message: {
+                Text(AccountsModel.isOld(e) ? "Deleting it leaves no password for \(KeyMenu.OldCopy.siteOf(e.site)) on your KEY. The KEY asks too." : KeyMenu.OldCopy.deleteKeepsOld + " The KEY asks too.")
+            }
             .sheet(isPresented: $editing) { EntryEditor(entry: e, model: model) { editing = false; dismiss() } }
             .sheet(isPresented: $changing) { ChangePasswordView(entry: e, model: model) { changing = false; dismiss() } }
         }
@@ -2264,9 +2349,10 @@ private struct AccountSheet: View {
     }
 
     private func oldSection(_ old: AppChannel.ListEntry) -> some View {
+        // The same three answers as the Vault page's card (firmware issue #184).
         VStack(alignment: .leading, spacing: 12) {
-            Text("OLD PASSWORD KEPT").font(Brand.label).tracking(2).foregroundStyle(Brand.brass)
-            Text("You changed this password on the KEY. It kept the old one until you're sure the site took the new one.")
+            Text(KeyMenu.OldCopy.cardTitle(1)).font(Brand.label).tracking(2).foregroundStyle(Brand.brass)
+            Text("You changed this password. The KEY is keeping the old one until you say whether the site took the new one.")
                 .font(Brand.body).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true)
             if let h = old.health, h.breached || h.reused {
                 HStack(spacing: 6) {
@@ -2274,25 +2360,39 @@ private struct AccountSheet: View {
                     if h.reused { Pill("Old one reused", tone: .warn) }
                 }
             }
-            BrandButton(title: model.busy == "Deleting…" ? "WAITING FOR THE KEY…" : "NEW ONE WORKS", filled: false) { confirmOld = true }
-                .disabled(!model.busy.isEmpty || old.id == nil)
-            if !model.asking.isEmpty && model.busy == "Deleting…" { WaitCard(title: "Check your KEY", detail: model.asking) }
+            ThreeAnswers(model: model, login: e, old: old, note: $oldNote, test: { signIn() })
+            if !model.asking.isEmpty && (model.busy == "Deleting…" || model.busy == "Putting it back…") { WaitCard(title: "Check your KEY", detail: model.asking) }
             if !oldNote.isEmpty { Text(oldNote).font(Brand.small).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true) }
-            Text("Signed in with the new one? Tap New one works and the KEY deletes the old copy (hold ENTER there).\n\nNeed the old one back? Do it on the KEY: open PASSWORDS, choose \(old.site), press DOWN for MORE, then PUT THIS ONE BACK. This iPhone never holds the old password, so it can't do that itself.")
-                .font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
+            Text(KeyMenu.OldCopy.hint).font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
         }
         .padding(16)
         .background(Brand.card)
         .clipShape(RoundedRectangle(cornerRadius: 14))
-        .confirmationDialog("Delete the old password?", isPresented: $confirmOld, titleVisibility: .visible) {
-            Button("Delete the old copy", role: .destructive) {
+    }
+
+    /// An old copy whose login is gone (firmware issue #184): it is the only password for its site.
+    private var onlyOneSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(KeyMenu.OldCopy.onlyOne).font(Brand.font(17, .semibold)).foregroundStyle(Brand.danger).fixedSize(horizontal: false, vertical: true)
+            Text(KeyMenu.OldCopy.onlyOneMore).font(Brand.font(14)).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true)
+            BrandButton(title: model.busy == "Putting it back…" || model.busy == "Saving…" ? "WAITING FOR THE KEY…" : KeyMenu.OldCopy.putItBack, filled: true) {
                 oldNote = ""
-                Task { oldNote = await model.delete([old]) ?? "Old copy deleted. The new password is the only one now." }
+                Task { if let why = await model.putBack(e, only: true) { oldNote = why } else { dismiss() } }
             }
-            Button("Not yet", role: .cancel) {}
-        } message: {
-            Text("Only once you've signed in to \(e.site) with the new password. The KEY asks too.")
+            .disabled(!model.busy.isEmpty || e.id == nil)
+            if !model.asking.isEmpty && (model.busy == "Putting it back…" || model.busy == "Saving…") { WaitCard(title: "Check your KEY", detail: model.asking) }
+            if !oldNote.isEmpty { Text(oldNote).font(Brand.small).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true) }
         }
+        .padding(16)
+        .background(Brand.card)
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Brand.danger.opacity(0.5), lineWidth: 1))
+    }
+
+    /// Delete says first what it leaves or takes: an old copy stays behind a deleted login, and an old
+    /// copy with no login is the only password for its site (firmware issue #184).
+    private func askDelete() {
+        if model.oldCopy(of: e) != nil || (AccountsModel.isOld(e) && !model.isNested(e)) { confirmDelete = true } else { deleteIt() }
     }
 
     private func deleteIt() {

@@ -246,10 +246,12 @@ enum SignIn {
         private var held: [String: (at: Date, message: Data)] = [:]
         private let lock = NSLock()
         private let now: () -> Date
-        init(now: @escaping () -> Date = { Date() }) { self.now = now }
+        private let life: TimeInterval
+        /// `life`: a minute for a request opened again; 5 minutes where the answer is sent again to a relay that did not answer.
+        init(life: TimeInterval = 60, now: @escaping () -> Date = { Date() }) { self.life = life; self.now = now }
         func put(_ r: Request, _ message: Data) { lock.lock(); trim(); held[r.same] = (now(), message); lock.unlock() }
         func get(_ r: Request) -> Data? { lock.lock(); defer { lock.unlock() }; trim(); return held[r.same]?.message }
-        private func trim() { let t = now(); held = held.filter { t.timeIntervalSince($0.value.at) < 60 } }
+        private func trim() { let t = now(); held = held.filter { t.timeIntervalSince($0.value.at) < life } }
     }
 
     // MARK: - A code the KEY scanned itself (KEY 11js, 1 Jan 2027)
@@ -407,6 +409,37 @@ enum SignIn {
         static func notTaken(_ name: String, device: String) -> String {
             "Your KEY said yes to \(app(name)), but none of the app's relays took the answer. Check this \(device)'s internet, reload the app's page and scan the new code."
         }
+        /// A relay as the page and the log name it.
+        static func host(_ relay: String) -> String {
+            var s = relay
+            for p in ["wss://", "ws://"] where s.hasPrefix(p) { s = String(s.dropFirst(p.count)) }
+            while s.hasSuffix("/") { s = String(s.dropLast()) }
+            return s
+        }
+        /// How long the KEY holds its answer: the phone sends it again for this long.
+        static let holds: TimeInterval = 300
+        /// Between tries made without a tap.
+        static let retryEvery: TimeInterval = 20
+        /// None of the app's relays took the answer (the bench of 2 Jan 2027: "Check this iPhone's
+        /// internet" sent the owner the wrong way). The relay is named, and what to do in the app.
+        static func relaysFailed(_ name: String, relays: [String]) -> String {
+            let hosts = relays.map(host)
+            let who = hosts.count == 1 ? "\(hosts[0]) did not answer." : hosts.isEmpty ? "The app named no relay."
+                : "None of \(app(name))'s relays answered (\(hosts.joined(separator: ", ")))."
+            return who + " In \(app(name)), choose another Connection Relay and scan the new code."
+        }
+        static let keepsTrying = "Favilla keeps trying for 5 minutes, while your KEY holds the answer."
+        static let tryAgain = "TRY AGAIN"
+        static let trying = "Trying again"
+        static func stillFailed(_ name: String) -> String { "Still no answer? A sign-in link does not use \(app(name))'s relay: Favilla copies it and you paste it into the app's bunker box." }
+        static let linkInstead = "USE A SIGN-IN LINK INSTEAD"
+        static func linkCopied(_ name: String) -> String { "Copied for 2 minutes. In \(app(name)), choose to sign in with a bunker link and paste it." }
+        /// One line for the log: each relay by name and why it failed.
+        static func faultLine(_ faults: [(relay: String, why: String)]) -> String {
+            faults.map { "\(host($0.relay)): \($0.why.isEmpty ? "no reason" : $0.why)" }.joined(separator: "; ")
+        }
+        /// KEY 11kk: a new app can sign and cannot read messages until the owner turns that on.
+        static let whatItCanDo = "It will be able to ask your KEY to sign as you. It cannot read your messages unless you turn that on."
         static func turnedOn(device: String) -> String { "Sign for other apps was off. Favilla has turned it on, so this \(device) can carry the app's requests to your KEY." }
     }
 

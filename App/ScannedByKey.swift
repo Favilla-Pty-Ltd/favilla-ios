@@ -32,7 +32,13 @@ final class ScannedByKey: ObservableObject {
 
     enum Stage { case sending, waiting, signedIn, silent, notCollected, notTaken }
     /// What the page shows. One at a time: a new scan replaces the last.
-    struct Outcome: Equatable { var name: String; var stage: Stage; var turnedOn: Bool; var at: Date }
+    struct Outcome: Equatable {
+        var name: String; var stage: Stage; var turnedOn: Bool; var at: Date
+        /// notTaken: the relays that did not take the answer, how many tries, and until when it is tried again.
+        var faults: [String] = []
+        var tries = 0
+        var until: Date?
+    }
     @Published private(set) var outcome: Outcome?
 
     private var running = false
@@ -55,7 +61,7 @@ final class ScannedByKey: ObservableObject {
         front?.cancel(); front = nil
         guard yes, offered else { return }
         // A result from more than a minute ago is not what the owner came for: the page goes.
-        if let o = outcome, o.stage != .sending, o.stage != .waiting, Date().timeIntervalSince(o.at) > 60 { dismiss() }
+        if let o = outcome, o.stage != .sending, o.stage != .waiting, o.until == nil, Date().timeIntervalSince(o.at) > 60 { dismiss() }
         // Sign for other apps on: the link is kept up, and every connect asks.
         if Bunker.on { ask("Favilla opened"); return }
         front = Task { [weak self] in
@@ -77,7 +83,10 @@ final class ScannedByKey: ObservableObject {
     }
 
     /// The page is gone.
-    private func pageClosed() { closePage = nil; if let o = outcome, o.stage != .sending, o.stage != .waiting { outcome = nil } }
+    private func pageClosed() {
+        closePage = nil
+        if let o = outcome, o.stage != .sending, o.stage != .waiting { outcome = nil; pending = nil; retry?.cancel(); retry = nil }
+    }
 
     private func dismiss() { let c = closePage; closePage = nil; outcome = nil; c?() }
 
@@ -128,15 +137,12 @@ final class ScannedByKey: ObservableObject {
         let answer = await SignIn.collect(bunkerKey: got.bunkerKey, client: got.client, via: link) { strays.append($0) }
         if !strays.isEmpty, !own.isEmpty { Task { _ = await Bunker.publish(strays, to: own) } }
         if let answer {
-            // To every relay the code named: the first OK must not cancel the others, and a relay
-            // that is down gets 2 s more, not the whole time limit.
-            let taken = await Bunker.publish([answer], to: got.relays, linger: 2)
-            Bunker.log("scanned by the KEY: " + (taken > 0 ? "the answer is with the app's relays" : "no relay took the answer"))
-            if taken == 0, service.heldAsks == 0 {
-                service.endHold()
-                o.stage = .notTaken; o.at = Date(); outcome = o
-                return true
-            }
+            // Kept in memory for as long as the KEY holds it (5 minutes), so a relay that did not
+            // answer can be tried again without asking the KEY. Never logged, never stored.
+            pending = Pending(got: got, answer: answer, until: Date().addingTimeInterval(SignIn.Words.holds), turnedOn: wasOff)
+            retry?.cancel(); retry = nil
+            await send()
+            return true
         } else if service.heldAsks > 0 {
             // The app is asking already, so its answer reached it (an earlier poll carried it).
             Bunker.log("scanned by the KEY: no answer left to collect, and the app is already asking")
@@ -148,12 +154,66 @@ final class ScannedByKey: ObservableObject {
             o.stage = .notCollected; o.at = Date(); outcome = o
             return true
         }
+        await finish(o)
+        return true
+    }
+
+    // MARK: - A relay that did not answer (the bench of 2 Jan 2027)
+
+    private struct Pending { let got: SignIn.Scanned; let answer: Data; let until: Date; let turnedOn: Bool; var tries = 0 }
+    private var pending: Pending?
+    private var retry: Task<Void, Never>?
+    private var sending = false
+
+    /// The owner's TRY AGAIN: now, not at the next try.
+    func tryAgain() {
+        guard pending != nil, !sending else { return }
+        retry?.cancel()
+        retry = Task { await self.send() }
+    }
+
+    /// The answer to every relay the code named. None took it: the page names them, and it goes
+    /// again every 20 s until the 5 minutes are up or the owner closes the page.
+    private func send() async {
+        guard var p = pending, !sending else { return }
+        sending = true
+        defer { sending = false }
+        p.tries += 1; pending = p
+        let name = p.got.name
+        let mine = { [weak self] in self?.outcome?.name == name }
+        var o = Outcome(name: p.got.name, stage: .sending, turnedOn: p.turnedOn, at: Date())
+        o.tries = p.tries
+        if p.tries == 1 || mine() { outcome = o }
+        let bg = UIApplication.shared.beginBackgroundTask(withName: "scanned-send") {}
+        defer { if bg != .invalid { UIApplication.shared.endBackgroundTask(bg) } }
+        let faults = await BunkerService.shared.deliver(p.answer, client: p.got.client, bunkerKey: p.got.bunkerKey, relays: p.got.relays,
+                                                        what: p.tries == 1 ? "scanned by the KEY" : "scanned by the KEY, try \(p.tries)")
+        guard !Task.isCancelled else { return }
+        if faults.isEmpty {
+            pending = nil; retry = nil
+            await finish(o)
+            return
+        }
+        let more = Date().addingTimeInterval(SignIn.Words.retryEvery) < p.until
+        o.stage = .notTaken; o.faults = faults.map { $0.relay }; o.until = more ? p.until : nil; o.at = Date()
+        if p.tries == 1 || mine() { outcome = o }
+        guard more, mine() else { pending = more ? pending : nil; return }
+        retry = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(SignIn.Words.retryEvery * 1e9))
+            guard !Task.isCancelled else { return }
+            await self?.send()
+        }
+    }
+
+    /// The answer is with a relay: "Signed in" only once the app has asked the KEY something.
+    private func finish(_ from: Outcome) async {
+        var o = from
+        o.faults = []; o.until = nil
         o.stage = .waiting; o.at = Date(); outcome = o
-        // "Signed in" only once the app has asked the KEY something.
+        let service = BunkerService.shared
         let asked = await service.firstAsk(within: SignIn.Words.patience)
         Bunker.log("scanned by the KEY: " + (asked ? "the app has asked its first question" : "the app has not asked anything in \(Int(SignIn.Words.patience)) s"))
         o.stage = asked ? .signedIn : .silent; o.at = Date()
         if outcome?.name == o.name, outcome?.stage == .waiting { outcome = o }
-        return true
     }
 }

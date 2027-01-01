@@ -543,29 +543,84 @@ enum Bunker {
     /// unpublished until iOS stopped the extension.) Cancelling the socket is
     /// what ends a pending send or receive, so the deadline and a cancel do that.
     private static func publish(_ messages: [Data], to url: URL, timeout: TimeInterval) async -> Int {
+        await publishOne(messages, to: url, timeout: timeout).taken
+    }
+
+    /// How one relay took a publish: how many events it said OK to and, when not all, why in
+    /// plain words with the system's own error. Never anything of the events.
+    struct RelayResult: Equatable { var relay: String; var taken: Int; var why: String }
+
+    private final class Flag: @unchecked Sendable {
+        private var on = false
+        private let lock = NSLock()
+        func set() { lock.lock(); on = true; lock.unlock() }
+        var isSet: Bool { lock.lock(); defer { lock.unlock() }; return on }
+    }
+
+    /// The system's error as one line for the log: its words, its domain and its number.
+    static func reason(_ e: Error) -> String {
+        let n = e as NSError
+        return "\(n.localizedDescription) (\(n.domain) \(n.code))"
+    }
+
+    private static func publishOne(_ messages: [Data], to url: URL, timeout: TimeInterval) async -> (taken: Int, why: String) {
         let ws = URLSession.shared.webSocketTask(with: url)
         ws.resume()
-        let killer = Task { try? await Task.sleep(nanoseconds: UInt64(timeout * 1e9)); ws.cancel(with: .goingAway, reason: nil) }
+        let late = Flag(), stopped = Flag()
+        let killer = Task { try? await Task.sleep(nanoseconds: UInt64(timeout * 1e9)); if !Task.isCancelled { late.set() }; ws.cancel(with: .goingAway, reason: nil) }
         defer { killer.cancel(); ws.cancel(with: .goingAway, reason: nil) }
+        func said(_ e: Error) -> String {
+            stopped.isSet ? "stopped: another relay had taken it" : late.isSet ? "no answer in \(Int(timeout)) s" : reason(e)
+        }
         return await withTaskCancellationHandler {
             var ids = Set<String>()
             for m in messages {
                 guard let s = String(data: m, encoding: .utf8) else { continue }
                 if let j = try? JSONSerialization.jsonObject(with: m) as? [Any], j.count >= 2,
                    let ev = j[1] as? [String: Any], let id = ev["id"] as? String { ids.insert(id) }
-                do { try await ws.send(.string(s)) } catch { return 0 }
+                do { try await ws.send(.string(s)) } catch { return (0, said(error)) }
             }
             var accepted = 0
+            var why = ""
             while accepted < ids.count {
-                guard let msg = try? await ws.receive() else { break }
+                let msg: URLSessionWebSocketTask.Message
+                do { msg = try await ws.receive() } catch { why = said(error); break }
                 guard case .string(let s) = msg,
                       let j = try? JSONSerialization.jsonObject(with: Data(s.utf8)) as? [Any], j.count >= 3,
                       j[0] as? String == "OK", let id = j[1] as? String, ids.contains(id) else { continue }
-                if j[2] as? Bool == true { accepted += 1 } else { break }
+                if j[2] as? Bool == true { accepted += 1 }
+                else { why = "the relay refused it: " + String(((j.count > 3 ? j[3] as? String : nil) ?? "no reason given").prefix(80)); break }
             }
-            return accepted
+            return (accepted, accepted >= ids.count ? "" : why)
         } onCancel: {
+            stopped.set()
             ws.cancel(with: .goingAway, reason: nil)
         }
+    }
+
+    /// To every relay, each answering for itself (firmware issue #183, the bench of 2 Jan 2027: an
+    /// app's only relay did not answer and the log could not say which or why). Once one relay has
+    /// taken them all the rest get `linger` more.
+    static func publishReport(_ messages: [Data], to relays: [String], timeout: TimeInterval = 6, linger: TimeInterval = 2) async -> [RelayResult] {
+        guard !messages.isEmpty else { return [] }
+        var out: [RelayResult] = []
+        let tasks: [(String, Task<(taken: Int, why: String), Never>)] = relays.compactMap { r in
+            guard let u = URL(string: r) else { out.append(RelayResult(relay: r, taken: 0, why: "not an address")); return nil }
+            return (r, Task { await publishOne(messages, to: u, timeout: timeout) })
+        }
+        guard !tasks.isEmpty else { return out }
+        let results = AsyncStream<RelayResult> { c in
+            let left = Countdown(tasks.count)
+            for (r, t) in tasks { Task { let v = await t.value; c.yield(RelayResult(relay: r, taken: v.taken, why: v.why)); if left.down() == 0 { c.finish() } } }
+        }
+        var ender: Task<Void, Never>?
+        for await r in results {
+            out.append(r)
+            if r.taken >= messages.count, ender == nil {
+                ender = Task { try? await Task.sleep(nanoseconds: UInt64(linger * 1e9)); tasks.forEach { $0.1.cancel() } }
+            }
+        }
+        ender?.cancel()
+        return out
     }
 }

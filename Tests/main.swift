@@ -1392,5 +1392,25 @@ do {
     check(BunkerLink.Words.openFirst == "Open Favilla, then press Continue" && BunkerLink.Words.row == "Sign-in link for a Nostr app", "bunker link: the words, the same as the Android app's")
 }
 
+// A relay that did not answer (firmware issue #183, the bench of 2 Jan 2027): named on the page and in the log.
+do {
+    let w = SignIn.Words.self
+    check(w.host("wss://bucket.coracle.social/") == "bucket.coracle.social" && w.host("wss://relay.example/path") == "relay.example/path", "relay: named without wss and the last slash")
+    check(w.relaysFailed("noStrudel", relays: ["wss://bucket.coracle.social/"]) == "bucket.coracle.social did not answer. In noStrudel, choose another Connection Relay and scan the new code.", "relay: one relay, the firmware chat's sentence")
+    check(w.relaysFailed("", relays: ["wss://a.example", "wss://b.example"]) == "None of the app's relays answered (a.example, b.example). In the app, choose another Connection Relay and scan the new code.", "relay: several relays, and no name")
+    check(!w.relaysFailed("X", relays: ["wss://a.example"]).contains("internet"), "relay: the owner is not sent to check the internet")
+    check(w.faultLine([(relay: "wss://a.example/", why: "no answer in 6 s"), (relay: "wss://b.example", why: "")]) == "a.example: no answer in 6 s; b.example: no reason", "relay: the log line names each relay and why")
+    check(w.holds == 300 && w.retryEvery == 20, "relay: tried again every 20 s for the KEY's 5 minutes")
+    check(w.whatItCanDo == "It will be able to ask your KEY to sign as you. It cannot read your messages unless you turn that on." && w.whatItCanDo == BunkerLink.Words.whatItIs, "11kk: the sign-in page's sentence, the same on the link's page")
+    // The answer is kept for the 5 minutes, and no longer.
+    var t = Date(timeIntervalSince1970: 1000)
+    let kept = SignIn.Kept(life: w.holds, now: { t })
+    if let r = SignIn.parse("nostrconnect://" + String(repeating: "ab", count: 32) + "?relay=wss%3A%2F%2Fa.example&secret=s") {
+        kept.put(r, Data([1]))
+        t = t.addingTimeInterval(299); check(kept.get(r) == Data([1]), "relay: the answer is still held at 299 s")
+        t = t.addingTimeInterval(2); check(kept.get(r) == nil, "relay: and gone after 5 minutes")
+    } else { check(false, "relay: the sample request parses") }
+}
+
 print(failures == 0 ? "ALL PASSED" : "\(failures) FAILED")
 exit(failures == 0 ? 0 : 1)

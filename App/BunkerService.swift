@@ -19,6 +19,7 @@
 // Turning it on: BUNKER_INFO (0x3D) gives the KEY's bunker pubkey and relays;
 // the push token goes to the bridge with them.
 
+import CryptoKit
 import Foundation
 import SwiftUI
 import UIKit
@@ -291,18 +292,46 @@ final class BunkerService: ObservableObject {
     /// from one address, and every new bunker key used to send them all again
     /// (bench 3 Dec, issue #103: "slow down" after a new link, so its key was
     /// never registered).
-    private var bridgeHas: [String: (what: String, at: Date)] = [:]
+    /// Kept across a restart (names and times only): a relaunch used to send every key again.
+    private var bridgeHas: [String: (what: String, at: Date)] = BunkerService.loadBridgeHas() { didSet { BunkerService.saveBridgeHas(bridgeHas) } }
+    private static func loadBridgeHas() -> [String: (what: String, at: Date)] {
+        guard let d = UserDefaults.standard.dictionary(forKey: "bridgeHas") as? [String: [String: Any]] else { return [:] }
+        var out: [String: (what: String, at: Date)] = [:]
+        for (k, v) in d { if let w = v["what"] as? String, let t = v["at"] as? Double { out[k] = (w, Date(timeIntervalSince1970: t)) } }
+        return out
+    }
+    private static func saveBridgeHas(_ h: [String: (what: String, at: Date)]) {
+        UserDefaults.standard.set(h.mapValues { ["what": $0.what, "at": $0.at.timeIntervalSince1970] as [String: Any] }, forKey: "bridgeHas")
+    }
+    /// One registration run at a time, and the bridge is not called twice within 1.5 s: four calls
+    /// in two seconds were answered "slow down" (the bench of 2 Jan 2027, firmware issue #183).
+    private var bridgeBusy = false
+    private var bridgeAgain = false
+    private var bridgeLast = Date.distantPast
     private var bridgeRetry: Task<Void, Never>?
     private var bridgeTries = 0
 
     private func registerOnce(token: String, pubkey: String, relays: [String], voip: String? = nil) async throws {
-        let what = ([token, BunkerService.env, voip ?? ""] + relays.sorted()).joined(separator: "|")
+        // A digest, so the token itself is not what is kept.
+        let what = SHA256.hash(data: Data(([token, BunkerService.env, voip ?? ""] + relays.sorted()).joined(separator: "|").utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
         if let h = bridgeHas[pubkey], h.what == what, Date().timeIntervalSince(h.at) < 3600 { return }
+        let gap = 1.5 - Date().timeIntervalSince(bridgeLast)
+        if gap > 0 { try? await Task.sleep(nanoseconds: UInt64(gap * 1e9)) }
+        bridgeLast = Date()
         try await Bunker.register(token: token, env: BunkerService.env, info: Bunker.Info(pubkey: pubkey, relays: relays), voip: voip)
         bridgeHas[pubkey] = (what, Date())
     }
 
     func registerPush() async {
+        // One run at a time: a second ask while one is going is made once, after it.
+        if bridgeBusy { bridgeAgain = true; return }
+        bridgeBusy = true
+        await registerPushNow()
+        bridgeBusy = false
+        if bridgeAgain { bridgeAgain = false; await registerPush() }
+    }
+
+    private func registerPushNow() async {
         // What to register is worked out in one place (Bunker.pushPlan, tested): nothing for
         // calls while "Ring for calls when Favilla is closed" is off, nothing for the bunker
         // unless it is on and the app is paired (firmware issue #157).
@@ -319,7 +348,8 @@ final class BunkerService: ObservableObject {
         }
         let voip = CallRing.shared.voipToken
         do {
-            for e in plan {
+            // A key the owner is waiting on (a sign-in just allowed) goes first.
+            for e in plan.sorted(by: { a, b in a.pubkey == heldKey && b.pubkey != heldKey }) {
                 try await registerOnce(token: tok, pubkey: e.pubkey, relays: e.relays, voip: e.ring ? voip : nil)
                 Bunker.unregisterDue.removeAll { $0 == tok + "|" + e.pubkey }     // registered again: nothing to take back
             }
@@ -460,6 +490,7 @@ final class BunkerService: ObservableObject {
     private var holdGen = 0
     private var heldClient = "", heldKey = ""
     private var holdRegistered = false
+    private var heldFaults: Set<String> = []
     /// Requests heard from the app being waited for: the page says "Signed in" at the first.
     @Published private(set) var heldAsks = 0
     var holding: Bool { Date() < holdUntil }
@@ -473,7 +504,7 @@ final class BunkerService: ObservableObject {
         holdGen += 1
         let g = holdGen
         heldClient = client.lowercased(); heldKey = bunkerKey.lowercased()
-        heldAsks = 0; heldSeen = []
+        heldAsks = 0; heldSeen = []; heldFaults = []
         holdUntil = Date().addingTimeInterval(60); holdCap = Date().addingTimeInterval(180)
         holdBg = UIApplication.shared.beginBackgroundTask(withName: "sign-in") { [weak self] in
             Task { @MainActor in self?.endHold() }
@@ -510,6 +541,35 @@ final class BunkerService: ObservableObject {
         return up
     }
 
+    /// The sign-in answer to every relay the app named, with Favilla listening first. Empty when a
+    /// relay took it (or the app is already asking); else each relay that failed, and why. The
+    /// relays that failed are in the log by name either way.
+    func deliver(_ answer: Data, client: String, bunkerKey: String, relays: [String], what: String) async -> [(relay: String, why: String)] {
+        _ = await hold(client: client, bunkerKey: bunkerKey, relays: relays)
+        let results = await Bunker.publishReport([answer], to: relays, linger: 2)
+        let failed = results.filter { $0.taken == 0 && !$0.why.hasPrefix("stopped") }.map { (relay: $0.relay, why: $0.why) }
+        let taken = results.contains { $0.taken > 0 }
+        if !failed.isEmpty { Bunker.log("\(what): did not take the answer: " + SignIn.Words.faultLine(failed)) }
+        Bunker.log("\(what): " + (taken ? "the answer is with the app's relays" : "no relay took the answer"))
+        reloadLog()
+        if taken || heldAsks > 0 { return [] }
+        endHold()
+        return failed.isEmpty ? relays.map { (relay: $0, why: "") } : failed
+    }
+
+    /// A sign-in link made inside Favilla (the offer when an app's relay will not answer): its new
+    /// bunker key is listened for and the push bridge told, before the link is handed over.
+    func heard(_ got: Bunker.Info, bunkerKey: String) async {
+        var i = got
+        if !i.all.contains(bunkerKey) { i.keys = (i.keys ?? []) + [bunkerKey] }
+        i.save(); info = i
+        if !on { turnOn() } else { if active { stop(); startIfReady() }; Task { await self.registerPush() } }
+        let from = Date()
+        while listening == 0, Date().timeIntervalSince(from) < 4 { try? await Task.sleep(nanoseconds: 100_000_000) }
+        Bunker.log("sign-in link: listening on \(listening) relay\(listening == 1 ? "" : "s") for the link's key before it is copied")
+        reloadLog()
+    }
+
     /// The hold is over: the everyday listener takes over, with the new key and relays.
     func endHold() {
         guard !heldSockets.isEmpty || holdBg != .invalid else { return }
@@ -540,7 +600,11 @@ final class BunkerService: ObservableObject {
             Task { @MainActor in
                 guard let self, self.holdGen == g else { return }
                 switch r {
-                case .failure:
+                case .failure(let e):
+                    // Once a relay a hold: which relay would not listen, and the system's own error.
+                    if !self.heldUp.contains(relay), self.heldFaults.insert(relay).inserted {
+                        Bunker.log("sign-in: could not listen on \(SignIn.Words.host(relay)): \(Bunker.reason(e))")
+                    }
                     self.heldSockets.removeAll { $0 === ws }
                     self.heldUp.remove(relay)
                     try? await Task.sleep(nanoseconds: 2_000_000_000)

@@ -32,7 +32,23 @@ final class SignInRun: ObservableObject {
     @Published var kept = false
 
     /// The answers of the last minute, for the same request opened again.
-    private static let answers = SignIn.Kept()
+    private static let answers = SignIn.Kept(life: SignIn.Words.holds)
+    /// None of the app's relays took the answer: which, how often it was tried, and until when it goes again.
+    @Published private(set) var faults: [String] = []
+    @Published private(set) var tries = 0
+    @Published private(set) var retryUntil: Date?
+    private var retry: Task<Void, Never>?
+    var canRetry: Bool { !faults.isEmpty && (retryUntil ?? .distantPast) > Date() }
+    /// The link is offered once a second try has failed, or the 5 minutes are up.
+    var offerLink: Bool { !faults.isEmpty && (tries >= 2 || !canRetry) }
+    private func clearRetry() { faults = []; tries = 0; retryUntil = nil; retry?.cancel(); retry = nil }
+
+    /// The owner's TRY AGAIN on a relay that did not answer.
+    func tryAgain() {
+        guard canRetry else { return }
+        retry?.cancel(); retry = nil
+        if scannedByKey { ScannedByKey.shared.tryAgain() } else if task == nil { phase = .ask; allow() }
+    }
     private var task: Task<Void, Never>?
     var busy: Bool { task != nil }
 
@@ -44,6 +60,7 @@ final class SignInRun: ObservableObject {
     /// A scanned code, or a link opened from outside the app. Never logged: it holds the secret.
     func take(_ text: String?) {
         if busy { kept = true; return }
+        clearRetry()
         kept = false; failure = ""; after = ""
         guard Parked.signInWithFavilla else { request = nil; failure = SignInRun.notOffered; phase = .failed; return }
         let r = text.flatMap { SignIn.parse($0) }
@@ -86,12 +103,12 @@ final class SignInRun: ObservableObject {
                 let service = BunkerService.shared
                 let bunkerKey = (Bunker.event(of: message)?["pubkey"] as? String) ?? ""
                 _ = await service.hold(client: r.client, bunkerKey: bunkerKey, relays: r.relays)
-                // To every relay the request named: the first OK must not cancel the others.
-                let taken = await Bunker.publish([message], to: r.relays, linger: 2)
-                guard taken > 0 else {
-                    service.endHold()
-                    throw KeySession.Failure("Your KEY said yes, but none of the app's relays took the answer. Check this iPhone's internet, then open the same request again within a minute: the KEY will not ask twice.")
-                }
+                // To every relay the request named: the first OK must not cancel the others. The
+                // relays that fail are named in the log and on the page, and it goes again by itself.
+                let failed = await service.deliver(message, client: r.client, bunkerKey: bunkerKey, relays: r.relays,
+                                                   what: "sign in with Favilla" + ((self?.tries ?? 0) > 0 ? ", try \((self?.tries ?? 0) + 1)" : ""))
+                guard failed.isEmpty else { self?.notTaken(r, failed.map { $0.relay }); return }
+                self?.clearRetry()
                 self?.after = SignIn.Words.waiting(r.name)
                 self?.phase = .waiting
                 // Only after a yes, only https or the app's own scheme (SignIn.callback), and nothing added to it.
@@ -113,6 +130,22 @@ final class SignInRun: ObservableObject {
         }
     }
 
+    /// The answer is kept (in memory, 5 minutes) and sent again every 20 s, or at TRY AGAIN.
+    private func notTaken(_ r: SignIn.Request, _ relays: [String]) {
+        tries += 1
+        faults = relays
+        if retryUntil == nil { retryUntil = Date().addingTimeInterval(SignIn.Words.holds) }
+        failure = SignIn.Words.relaysFailed(r.name, relays: relays)
+        phase = .failed
+        retry?.cancel()
+        guard Date().addingTimeInterval(SignIn.Words.retryEvery) < (retryUntil ?? .distantPast) else { retry = nil; return }
+        retry = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(SignIn.Words.retryEvery * 1e9))
+            guard !Task.isCancelled, let self, self.phase == .failed, !self.faults.isEmpty, self.task == nil else { return }
+            self.phase = .ask; self.allow()
+        }
+    }
+
     /// The KEY scanned an app's code itself and the iPhone finished it (ScannedByKey): say what happened.
     @Published var byKey = ""
     private(set) var scannedByKey = false
@@ -124,19 +157,23 @@ final class SignInRun: ObservableObject {
         request = nil; kept = false; scannedByKey = true; scannedName = o.name; silent = false
         byKey = o.turnedOn ? SignIn.Words.turnedOn(device: "iPhone") : ""
         failure = ""
+        faults = o.stage == .notTaken ? o.faults : []; tries = o.tries; retryUntil = o.until
         switch o.stage {
         case .sending: line = "Sending the answer to the app"; phase = .working
         case .waiting: after = SignIn.Words.waiting(o.name); phase = .waiting
         case .signedIn: after = SignIn.Words.signedIn(o.name); phase = .done
         case .silent: silent = true; failure = SignIn.Words.silent(o.name, byKey: true); phase = .failed
         case .notCollected: failure = SignIn.Words.notCollected(o.name); phase = .failed
-        case .notTaken: failure = SignIn.Words.notTaken(o.name, device: "iPhone"); phase = .failed
+        case .notTaken: failure = SignIn.Words.relaysFailed(o.name, relays: o.faults); phase = .failed
         }
     }
 
-    func again() { failure = ""; silent = false; phase = request == nil ? .scan : .ask }
+    func again() { clearRetry(); failure = ""; silent = false; phase = request == nil ? .scan : .ask }
     /// The page closes. A run that has sent its answer is left to finish: the app may still ask.
-    func leave() { if phase != .waiting { task?.cancel(); task = nil } }
+    func leave() { retry?.cancel(); retry = nil; linkRun.leave(); if phase != .waiting { task?.cancel(); task = nil } }
+
+    /// A sign-in link made here instead, when the app's relay will not answer.
+    let linkRun = LinkInstead()
 
     /// Sample runs (the simulator, no KEY).
     func sample(_ name: String) {
@@ -148,6 +185,9 @@ final class SignInRun: ObservableObject {
         case "signin-scanned": scanned(ScannedByKey.Outcome(name: "Coracle", stage: .signedIn, turnedOn: true, at: Date()))
         case "signin-waiting": scanned(ScannedByKey.Outcome(name: "Coracle", stage: .waiting, turnedOn: false, at: Date()))
         case "signin-silent": scanned(ScannedByKey.Outcome(name: "Coracle", stage: .silent, turnedOn: false, at: Date()))
+        case "signin-relay": scanned(ScannedByKey.Outcome(name: "noStrudel", stage: .notTaken, turnedOn: false, at: Date(), faults: ["wss://bucket.coracle.social/"], tries: 1, until: Date().addingTimeInterval(240)))
+        case "signin-relay-link": scanned(ScannedByKey.Outcome(name: "noStrudel", stage: .notTaken, turnedOn: false, at: Date(), faults: ["wss://bucket.coracle.social/"], tries: 3, until: Date().addingTimeInterval(120)))
+        case "signin-link-copied": scanned(ScannedByKey.Outcome(name: "noStrudel", stage: .notTaken, turnedOn: false, at: Date(), faults: ["wss://bucket.coracle.social/"], tries: 3, until: nil)); linkRun.sample()
         default: phase = .failed; failure = SignInRun.notNostr
         }
     }
@@ -209,6 +249,15 @@ struct SignInWithFavillaView: View {
         .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Brand.brass.opacity(0.6), lineWidth: 1))
     }
 
+    /// A relay did not answer: it is tried again for 5 minutes, and a link is offered instead.
+    @ViewBuilder private func relayHelp(_ name: String) -> some View {
+        if run.canRetry {
+            Text(SignIn.Words.keepsTrying).font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
+            BrandButton(title: SignIn.Words.tryAgain, filled: true) { run.tryAgain() }
+        }
+        if run.offerLink { LinkInsteadCard(run: run.linkRun, name: name) }
+    }
+
     private var test: some View {
         Text("TEST").font(Brand.font(11, .semibold)).foregroundStyle(Brand.brass)
             .padding(.horizontal, 10).padding(.vertical, 4)
@@ -241,7 +290,7 @@ struct SignInWithFavillaView: View {
                         Text("Any web page or app can open this request. If you did not start a sign-in a moment ago, tap STOP.").font(Brand.font(14)).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true)
                     }
                     .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Brand.danger.opacity(0.5), lineWidth: 1))
-                    Text("It will be able to ask your KEY to sign as you and to read your messages. Your KEY still decides each time by its own signing mode, and your Nostr key never leaves the KEY.")
+                    Text(SignIn.Words.whatItCanDo + " Your KEY still decides each time by its own signing mode, and your Nostr key never leaves the KEY.")
                         .font(Brand.body).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true)
                     if !bunker.on {
                         Text("This turns on Sign for other apps, so this iPhone can carry the app's requests to your KEY.").font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
@@ -285,14 +334,93 @@ struct SignInWithFavillaView: View {
                     Text("Keep your KEY in NOSTR over Bluetooth while you use the app: it asks your KEY each time it signs.").font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
                     BrandButton(title: "DONE", filled: true) { close() }
                 case .failed:
-                    Text(run.silent ? "No word from " + SignIn.Words.app(name ?? "") : run.request == nil ? "Not taken" : "Not signed in").font(Simple.title).foregroundStyle(Brand.ink).lineLimit(2)
+                    Text(run.silent ? "No word from " + SignIn.Words.app(name ?? "") : !run.faults.isEmpty ? "The relay did not answer" : run.request == nil ? "Not taken" : "Not signed in").font(Simple.title).foregroundStyle(Brand.ink).lineLimit(2)
                     Text(run.failure).font(Brand.body).foregroundStyle(Brand.danger).fixedSize(horizontal: false, vertical: true)
                     if !run.byKey.isEmpty { scannedNote }
-                    if Parked.signInWithFavilla, Credentials.isPaired, !run.scannedByKey { BrandButton(title: run.request == nil ? "SCAN A CODE" : "TRY AGAIN", filled: true) { run.again() } }
+                    if !run.faults.isEmpty { relayHelp(name ?? "") }
+                    if Parked.signInWithFavilla, Credentials.isPaired, !run.scannedByKey, run.faults.isEmpty { BrandButton(title: run.request == nil ? "SCAN A CODE" : "TRY AGAIN", filled: true) { run.again() } }
                     BrandButton(title: "CLOSE", filled: false) { close() }
                 }
             }
             .padding(20)
         }
+    }
+}
+
+// MARK: - A sign-in link instead (the app's relay will not answer)
+
+/// Made inside Favilla over the link the Nostr client already has to the KEY, then copied for
+/// 2 minutes, on this iPhone only. The link holds the secret: never logged, never stored.
+@MainActor
+final class LinkInstead: ObservableObject {
+    enum Phase: Equatable { case idle, working, copied, failed }
+    @Published private(set) var phase: Phase = .idle
+    @Published private(set) var line = ""
+    @Published private(set) var failure = ""
+    private var task: Task<Void, Never>?
+
+    func sample() { phase = .copied }
+    func leave() { task?.cancel(); task = nil }
+
+    func start(name: String) {
+        guard task == nil else { return }
+        failure = ""; phase = .working; line = BunkerLink.Words.connecting
+        let label = BunkerLink.label(name)
+        task = Task { [weak self] in
+            defer { self?.task = nil }
+            do {
+                NostrLink.shared.stayUp()
+                let known = Bunker.Info.load()?.relays ?? []
+                let checking = Task { await BunkerLink.checkAll(known) }
+                let got = try await BunkerLink.mint(name: label, via: NostrLink.shared) { shown in
+                    Task { @MainActor in self?.line = shown ? BunkerLink.Words.press : BunkerLink.Words.pressMenu }
+                }
+                var found = await checking.value
+                let unasked = got.info.relays.filter { found[$0] == nil }
+                if !unasked.isEmpty { for (r, c) in await BunkerLink.checkAll(unasked) { found[r] = c } }
+                Bunker.log("sign-in link: relays: " + BunkerLink.checkLine(found))
+                let chosen = BunkerLink.pick(got.info.relays, checks: BunkerLink.storedChecks)
+                guard let url = BunkerLink.url(bunkerKey: got.bunkerKey, relays: chosen, secret: got.secret) else {
+                    throw KeySession.Failure("The KEY's link couldn't be put together. Try again.")
+                }
+                self?.line = BunkerLink.Words.listening
+                await BunkerService.shared.heard(got.info, bunkerKey: got.bunkerKey)
+                UIPasteboard.general.setItems([["public.utf8-plain-text": url]], options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(120)])
+                Bunker.log("sign-in link: allowed on the KEY and copied; in the link: " + chosen.map { SignIn.Words.host($0) }.joined(separator: ", "))
+                self?.phase = .copied
+            } catch is CancellationError {
+                self?.phase = .idle
+            } catch {
+                var why = (error as? KeySession.Failure)?.description ?? "\(error)"
+                if case KeyApiError.notReady = error { why = SignInRun.notNostr }
+                self?.failure = why; self?.phase = .failed
+            }
+        }
+    }
+}
+
+struct LinkInsteadCard: View {
+    @ObservedObject var run: LinkInstead
+    let name: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            switch run.phase {
+            case .idle, .failed:
+                Text(SignIn.Words.stillFailed(name)).font(Brand.font(14)).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true)
+                if run.phase == .failed { Text(run.failure).font(Brand.small).foregroundStyle(Brand.danger).fixedSize(horizontal: false, vertical: true) }
+                BrandButton(title: SignIn.Words.linkInstead, filled: false) { run.start(name: name) }
+            case .working:
+                Text(run.line).font(Brand.font(17, .semibold)).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true)
+                Text("Your KEY shows NEW APP and the app's name. ENTER allows it, BACK declines.").font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
+            case .copied:
+                Text("Link copied").font(Brand.font(17, .semibold)).foregroundStyle(Brand.ink)
+                Text(SignIn.Words.linkCopied(name)).font(Brand.font(14)).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true)
+                Text(BunkerLink.Words.whatItIs).font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(16).frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 16).fill(Brand.card))
+        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Brand.brass.opacity(0.6), lineWidth: 1))
     }
 }

@@ -100,6 +100,22 @@ final class SignInRun: ObservableObject {
         }
     }
 
+    /// The KEY scanned an app's code itself and the iPhone finished it (ScannedByKey): say what happened.
+    @Published var byKey = ""
+    private(set) var scannedByKey = false
+    func scanned(_ o: ScannedByKey.Outcome) {
+        request = nil; kept = false; scannedByKey = true
+        let app = o.name.isEmpty ? "The app" : o.name
+        byKey = o.turnedOn ? "Sign for other apps was off. Favilla has turned it on, so this iPhone can carry the app's requests to your KEY." : ""
+        if o.found && o.published {
+            after = "\(app) is signed in. Your KEY scanned its code, and this iPhone has sent the KEY's answer to the app."; failure = ""; phase = .done
+        } else {
+            failure = !o.found ? "Your KEY scanned \(app)'s code, but its answer was not there to collect. On the KEY, scan the code again."
+                : "Your KEY scanned \(app)'s code and said yes, but none of the app's relays took the answer. Check this iPhone's internet, then scan the code again on the KEY."
+            phase = .failed
+        }
+    }
+
     func again() { failure = ""; phase = request == nil ? .scan : .ask }
     func leave() { task?.cancel(); task = nil }
 
@@ -110,6 +126,7 @@ final class SignInRun: ObservableObject {
         case "signin-ask": phase = .ask
         case "signin-key": phase = .working; line = "Press ENTER on your KEY"
         case "signin-done": phase = .done; after = "Go back to Nostr Vault. It is signed in."
+        case "signin-scanned": scanned(ScannedByKey.Outcome(name: "Coracle", found: true, published: true, turnedOn: true))
         default: phase = .failed; failure = SignInRun.notNostr
         }
     }
@@ -124,7 +141,11 @@ struct SignInWithFavillaView: View {
     @ObservedObject private var bunker = BunkerService.shared
     @State private var tookInitial = false
 
+    private var byKey: ScannedByKey.Outcome? = nil
+
     init(initial: String? = nil, onClose: @escaping () -> Void) { self.initial = initial; self.onClose = onClose }
+    /// The page after the KEY scanned a code itself: what happened, and DONE.
+    init(byKey: ScannedByKey.Outcome, onClose: @escaping () -> Void) { self.initial = nil; self.onClose = onClose; self.byKey = byKey }
 
     private func close() { run.leave(); onClose() }
 
@@ -142,7 +163,7 @@ struct SignInWithFavillaView: View {
             outside.signInOpen += 1
             guard !tookInitial else { return }
             tookInitial = true
-            if let m = Demo.mode, m.hasPrefix("signin-") { run.sample(m) } else if let initial { run.take(initial) }
+            if let m = Demo.mode, m.hasPrefix("signin-") { run.sample(m) } else if let byKey { run.scanned(byKey) } else if let initial { run.take(initial) }
         }
         .onDisappear { outside.signInOpen -= 1; run.leave() }
         // Another request arrives while this page is open: one that is with the KEY is kept.
@@ -150,6 +171,18 @@ struct SignInWithFavillaView: View {
             guard n > 0, let text = outside.takeSignIn() else { return }
             run.take(text)
         }
+    }
+
+    /// Said in plain view: the KEY's scan turned a switch on.
+    private var scannedNote: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Sign for other apps is now on").font(Brand.font(15, .semibold)).foregroundStyle(Brand.ink)
+            Text(run.byKey).font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .background(RoundedRectangle(cornerRadius: 16).fill(Brand.card))
+        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Brand.brass.opacity(0.6), lineWidth: 1))
     }
 
     private var test: some View {
@@ -211,12 +244,14 @@ struct SignInWithFavillaView: View {
                         StepRow(text: "The answer went to the app", state: 2)
                     }
                     Text(run.after).font(Brand.body).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true)
+                    if !run.byKey.isEmpty { scannedNote }
                     Text("Keep your KEY in NOSTR over Bluetooth while you use the app: it asks your KEY each time it signs.").font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
                     BrandButton(title: "DONE", filled: true) { close() }
                 case .failed:
                     Text(run.request == nil ? "Not taken" : "Not signed in").font(Simple.title).foregroundStyle(Brand.ink)
                     Text(run.failure).font(Brand.body).foregroundStyle(Brand.danger).fixedSize(horizontal: false, vertical: true)
-                    if Parked.signInWithFavilla, Credentials.isPaired { BrandButton(title: run.request == nil ? "SCAN A CODE" : "TRY AGAIN", filled: true) { run.again() } }
+                    if !run.byKey.isEmpty { scannedNote }
+                    if Parked.signInWithFavilla, Credentials.isPaired, !run.scannedByKey { BrandButton(title: run.request == nil ? "SCAN A CODE" : "TRY AGAIN", filled: true) { run.again() } }
                     BrandButton(title: "CLOSE", filled: false) { close() }
                 }
             }

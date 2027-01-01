@@ -252,6 +252,71 @@ enum SignIn {
         private func trim() { let t = now(); held = held.filter { t.timeIntervalSince($0.value.at) < 60 } }
     }
 
+    // MARK: - A code the KEY scanned itself (KEY 11js, 1 Jan 2027)
+
+    /// BUNKER_SCANNED, no body: the owner pointed the KEY's own camera at another app's code in
+    /// Bluetooth mode and pressed ENTER there; the iPhone finishes it. Asked when a nudge has
+    /// nudgeScanned set in its third byte, before the next 0x3C poll, and once after each connect.
+    static let cScanned: UInt8 = 0x62
+    /// Encrypted: [state]; 0x01 then [n][name][client pubkey 32][bunker key 32][count 1 to 3] and [len][url] each.
+    static let rScanned: UInt8 = 0xCA
+    static let nudgeScanned: UInt8 = 0x08
+
+    /// The app the KEY let in: its name as the code gave it, its client key, the bunker key the KEY
+    /// made for it, and the relays the code named.
+    struct Scanned: Equatable { let name: String, client: String, bunkerKey: String, relays: [String] }
+    enum ScannedAnswer: Equatable { case notReady, nothing, ready(Scanned) }
+
+    /// The decrypted 0xCA body, or nil when it is not one. Relays that are not wss:// are refused.
+    static func parseScanned(_ body: Data) -> ScannedAnswer? {
+        let b = [UInt8](body)
+        guard let st = b.first else { return nil }
+        if st == 0x00 { return b.count == 1 ? .notReady : nil }
+        if st == 0x04 { return b.count == 1 ? .nothing : nil }
+        guard st == 0x01, b.count >= 2 else { return nil }
+        let n = Int(b[1])
+        var off = 2
+        guard off + n + 65 <= b.count else { return nil }
+        let raw = String(decoding: b[off..<off + n], as: UTF8.self); off += n
+        let kept = String(String.UnicodeScalarView(raw.unicodeScalars.filter { $0.value >= 0x20 && $0.value != 0x7F }))
+        let name = String(kept.trimmingCharacters(in: .whitespaces).prefix(40))
+        let client = b[off..<off + 32].map { String(format: "%02x", $0) }.joined(); off += 32
+        let bunkerKey = b[off..<off + 32].map { String(format: "%02x", $0) }.joined(); off += 32
+        let count = Int(b[off]); off += 1
+        guard count >= 1, count <= 3 else { return nil }
+        var relays: [String] = []
+        for _ in 0..<count {
+            guard off < b.count else { return nil }
+            let len = Int(b[off]); off += 1
+            guard off + len <= b.count else { return nil }
+            var url = String(decoding: b[off..<off + len], as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines); off += len
+            while url.hasSuffix("/") { url.removeLast() }
+            guard relayOk(url) else { return nil }
+            if !relays.contains(url) { relays.append(url) }
+        }
+        return off == b.count ? .ready(Scanned(name: name, client: client, bunkerKey: bunkerKey, relays: relays)) : nil
+    }
+
+    /// Ask BUNKER_SCANNED until the KEY has an answer (it says "not ready" while it pairs the app).
+    /// nil: nothing for this install, or a KEY before 11js (it answers 0x07 and never sets the bit).
+    static func scanned(via k: ChannelCaller, tries: Int = 12, poll: TimeInterval = 1) async throws -> Scanned? {
+        for _ in 0..<tries {
+            let a = try await k.request(cScanned, Data(), timeout: 8)
+            if a.rsp == AppChannel.rErr {
+                let st = a.body.first ?? 0xFF
+                if st == 0x07 { return nil }
+                throw KeySession.Failure(Bunker.refusal(st))
+            }
+            guard a.rsp == rScanned, let p = parseScanned(a.body) else { throw KeySession.Failure("The KEY's answer about the app it scanned couldn't be read.") }
+            switch p {
+            case .ready(let app): return app
+            case .nothing: return nil
+            case .notReady: try? await Task.sleep(nanoseconds: UInt64(poll * 1_000_000_000))
+            }
+        }
+        return nil
+    }
+
     // MARK: - The relays to listen on for apps signed in this way, beside the KEY's own
 
     static func relaysLine(_ r: Request) -> String { r.client + "|" + r.relays.joined(separator: ",") }
@@ -271,9 +336,11 @@ enum SignIn {
     }
 
     /// The stored lines with this request's added: one line a client, the newest 16 kept.
-    static func withRelays(_ lines: String, _ r: Request) -> String {
-        let old = lines.split(separator: "\n", omittingEmptySubsequences: true).map(String.init).filter { $0.utf8.count > 65 && !$0.hasPrefix(r.client + "|") }
-        return (old + [relaysLine(r)]).suffix(16).joined(separator: "\n")
+    static func withRelays(_ lines: String, _ r: Request) -> String { withRelays(lines, client: r.client, relays: r.relays) }
+    static func withRelays(_ lines: String, client: String, relays: [String]) -> String {
+        let c = client.lowercased()
+        let old = lines.split(separator: "\n", omittingEmptySubsequences: true).map(String.init).filter { $0.utf8.count > 65 && !$0.hasPrefix(c + "|") }
+        return (old + [c + "|" + relays.joined(separator: ",")]).suffix(16).joined(separator: "\n")
     }
 
     /// Kept while the app is paired (in the app group, beside the bunker's own record); dropped when

@@ -73,7 +73,7 @@ final class LinkOpener: ObservableObject {
 
     /// Over whatever is on screen: Home, VAULT, NOSTR, BITCOIN, Settings or
     /// another sheet. From a cold start the window may not be up yet.
-    private func present(tries: Int, _ page: @escaping (@escaping () -> Void) -> AnyView) {
+    func present(tries: Int, _ page: @escaping (@escaping () -> Void) -> AnyView) {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         let window = scenes.first { $0.activationState == .foregroundActive }?.keyWindow ?? scenes.compactMap(\.keyWindow).first
         guard var top = window?.rootViewController else {

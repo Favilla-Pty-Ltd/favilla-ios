@@ -27,6 +27,7 @@ struct FavillaApp: App {
         // The Bluetooth bunker listens to the relays itself while the app is open (BunkerService).
         .onChange(of: phase, initial: true) { _, p in
             BunkerService.shared.appActive(p == .active)
+            ScannedByKey.shared.appActive(p == .active)
             // Whether AutoFill is on is read from iOS each time the app comes to the front, never remembered.
             if p == .active { AutoFillState.shared.refresh(); if Demo.mode == "pair-autofill" { AutoFillState.shared.asking = true } }
             if p == .background { BitcoinBackground.schedule() }

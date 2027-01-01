@@ -52,7 +52,10 @@ final class BunkerService: ObservableObject {
             let w = n.userInfo?["waiting"] as? Int ?? 0
             let v = n.userInfo?["vault"] as? Int ?? 0
             Task { @MainActor in
-                BunkerService.shared.nudged(waiting: w)
+                // KEY 11js: the KEY scanned another app's sign-in code. BUNKER_SCANNED goes before
+                // the next poll, and that run collects the KEY's outbox itself.
+                if UInt8(truncatingIfNeeded: v) & SignIn.nudgeScanned != 0 { ScannedByKey.shared.ask("nudge") }
+                else { BunkerService.shared.nudged(waiting: w) }
                 // The vault's asks (bits 0 and 1) are not taken here any more: backup and
                 // restore are in VAULT mode (firmware issue #131), where KeySession hears them.
                 // KEY 11bt: DAILY in CIPHER was opened without today's block; the KEY waits 8 s.

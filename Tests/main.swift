@@ -1190,3 +1190,59 @@ check(AppChannel.cPwPutBack == 0x60 && AppChannel.pwPutBackBody(Data(repeating: 
 
 print(failures == 0 ? "ALL PASSED" : "\(failures) FAILED")
 exit(failures == 0 ? 0 : 1)
+
+// A code the KEY scanned itself (firmware issue #183, KEY 11js): the firmware's worked example
+// (tests/app_chan_vector.py), the same bytes as the Android app's SignInTest. Not run against a KEY.
+do {
+    let plain = hex("0107436f7261636c65" + String(repeating: "11", count: 32) + String(repeating: "22", count: 32) + "02"
+        + "167773733a2f2f72656c61792e6e697034362e636f6d2f" + "1b7773733a2f2f6275636b65742e636f7261636c652e736f6369616c")
+    check(hx(AppChannel.request(SignIn.cScanned, chCreds, ctr: 11, body: Data())) == "6201020304050607080b000000799871f3fbb29afd33764ff0e9bcdf09", "scanned: the request matches the firmware vector")
+    let coracle = SignIn.Scanned(name: "Coracle", client: String(repeating: "11", count: 32), bunkerKey: String(repeating: "22", count: 32),
+                                 relays: ["wss://relay.nip46.com", "wss://bucket.coracle.social"])
+    if let a = try? AppChannel.open(hex("ca01020304050607080b0000004c5ad8465559279f54a7055e73431431f5915b7efdfc4a189ecaac141390a54a1ba1590e276757766363185dd9d94385d99d2df8c54596cc43f62f32ebd47a4e3c48e1146a2e768425729cd82262ecf3c3ee01cc298a77d0e6759ae66190f094f62de86ccc88e4d8d95f1d18b6cc7c16150ded5fa276d513b2d74cef7e23eacf04140f7d79822c4c317d2de1ee"), chCreds) {
+        check(a.rsp == SignIn.rScanned && a.body == plain, "scanned: the answer opens to the firmware's plain bytes")
+        check(SignIn.parseScanned(a.body) == .ready(coracle), "scanned: the answer is read (name, keys, two relays, the slash dropped)")
+    } else { check(false, "scanned: the firmware's encrypted answer opens") }
+    check(AppChannel.encrypted.contains(SignIn.rScanned) && !AppChannel.encryptedRequests.contains(SignIn.cScanned), "scanned: the answer is encrypted, the request is not")
+
+    check(SignIn.parseScanned(Data([0])) == .notReady && SignIn.parseScanned(Data([4])) == .nothing, "scanned: not ready, and nothing")
+    check(SignIn.parseScanned(Data()) == nil && SignIn.parseScanned(Data([0, 0])) == nil && SignIn.parseScanned(Data([9])) == nil, "scanned: an answer that is not one is refused")
+    check(SignIn.parseScanned(plain.dropLast()) == nil && SignIn.parseScanned(plain + Data([0])) == nil, "scanned: cut short, or bytes left over")
+    let head = hex("0101" + "41" + String(repeating: "11", count: 32) + String(repeating: "22", count: 32))
+    check(SignIn.parseScanned(head + Data([0])) == nil && SignIn.parseScanned(head + Data([4])) == nil, "scanned: no relay, or four")
+    check(SignIn.parseScanned(head + Data([1, 12]) + Data("ws://a.examp".utf8)) == nil && SignIn.parseScanned(head + Data([1, 15]) + Data("wss://a.example".utf8)) != nil, "scanned: only wss relays")
+
+    // The nudge's third byte, bit3.
+    func asks(_ b: [UInt8]) -> Bool { Bunker.decodeNudge(Data(b)).map { $0.vault & SignIn.nudgeScanned != 0 } ?? false }
+    check(asks([1, 0, 0, 0, 1, 0x08, 1]) && asks([1, 0, 0, 0, 0, 0x0B]) && !asks([1, 0, 0, 0, 1, 0x07, 1]) && !asks([1, 0, 0, 0, 1]), "scanned: the nudge says when to ask")
+
+    // Asked until the KEY is ready.
+    final class ScanKey: ChannelCaller, @unchecked Sendable {
+        var n = 0, bad = false
+        let answers: [AppChannel.Answer]
+        init(_ a: [AppChannel.Answer]) { answers = a }
+        func request(_ cmd: UInt8, _ body: Data, timeout: TimeInterval) async throws -> AppChannel.Answer {
+            if cmd != 0x62 || !body.isEmpty { bad = true }
+            defer { n += 1 }
+            return answers[min(n, answers.count - 1)]
+        }
+    }
+    func ask(_ k: ScanKey, tries: Int = 12) -> (app: SignIn.Scanned?, why: String) {
+        final class W: @unchecked Sendable { var app: SignIn.Scanned?; var why = "" }
+        let w = W(); let s = DispatchSemaphore(value: 0)
+        Task { do { w.app = try await SignIn.scanned(via: k, tries: tries, poll: 0.01) } catch { w.why = "\(error)" }; s.signal() }
+        s.wait()
+        return (w.app, w.why)
+    }
+    func ans(_ rsp: UInt8, _ b: Data) -> AppChannel.Answer { AppChannel.Answer(rsp: rsp, ctr: 1, body: b) }
+    let slow = ScanKey([ans(0xCA, Data([0])), ans(0xCA, Data([0])), ans(0xCA, plain)])
+    check(ask(slow).app == coracle && slow.n == 3 && !slow.bad, "scanned: asked again while the KEY is not ready")
+    check(ask(ScanKey([ans(0xCA, Data([4]))])) == (nil, "") && ask(ScanKey([ans(0xBF, Data([0x07]))])) == (nil, ""), "scanned: nothing for this install, and a KEY before 11js")
+    check(ask(ScanKey([ans(0xCA, Data([0]))]), tries: 3) == (nil, ""), "scanned: never ready ends quietly")
+    check(ask(ScanKey([ans(0xBF, Data([0x05]))])).why.contains("locked") && ask(ScanKey([ans(0xCA, Data([1, 2]))])).why.contains("couldn't be read"), "scanned: locked, and an answer that cannot be read")
+
+    // Its relays are kept like a request's.
+    let lines = SignIn.withRelays("", client: coracle.client, relays: coracle.relays)
+    check(SignIn.extraRelays(lines, own: ["wss://relay.favillakey.io"]) == coracle.relays, "scanned: the app's relays are kept")
+    check(SignIn.extraRelays(SignIn.withRelays(lines, client: coracle.client.uppercased(), relays: ["wss://nos.lol"]), own: []) == ["wss://nos.lol"], "scanned: scanned again, its line is replaced")
+}

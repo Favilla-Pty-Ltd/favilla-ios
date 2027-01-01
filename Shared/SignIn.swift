@@ -317,6 +317,48 @@ enum SignIn {
         return nil
     }
 
+    /// The answers a run is waiting for. Every poll of the KEY's outbox passes what it collected
+    /// through `sift`, whoever polled: an answer a run expects is kept here for that run (which
+    /// publishes it on the app's relays after listening there), and once the run has it, a copy the
+    /// KEY gives again (it puts the answer back each time 0x62 says 0x01, for 5 minutes) is dropped.
+    enum Answers {
+        private struct Entry { let client: String, bunkerKey: String; var settled: Bool; var early: Data?; let at: Date }
+        private static var entries: [Entry] = []
+        private static let lock = NSLock()
+        private static func prune() { entries.removeAll { Date().timeIntervalSince($0.at) > 420 } }
+
+        static func expect(client: String, bunkerKey: String) {
+            lock.lock(); defer { lock.unlock() }
+            prune()
+            entries.removeAll { $0.client == client && $0.bunkerKey == bunkerKey }
+            entries.append(Entry(client: client, bunkerKey: bunkerKey, settled: false, early: nil, at: Date()))
+        }
+        /// The answer another poll collected for this run, once.
+        static func take(client: String, bunkerKey: String) -> Data? {
+            lock.lock(); defer { lock.unlock() }
+            guard let i = entries.firstIndex(where: { $0.client == client && $0.bunkerKey == bunkerKey }) else { return nil }
+            let m = entries[i].early; entries[i].early = nil
+            return m
+        }
+        /// The run is over: later copies of its answer are dropped.
+        static func settle(client: String, bunkerKey: String) {
+            lock.lock(); defer { lock.unlock() }
+            if let i = entries.firstIndex(where: { $0.client == client && $0.bunkerKey == bunkerKey }) { entries[i].settled = true; entries[i].early = nil }
+        }
+        /// What is left for the poll's own caller to publish.
+        static func sift(_ messages: [Data]) -> [Data] {
+            lock.lock(); defer { lock.unlock() }
+            prune()
+            guard !entries.isEmpty else { return messages }
+            return messages.filter { m in
+                guard let i = entries.firstIndex(where: { isAnswer(m, bunkerKey: $0.bunkerKey, client: $0.client) }) else { return true }
+                if !entries[i].settled { entries[i].early = m }
+                return false
+            }
+        }
+        static func forgetAll() { lock.lock(); entries = []; lock.unlock() }
+    }
+
     /// The KEY's answer for a scanned app, collected with 0x3C. One poll that fails (a timeout, the KEY
     /// busy with another request) does not end it: it keeps asking for `seconds` (the bench of 1 Jan
     /// 2027, where one failed poll told the owner to scan again). Anything else in the outbox goes to `stray`.
@@ -324,6 +366,8 @@ enum SignIn {
                         pause: TimeInterval = 0.5, stray: (Data) -> Void = { _ in }) async -> Data? {
         let end = Date().addingTimeInterval(seconds)
         repeat {
+            // Another poll may have collected it already (Answers.sift keeps it for this run).
+            if let early = Answers.take(client: client, bunkerKey: bunkerKey) { return early }
             if let p = try? await k.request(Bunker.cPoll, Data(), timeout: 8), let replies = try? Bunker.replies(p).get() {
                 var found: Data?
                 for m in replies.messages { if found == nil, isAnswer(m, bunkerKey: bunkerKey, client: client) { found = m } else { stray(m) } }

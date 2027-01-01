@@ -280,7 +280,12 @@ enum Bunker {
         func take(_ a: AppChannel.Answer) async -> Bool {
             switch replies(a) {
             case .failure(let e): o.error = e.description; return false
-            case .success(let r):
+            case .success(let got):
+                // A sign-in's answer that a run is waiting for is put aside for that run, and a copy
+                // the KEY gives again later is dropped (firmware issue #183, the bench of 1 Jan 2027:
+                // this poll took the answer, the run found the outbox empty and said it had failed).
+                var r = got
+                r.messages = SignIn.Answers.sift(r.messages)
                 more = r.more
                 o.replies += r.messages.count
                 for d in r.drops {

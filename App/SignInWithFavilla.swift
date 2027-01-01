@@ -87,7 +87,7 @@ final class SignInRun: ObservableObject {
                 let bunkerKey = (Bunker.event(of: message)?["pubkey"] as? String) ?? ""
                 _ = await service.hold(client: r.client, bunkerKey: bunkerKey, relays: r.relays)
                 // To every relay the request named: the first OK must not cancel the others.
-                let taken = await Bunker.publish([message], to: r.relays, all: true)
+                let taken = await Bunker.publish([message], to: r.relays, linger: 2)
                 guard taken > 0 else {
                     service.endHold()
                     throw KeySession.Failure("Your KEY said yes, but none of the app's relays took the answer. Check this iPhone's internet, then open the same request again within a minute: the KEY will not ask twice.")

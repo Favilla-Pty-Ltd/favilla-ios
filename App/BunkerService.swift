@@ -481,10 +481,13 @@ final class BunkerService: ObservableObject {
             await wait(6) { !self.busy }
         } else {
             if info == nil, let got = try? await askInfo().get() { got.save(); info = got }
-            if var i = info, !i.all.contains(heldKey) { i.keys = (i.keys ?? []) + [heldKey]; i.save(); info = i }
-            holdRegistered = false
-            Task { await self.registerPush(); self.holdRegistered = true }
-            await wait(3) { self.holdRegistered }
+            // Only a key the bridge has not heard of: it refuses to be asked again and again.
+            if var i = info, !i.all.contains(heldKey) {
+                i.keys = (i.keys ?? []) + [heldKey]; i.save(); info = i
+                holdRegistered = false
+                Task { await self.registerPush(); self.holdRegistered = true }
+                await wait(3) { self.holdRegistered }
+            }
         }
         guard holdGen == g else { return 0 }
         for r in info?.relays ?? [] where !relays.contains(r) { listenHeld(r, gen: g) }

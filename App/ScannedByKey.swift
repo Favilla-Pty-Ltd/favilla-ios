@@ -110,6 +110,9 @@ final class ScannedByKey: ObservableObject {
         let key = got.client + "|" + got.bunkerKey
         guard !done.contains(key) else { return true }
         done.insert(key)
+        // From here every poll of the KEY's outbox keeps this app's answer for this run.
+        SignIn.Answers.expect(client: got.client, bunkerKey: got.bunkerKey)
+        defer { SignIn.Answers.settle(client: got.client, bunkerKey: got.bunkerKey) }
         // The rest goes on with Favilla behind another app (the code may be on this iPhone).
         let bg = UIApplication.shared.beginBackgroundTask(withName: "scanned") {}
         defer { if bg != .invalid { UIApplication.shared.endBackgroundTask(bg) } }
@@ -127,19 +130,25 @@ final class ScannedByKey: ObservableObject {
         var strays: [Data] = []
         let answer = await SignIn.collect(bunkerKey: got.bunkerKey, client: got.client, via: link) { strays.append($0) }
         if !strays.isEmpty, !own.isEmpty { Task { _ = await Bunker.publish(strays, to: own) } }
-        guard let answer else {
+        if let answer {
+            // To every relay the code named: the first OK must not cancel the others, and a relay
+            // that is down gets 2 s more, not the whole time limit.
+            let taken = await Bunker.publish([answer], to: got.relays, linger: 2)
+            Bunker.log("scanned by the KEY: " + (taken > 0 ? "the answer is with the app's relays" : "no relay took the answer"))
+            if taken == 0, service.heldAsks == 0 {
+                service.endHold()
+                o.stage = .notTaken; o.at = Date(); outcome = o
+                return true
+            }
+        } else if service.heldAsks > 0 {
+            // The app is asking already, so its answer reached it (an earlier poll carried it).
+            Bunker.log("scanned by the KEY: no answer left to collect, and the app is already asking")
+        } else {
+            // Never asked again by itself: the KEY gives the same answer for 5 minutes, and asking
+            // in a loop sent it to the app over and over (the bench of 1 Jan 2027).
             Bunker.log("scanned by the KEY: no answer in the KEY's outbox in 20 s")
-            done.remove(key)                            // ask again at the next chance
             service.endHold()
             o.stage = .notCollected; o.at = Date(); outcome = o
-            return true
-        }
-        // To every relay the code named: the first OK must not cancel the others.
-        let taken = await Bunker.publish([answer], to: got.relays, all: true)
-        Bunker.log("scanned by the KEY: " + (taken > 0 ? "the answer is with the app's relays" : "no relay took the answer"))
-        guard taken > 0 else {
-            service.endHold()
-            o.stage = .notTaken; o.at = Date(); outcome = o
             return true
         }
         o.stage = .waiting; o.at = Date(); outcome = o

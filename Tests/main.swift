@@ -1290,6 +1290,18 @@ do {
         && SignIn.Words.silent("", byKey: false) == "The app has not answered. Reload its page and scan the new code."
         && SignIn.Words.patience == 25, "sign-in: the page's words, the same as the Android app's")
 
+    // Another poll takes the answer first (the bench of 1 Jan 2027): it is kept for the run.
+    SignIn.Answers.forgetAll()
+    check(SignIn.Answers.sift([answer, other]) == [answer, other], "answers: nothing is expected, so nothing is kept back")
+    SignIn.Answers.expect(client: client, bunkerKey: bunkerKey)
+    check(SignIn.Answers.sift([other, answer]) == [other], "answers: the expected answer is put aside, the rest goes on")
+    let empty = PollKey([replies([])])
+    check(collect(empty, seconds: 2).found == answer && empty.n == 0, "answers: the run gets it without asking the KEY")
+    check(SignIn.Answers.take(client: client, bunkerKey: bunkerKey) == nil, "answers: given once")
+    SignIn.Answers.settle(client: client, bunkerKey: bunkerKey)
+    check(SignIn.Answers.sift([answer, other]) == [other] && SignIn.Answers.take(client: client, bunkerKey: bunkerKey) == nil, "answers: a copy the KEY gives again is dropped")
+    SignIn.Answers.forgetAll()
+
     let lines = SignIn.withRelays("", client: client, relays: ["wss://relay.nip46.com"])
     check(SignIn.forSignedInApp(answer, lines: lines) && !SignIn.forSignedInApp(relayMessage(bunkerKey, to: String(repeating: "44", count: 32)), lines: lines)
         && !SignIn.forSignedInApp(answer, lines: ""), "sign-in: a reply to an app with relays of its own is told apart")

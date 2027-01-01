@@ -1291,6 +1291,9 @@ do {
         && SignIn.Words.patience == 25, "sign-in: the page's words, the same as the Android app's")
 
     // Another poll takes the answer first (the bench of 1 Jan 2027): it is kept for the run.
+    func reply(_ id: String) -> Data {
+        Data("[\"EVENT\",{\"id\":\"\(String(repeating: id, count: 32))\",\"pubkey\":\"\(bunkerKey)\",\"kind\":24133,\"tags\":[[\"p\",\"\(client)\"]],\"content\":\"y\",\"created_at\":2,\"sig\":\"00\"}]".utf8)
+    }
     SignIn.Answers.forgetAll()
     check(SignIn.Answers.sift([answer, other]) == [answer, other], "answers: nothing is expected, so nothing is kept back")
     SignIn.Answers.expect(client: client, bunkerKey: bunkerKey)
@@ -1298,8 +1301,20 @@ do {
     let empty = PollKey([replies([])])
     check(collect(empty, seconds: 2).found == answer && empty.n == 0, "answers: the run gets it without asking the KEY")
     check(SignIn.Answers.take(client: client, bunkerKey: bunkerKey) == nil, "answers: given once")
+    // The bench of 2 Jan 2027: the app's own replies come from the same bunker key to the same client.
+    check(SignIn.Answers.sift([reply("cd"), answer, reply("ef")]) == [reply("cd"), reply("ef")], "answers: a later reply to the app goes on, only the answer itself is held back")
     SignIn.Answers.settle(client: client, bunkerKey: bunkerKey)
-    check(SignIn.Answers.sift([answer, other]) == [other] && SignIn.Answers.take(client: client, bunkerKey: bunkerKey) == nil, "answers: a copy the KEY gives again is dropped")
+    check(SignIn.Answers.sift([answer, reply("cd"), other]) == [reply("cd"), other], "answers: the same after the run is over")
+    // The run's own poll finds the answer: the same rule from then on.
+    SignIn.Answers.forgetAll()
+    SignIn.Answers.expect(client: client, bunkerKey: bunkerKey)
+    let direct = PollKey([replies([answer])])
+    check(collect(direct, seconds: 2).found == answer && SignIn.Answers.sift([answer, reply("cd")]) == [reply("cd")], "answers: collected by the run itself, a later copy is held back and a reply is not")
+    // A run that never saw an answer holds nothing back afterwards.
+    SignIn.Answers.forgetAll()
+    SignIn.Answers.expect(client: client, bunkerKey: bunkerKey)
+    SignIn.Answers.settle(client: client, bunkerKey: bunkerKey)
+    check(SignIn.Answers.sift([reply("cd")]) == [reply("cd")], "answers: no answer seen, nothing held back")
     SignIn.Answers.forgetAll()
 
     let lines = SignIn.withRelays("", client: client, relays: ["wss://relay.nip46.com"])

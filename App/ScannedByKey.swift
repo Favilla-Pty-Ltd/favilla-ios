@@ -36,7 +36,6 @@ final class ScannedByKey: ObservableObject {
     @Published private(set) var outcome: Outcome?
 
     private var running = false
-    private var again = false
     private var lastAsk = Date.distantPast
     private var front: Task<Void, Never>?
     private var closePage: (() -> Void)?
@@ -71,7 +70,8 @@ final class ScannedByKey: ObservableObject {
     /// Ask the KEY whether it scanned a code. Quiet when there is nothing, or the KEY is not there.
     func ask(_ why: String) {
         guard offered else { return }
-        if running { again = again || why == "nudge"; return }
+        // One at a time. A scan made meanwhile is not lost: the KEY nudges every 3 s until it is asked.
+        if running { return }
         guard why == "nudge" || Date().timeIntervalSince(lastAsk) > 6 else { return }
         Task { _ = await run(why) }
     }
@@ -97,10 +97,7 @@ final class ScannedByKey: ObservableObject {
     private func run(_ why: String) async -> Bool {
         guard offered, !running else { return false }
         running = true; lastAsk = Date()
-        defer {
-            running = false
-            if again { again = false; ask("nudge") }
-        }
+        defer { running = false }
         let link = NostrLink.shared
         let got: SignIn.Scanned
         do {

@@ -1103,7 +1103,7 @@ do {
     check(BunkerLink.pick(Array(rs.prefix(2)), checks: ["wss://a.example": ck(nil), "wss://b.example": ck(nil)], now: 1000) == ["wss://a.example", "wss://b.example"]
         && BunkerLink.pick(rs, checks: [:], now: 1000) == Array(rs.prefix(3)), "relays: all failed or none asked: never a link with none")
     check(BunkerLink.pick(rs, checks: ["wss://e.example": ck(50, 1000)], now: 1000 + 7 * 3600) == Array(rs.prefix(3)), "relays: an answer over six hours old is not trusted")
-    check(BunkerLink.label("") == "New app", "bunker link: no name is New app, never a guess")
+    check(BunkerLink.label("") == "New app" && BunkerLink.label("Amethyst") == "Amethyst" && BunkerLink.label("  Nostr   Vault ") == "Nostr Vault", "bunker link: no name is New app, and a typed name is kept as typed")
 
     // The run against a pretend KEY: BUNKER_INFO with bit 0 first, then the mint, then the result each second.
     final class MintKey: ChannelCaller, @unchecked Sendable {

@@ -34,12 +34,17 @@ enum BunkerLink {
     /// A site's host is used as it is. With nothing usable the KEY shows "New app": the name is
     /// what the owner typed or what the phone was told, never a guess.
     static func label(_ site: String) -> String {
-        var s = site.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        for p in ["https://", "http://"] where s.hasPrefix(p) { s = String(s.dropFirst(p.count)) }
-        if let cut = s.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" }) { s = String(s[..<cut]) }
-        if s.hasPrefix("www.") { s = String(s.dropFirst(4)) }
-        let kept = String(String.UnicodeScalarView(s.unicodeScalars.filter { $0.value > 0x20 && $0.value < 0x7F }))
-        let short = String(kept.prefix(23))
+        var s = site.trimmingCharacters(in: .whitespacesAndNewlines)
+        // An address is cut down to its host, lower case. A name is kept as it was typed.
+        if s.contains("."), !s.contains(" ") {
+            s = s.lowercased()
+            for p in ["https://", "http://"] where s.hasPrefix(p) { s = String(s.dropFirst(p.count)) }
+            if let cut = s.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" }) { s = String(s[..<cut]) }
+            if s.hasPrefix("www.") { s = String(s.dropFirst(4)) }
+        }
+        let kept = String(String.UnicodeScalarView(s.unicodeScalars.filter { $0.value >= 0x20 && $0.value < 0x7F }))
+        let folded = kept.split(separator: " ", omittingEmptySubsequences: true).joined(separator: " ")
+        let short = String(folded.prefix(23)).trimmingCharacters(in: .whitespaces)
         return short.contains(where: { $0.isLetter || $0.isNumber }) ? short : "New app"
     }
 

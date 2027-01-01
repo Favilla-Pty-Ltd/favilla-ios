@@ -20,7 +20,7 @@ import UIKit
 
 @MainActor
 final class SignInRun: ObservableObject {
-    enum Phase { case scan, ask, working, done, failed }
+    enum Phase { case scan, ask, working, waiting, done, failed }
 
     @Published var phase: Phase = .scan
     @Published var request: SignIn.Request?
@@ -78,18 +78,31 @@ final class SignInRun: ObservableObject {
                 }
                 guard let message else { return }
                 self?.line = "Sending the answer to the app"
-                let taken = await Bunker.publish([message], to: r.relays)
+                // The rest goes on with Favilla behind the other app.
+                let bg = UIApplication.shared.beginBackgroundTask(withName: "sign-in-run") {}
+                defer { if bg != .invalid { UIApplication.shared.endBackgroundTask(bg) } }
+                // Listen before answering (the bench of 1 Jan 2027): the app sends its first request the
+                // moment it has the answer. The bunker key is the answer's author.
+                let service = BunkerService.shared
+                let bunkerKey = (Bunker.event(of: message)?["pubkey"] as? String) ?? ""
+                _ = await service.hold(client: r.client, bunkerKey: bunkerKey, relays: r.relays)
+                // To every relay the request named: the first OK must not cancel the others.
+                let taken = await Bunker.publish([message], to: r.relays, all: true)
                 guard taken > 0 else {
+                    service.endHold()
                     throw KeySession.Failure("Your KEY said yes, but none of the app's relays took the answer. Check this iPhone's internet, then open the same request again within a minute: the KEY will not ask twice.")
                 }
-                // From now the app's requests come by relay: the bunker carries them to the KEY.
-                BunkerService.shared.signedIn()
-                self?.after = "Go back to \(r.name.isEmpty ? "the app" : r.name). It is signed in."
-                self?.phase = .done
+                self?.after = SignIn.Words.waiting(r.name)
+                self?.phase = .waiting
                 // Only after a yes, only https or the app's own scheme (SignIn.callback), and nothing added to it.
                 if let cb = r.callback, let url = URL(string: cb) {
                     UIApplication.shared.open(url, options: [:]) { ok in if !ok { Bunker.log("sign in with Favilla: the app's callback could not be opened") } }
                 }
+                // "Signed in" only once the app has asked the KEY something.
+                let asked = await service.firstAsk(within: SignIn.Words.patience)
+                Bunker.log("sign in with Favilla: " + (asked ? "the app has asked its first question" : "the app has not asked anything in \(Int(SignIn.Words.patience)) s"))
+                if asked { self?.after = SignIn.Words.signedIn(r.name); self?.phase = .done }
+                else { self?.silent = true; self?.failure = SignIn.Words.silent(r.name, byKey: false); self?.phase = .failed }
             } catch is CancellationError {
             } catch {
                 var why = "\(error)"
@@ -103,21 +116,27 @@ final class SignInRun: ObservableObject {
     /// The KEY scanned an app's code itself and the iPhone finished it (ScannedByKey): say what happened.
     @Published var byKey = ""
     private(set) var scannedByKey = false
+    /// The app took the answer and never asked anything: its page needs a new code.
+    private(set) var silent = false
+    /// Whose sign-in the page is waiting on, when the KEY scanned the code.
+    private(set) var scannedName = ""
     func scanned(_ o: ScannedByKey.Outcome) {
-        request = nil; kept = false; scannedByKey = true
-        let app = o.name.isEmpty ? "The app" : o.name
-        byKey = o.turnedOn ? "Sign for other apps was off. Favilla has turned it on, so this iPhone can carry the app's requests to your KEY." : ""
-        if o.found && o.published {
-            after = "\(app) is signed in. Your KEY scanned its code, and this iPhone has sent the KEY's answer to the app."; failure = ""; phase = .done
-        } else {
-            failure = !o.found ? "Your KEY scanned \(app)'s code, but its answer was not there to collect. On the KEY, scan the code again."
-                : "Your KEY scanned \(app)'s code and said yes, but none of the app's relays took the answer. Check this iPhone's internet, then scan the code again on the KEY."
-            phase = .failed
+        request = nil; kept = false; scannedByKey = true; scannedName = o.name; silent = false
+        byKey = o.turnedOn ? SignIn.Words.turnedOn(device: "iPhone") : ""
+        failure = ""
+        switch o.stage {
+        case .sending: line = "Sending the answer to the app"; phase = .working
+        case .waiting: after = SignIn.Words.waiting(o.name); phase = .waiting
+        case .signedIn: after = SignIn.Words.signedIn(o.name); phase = .done
+        case .silent: silent = true; failure = SignIn.Words.silent(o.name, byKey: true); phase = .failed
+        case .notCollected: failure = SignIn.Words.notCollected(o.name); phase = .failed
+        case .notTaken: failure = SignIn.Words.notTaken(o.name, device: "iPhone"); phase = .failed
         }
     }
 
-    func again() { failure = ""; phase = request == nil ? .scan : .ask }
-    func leave() { task?.cancel(); task = nil }
+    func again() { failure = ""; silent = false; phase = request == nil ? .scan : .ask }
+    /// The page closes. A run that has sent its answer is left to finish: the app may still ask.
+    func leave() { if phase != .waiting { task?.cancel(); task = nil } }
 
     /// Sample runs (the simulator, no KEY).
     func sample(_ name: String) {
@@ -126,7 +145,9 @@ final class SignInRun: ObservableObject {
         case "signin-ask": phase = .ask
         case "signin-key": phase = .working; line = "Press ENTER on your KEY"
         case "signin-done": phase = .done; after = "Go back to Nostr Vault. It is signed in."
-        case "signin-scanned": scanned(ScannedByKey.Outcome(name: "Coracle", found: true, published: true, turnedOn: true))
+        case "signin-scanned": scanned(ScannedByKey.Outcome(name: "Coracle", stage: .signedIn, turnedOn: true, at: Date()))
+        case "signin-waiting": scanned(ScannedByKey.Outcome(name: "Coracle", stage: .waiting, turnedOn: false, at: Date()))
+        case "signin-silent": scanned(ScannedByKey.Outcome(name: "Coracle", stage: .silent, turnedOn: false, at: Date()))
         default: phase = .failed; failure = SignInRun.notNostr
         }
     }
@@ -141,11 +162,12 @@ struct SignInWithFavillaView: View {
     @ObservedObject private var bunker = BunkerService.shared
     @State private var tookInitial = false
 
-    private var byKey: ScannedByKey.Outcome? = nil
+    @ObservedObject private var scannedRun = ScannedByKey.shared
+    private var byKey = false
 
     init(initial: String? = nil, onClose: @escaping () -> Void) { self.initial = initial; self.onClose = onClose }
-    /// The page after the KEY scanned a code itself: what happened, and DONE.
-    init(byKey: ScannedByKey.Outcome, onClose: @escaping () -> Void) { self.initial = nil; self.onClose = onClose; self.byKey = byKey }
+    /// The page for a code the KEY scanned itself: it follows ScannedByKey's run, the newest scan always.
+    init(byKey: Bool, onClose: @escaping () -> Void) { self.initial = nil; self.onClose = onClose; self.byKey = byKey }
 
     private func close() { run.leave(); onClose() }
 
@@ -161,11 +183,13 @@ struct SignInWithFavillaView: View {
         .background(Brand.bg.ignoresSafeArea())
         .onAppear {
             outside.signInOpen += 1
+            if byKey { scannedRun.page(open: true) }
             guard !tookInitial else { return }
             tookInitial = true
-            if let m = Demo.mode, m.hasPrefix("signin-") { run.sample(m) } else if let byKey { run.scanned(byKey) } else if let initial { run.take(initial) }
+            if let m = Demo.mode, m.hasPrefix("signin-") { run.sample(m) } else if byKey { if let o = scannedRun.outcome { run.scanned(o) } } else if let initial { run.take(initial) }
         }
-        .onDisappear { outside.signInOpen -= 1; run.leave() }
+        .onChange(of: scannedRun.outcome) { _, o in if byKey, let o { run.scanned(o) } }
+        .onDisappear { outside.signInOpen -= 1; if byKey { scannedRun.page(open: false) }; run.leave() }
         // Another request arrives while this page is open: one that is with the KEY is kept.
         .onChange(of: outside.signInArrived) { _, n in
             guard n > 0, let text = outside.takeSignIn() else { return }
@@ -199,7 +223,7 @@ struct SignInWithFavillaView: View {
     }
 
     private var page: some View {
-        let name = run.request.flatMap { $0.name.isEmpty ? nil : $0.name }
+        let name = run.request.flatMap { $0.name.isEmpty ? nil : $0.name } ?? (run.scannedName.isEmpty ? nil : run.scannedName)
         return ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 HStack { TopBar(onBack: close) }
@@ -232,23 +256,36 @@ struct SignInWithFavillaView: View {
                     let connecting = run.line == "Connecting to your KEY"
                     VStack(alignment: .leading, spacing: 14) {
                         StepRow(text: connecting ? run.line : "Connected to your KEY", state: connecting ? 1 : 2)
-                        StepRow(text: asking ? run.line : "Press ENTER on your KEY", state: sending ? 2 : asking ? 1 : 0)
+                        StepRow(text: run.scannedByKey ? "Allowed on your KEY" : asking ? run.line : "Press ENTER on your KEY", state: sending ? 2 : asking ? 1 : 0)
                         StepRow(text: "The answer goes to the app", state: sending ? 1 : 0)
                     }
-                    Text("Your KEY shows NEW APP and the app's name. ENTER allows it, BACK declines.").font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
+                    if !run.scannedByKey {
+                        Text("Your KEY shows NEW APP and the app's name. ENTER allows it, BACK declines.").font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
+                    }
                     if run.kept { Text("Another request arrived. This one is finished first.").font(Brand.small).foregroundStyle(Brand.brass) }
+                case .waiting:
+                    Text(SignIn.Words.waitingTitle(name ?? "")).font(Simple.title).foregroundStyle(Brand.ink).lineLimit(2)
+                    VStack(alignment: .leading, spacing: 14) {
+                        StepRow(text: "Allowed on your KEY", state: 2)
+                        StepRow(text: "The answer went to the app", state: 2)
+                        StepRow(text: "The app asks your KEY its first question", state: 1)
+                    }
+                    Text(run.after).font(Brand.body).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true)
+                    if !run.byKey.isEmpty { scannedNote }
+                    BrandButton(title: "CLOSE", filled: false) { close() }
                 case .done:
                     Text("Signed in").font(Simple.title).foregroundStyle(Brand.ink)
                     VStack(alignment: .leading, spacing: 14) {
                         StepRow(text: "Allowed on your KEY", state: 2)
                         StepRow(text: "The answer went to the app", state: 2)
+                        StepRow(text: "The app has asked your KEY", state: 2)
                     }
                     Text(run.after).font(Brand.body).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true)
                     if !run.byKey.isEmpty { scannedNote }
                     Text("Keep your KEY in NOSTR over Bluetooth while you use the app: it asks your KEY each time it signs.").font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
                     BrandButton(title: "DONE", filled: true) { close() }
                 case .failed:
-                    Text(run.request == nil ? "Not taken" : "Not signed in").font(Simple.title).foregroundStyle(Brand.ink)
+                    Text(run.silent ? "No word from " + SignIn.Words.app(name ?? "") : run.request == nil ? "Not taken" : "Not signed in").font(Simple.title).foregroundStyle(Brand.ink).lineLimit(2)
                     Text(run.failure).font(Brand.body).foregroundStyle(Brand.danger).fixedSize(horizontal: false, vertical: true)
                     if !run.byKey.isEmpty { scannedNote }
                     if Parked.signInWithFavilla, Credentials.isPaired, !run.scannedByKey { BrandButton(title: run.request == nil ? "SCAN A CODE" : "TRY AGAIN", filled: true) { run.again() } }

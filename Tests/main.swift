@@ -1244,5 +1244,56 @@ do {
     check(SignIn.extraRelays(SignIn.withRelays(lines, client: coracle.client.uppercased(), relays: ["wss://nos.lol"]), own: []) == ["wss://nos.lol"], "scanned: scanned again, its line is replaced")
 }
 
+// The order of work after a sign-in (firmware issue #183, the bench of 1 Jan 2027): a poll that
+// fails does not end the run, the page's words, and replies that go to every relay of the app.
+do {
+    let client = String(repeating: "11", count: 32), bunkerKey = String(repeating: "22", count: 32)
+    func relayMessage(_ pubkey: String, to p: String) -> Data {
+        Data("[\"EVENT\",{\"id\":\"\(String(repeating: "ab", count: 32))\",\"pubkey\":\"\(pubkey)\",\"kind\":24133,\"tags\":[[\"p\",\"\(p)\"]],\"content\":\"x\",\"created_at\":1,\"sig\":\"00\"}]".utf8)
+    }
+    func replies(_ ms: [Data]) -> AppChannel.Answer {
+        var b = Data([0, UInt8(ms.count)])
+        for m in ms { b.append(UInt8(m.count & 0xFF)); b.append(UInt8(m.count >> 8)); b.append(m) }
+        return AppChannel.Answer(rsp: 0xB9, ctr: 1, body: b)
+    }
+    let answer = relayMessage(bunkerKey, to: client), other = relayMessage(String(repeating: "33", count: 32), to: client)
+    struct Lost: Error {}
+    final class PollKey: ChannelCaller, @unchecked Sendable {
+        var n = 0
+        let script: [AppChannel.Answer?]            // nil: the request fails (a timeout)
+        init(_ s: [AppChannel.Answer?]) { script = s }
+        func request(_ cmd: UInt8, _ body: Data, timeout: TimeInterval) async throws -> AppChannel.Answer {
+            defer { n += 1 }
+            guard let a = script[min(n, script.count - 1)] else { throw Lost() }
+            return a
+        }
+    }
+    func collect(_ k: PollKey, seconds: TimeInterval) -> (found: Data?, strays: Int) {
+        final class W: @unchecked Sendable { var found: Data?; var strays = 0 }
+        let w = W(); let s = DispatchSemaphore(value: 0)
+        Task { w.found = await SignIn.collect(bunkerKey: bunkerKey, client: client, via: k, seconds: seconds, pause: 0.01) { _ in w.strays += 1 }; s.signal() }
+        s.wait()
+        return (w.found, w.strays)
+    }
+    let busy = AppChannel.Answer(rsp: 0xBF, ctr: 1, body: Data([0x06]))
+    // A timeout, the KEY busy, an empty outbox, another app's reply: then the answer.
+    let hard = PollKey([nil, busy, replies([]), replies([other]), replies([answer])])
+    let got = collect(hard, seconds: 5)
+    check(got.found == answer && got.strays == 1 && hard.n == 5, "sign-in: a failed poll does not end the run, and a stray goes its own way")
+    let never = PollKey([nil, busy])
+    check(collect(never, seconds: 0.2).found == nil && never.n >= 3, "sign-in: it keeps asking until the time is up")
+
+    check(SignIn.Words.waiting("Coracle") == "Sent. Waiting for Coracle. If it is on this phone, go back to it now."
+        && SignIn.Words.waitingTitle("") == "Waiting for the app"
+        && SignIn.Words.signedIn("Coracle") == "Coracle is signed in. It has asked your KEY its first question."
+        && SignIn.Words.silent("Coracle", byKey: true) == "Coracle has not answered. Reload its page and scan the new code with your KEY."
+        && SignIn.Words.silent("", byKey: false) == "The app has not answered. Reload its page and scan the new code."
+        && SignIn.Words.patience == 25, "sign-in: the page's words, the same as the Android app's")
+
+    let lines = SignIn.withRelays("", client: client, relays: ["wss://relay.nip46.com"])
+    check(SignIn.forSignedInApp(answer, lines: lines) && !SignIn.forSignedInApp(relayMessage(bunkerKey, to: String(repeating: "44", count: 32)), lines: lines)
+        && !SignIn.forSignedInApp(answer, lines: ""), "sign-in: a reply to an app with relays of its own is told apart")
+}
+
 print(failures == 0 ? "ALL PASSED" : "\(failures) FAILED")
 exit(failures == 0 ? 0 : 1)

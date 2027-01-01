@@ -436,11 +436,131 @@ final class BunkerService: ObservableObject {
         if yes { startIfReady() } else { stop() }
     }
 
-    /// The route changed: the listener only runs on Bluetooth.
-    /// An app was just let in by "Sign in with Favilla" (firmware issue #183): it has its own bunker key
-    /// and its own relays. Listen again with both; if the bunker was off, turn it on, as the page said.
-    func signedIn() {
-        if on { stop(); refreshKeys(why: "after a sign-in"); if active { startIfReady() } } else { turnOn() }
+    // MARK: - An app just let in: listen for it before its answer goes out (firmware issue #183, 1 Jan 2027)
+    //
+    // The other app sends its first request (switch_relays) the moment it has the KEY's answer, to
+    // the relays its code named, and kind 24133 is not kept by relays. So the iPhone is subscribed
+    // there, for the app's new bunker key, before the answer is published, and stays subscribed
+    // with Favilla behind another app (background time from iOS) until the app has been answered
+    // or the time is up. These sockets are apart from the everyday listener: stop() leaves them.
+
+    private var heldSockets: [URLSessionWebSocketTask] = []
+    private var heldUp = Set<String>()
+    private var heldSeen = Set<String>()
+    private var holdUntil = Date.distantPast, holdCap = Date.distantPast
+    private var holdBg: UIBackgroundTaskIdentifier = .invalid
+    private var holdGen = 0
+    private var heldClient = "", heldKey = ""
+    private var holdRegistered = false
+    /// Requests heard from the app being waited for: the page says "Signed in" at the first.
+    @Published private(set) var heldAsks = 0
+    var holding: Bool { Date() < holdUntil }
+
+    /// Subscribe for the new app on the relays its code named, and on the KEY's own. Returns how
+    /// many of the app's relays have their subscription up (waits 3 s at most). If Sign for other
+    /// apps was off it is turned on; the new bunker key goes to the push bridge with the KEY's own
+    /// relays, as every bunker key does, before the caller publishes.
+    func hold(client: String, bunkerKey: String, relays: [String]) async -> Int {
+        endHold()
+        holdGen += 1
+        let g = holdGen
+        heldClient = client.lowercased(); heldKey = bunkerKey.lowercased()
+        heldAsks = 0; heldSeen = []
+        holdUntil = Date().addingTimeInterval(60); holdCap = Date().addingTimeInterval(180)
+        holdBg = UIApplication.shared.beginBackgroundTask(withName: "sign-in") { [weak self] in
+            Task { @MainActor in self?.endHold() }
+        }
+        let t0 = Date()
+        for r in relays { listenHeld(r, gen: g) }
+        func wait(_ limit: TimeInterval, until ok: () -> Bool) async {
+            let from = Date()
+            while !ok(), Date().timeIntervalSince(from) < limit { try? await Task.sleep(nanoseconds: 100_000_000) }
+        }
+        if !on {
+            turnOn()                                       // asks BUNKER_INFO (the new key is in it) and registers
+            await wait(6) { !self.busy }
+        } else {
+            if info == nil, let got = try? await askInfo().get() { got.save(); info = got }
+            if var i = info, !i.all.contains(heldKey) { i.keys = (i.keys ?? []) + [heldKey]; i.save(); info = i }
+            holdRegistered = false
+            Task { await self.registerPush(); self.holdRegistered = true }
+            await wait(3) { self.holdRegistered }
+        }
+        guard holdGen == g else { return 0 }
+        for r in info?.relays ?? [] where !relays.contains(r) { listenHeld(r, gen: g) }
+        await wait(max(0.2, 3 - Date().timeIntervalSince(t0))) { relays.allSatisfy { self.heldUp.contains($0) } }
+        let up = relays.filter { heldUp.contains($0) }.count
+        Bunker.log("sign-in: listening for the new app on \(up) of its \(relays.count) relay\(relays.count == 1 ? "" : "s") before the answer goes")
+        Task { [weak self] in
+            while let s = self, s.holdGen == g, s.holding { try? await Task.sleep(nanoseconds: 1_000_000_000) }
+            if let s = self, s.holdGen == g { s.endHold() }
+        }
+        reloadLog()
+        return up
+    }
+
+    /// The hold is over: the everyday listener takes over, with the new key and relays.
+    func endHold() {
+        guard !heldSockets.isEmpty || holdBg != .invalid else { return }
+        holdGen += 1
+        holdUntil = .distantPast
+        heldSockets.forEach { $0.cancel(with: .goingAway, reason: nil) }
+        heldSockets = []; heldUp = []
+        Bunker.log("sign-in: the new app sent \(heldAsks) request\(heldAsks == 1 ? "" : "s") while Favilla listened for it")
+        if active { stop(); startIfReady() }
+        let bg = holdBg; holdBg = .invalid
+        if bg != .invalid { UIApplication.shared.endBackgroundTask(bg) }
+        reloadLog()
+    }
+
+    private func listenHeld(_ relay: String, gen g: Int) {
+        guard let url = URL(string: relay) else { return }
+        let ws = URLSession.shared.webSocketTask(with: url)
+        heldSockets.append(ws)
+        ws.resume()
+        let sub: [Any] = ["REQ", "fvapp", ["kinds": [24133], "#p": [heldKey], "since": Int(Date().timeIntervalSince1970) - 10]]
+        guard let d = try? JSONSerialization.data(withJSONObject: sub), let s = String(data: d, encoding: .utf8) else { return }
+        ws.send(.string(s)) { _ in }
+        receiveHeld(ws, relay: relay, gen: g)
+    }
+
+    private func receiveHeld(_ ws: URLSessionWebSocketTask, relay: String, gen g: Int) {
+        ws.receive { [weak self] r in
+            Task { @MainActor in
+                guard let self, self.holdGen == g else { return }
+                switch r {
+                case .failure:
+                    self.heldSockets.removeAll { $0 === ws }
+                    self.heldUp.remove(relay)
+                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                    if self.holdGen == g, self.holding { self.listenHeld(relay, gen: g) }
+                case .success(let m):
+                    if case .string(let s) = m { self.heldMessage(s, relay: relay) }
+                    self.receiveHeld(ws, relay: relay, gen: g)
+                }
+            }
+        }
+    }
+
+    private func heldMessage(_ s: String, relay: String) {
+        guard let j = try? JSONSerialization.jsonObject(with: Data(s.utf8)) as? [Any], let what = j.first as? String else { return }
+        if what == "EOSE" { heldUp.insert(relay); return }          // the subscription is up
+        guard what == "EVENT", j.count >= 3, let ev = j[2] as? [String: Any] else { return }
+        if (ev["pubkey"] as? String)?.lowercased() == heldClient, ev["kind"] as? Int == 24133,
+           let id = ev["id"] as? String, !heldSeen.contains(id) {
+            heldSeen.insert(id)
+            heldAsks += 1
+            // Its first requests follow each other: stay for the next, three minutes at most.
+            holdUntil = min(holdCap, max(holdUntil, Date().addingTimeInterval(30)))
+        }
+        relayMessage(s, pubkeys: [heldKey])
+    }
+
+    /// True once the app being waited for has asked something, false if `seconds` pass first.
+    func firstAsk(within seconds: TimeInterval) async -> Bool {
+        let end = Date().addingTimeInterval(seconds)
+        while heldAsks == 0, Date() < end, holding { try? await Task.sleep(nanoseconds: 200_000_000) }
+        return heldAsks > 0
     }
 
     func refresh() { stop(); if active { startIfReady() }; NostrLink.shared.stayUp() }
@@ -510,7 +630,7 @@ final class BunkerService: ObservableObject {
               j[0] as? String == "EVENT", let ev = j[2] as? [String: Any],
               let id = ev["id"] as? String, id.count == 64, ev["kind"] as? Int == 24133,
               let tags = ev["tags"] as? [[Any]], tags.contains(where: { $0.count >= 2 && $0[0] as? String == "p" && ($0[1] as? String).map(pubkeys.contains) == true }),
-              !Bunker.seen(id), !queue.contains(where: { $0.0 == id }),
+              !Bunker.seen(id), !queue.contains(where: { $0.0 == id }), !inHand.contains(id),
               let d = try? JSONSerialization.data(withJSONObject: ev) else { return }
         enqueue([(id, d)])
     }
@@ -520,24 +640,28 @@ final class BunkerService: ObservableObject {
         Task { await serveQueue(poll: false) }
     }
 
+    /// The requests with the KEY right now: the same event from a second relay is not sent twice.
+    private var inHand = Set<String>()
+
     private func serveQueue(poll: Bool) async {
         guard !serving, let i = info else { return }
         serving = true
-        defer { serving = false; reloadLog() }
+        defer { serving = false; inHand = []; reloadLog() }
         repeat {
             let batch = queue; queue = []
+            inHand = Set(batch.map { $0.0 })
             // An approval on the KEY can take a while; keep polling up to a minute (the KEY keeps replies 60 s).
             let o = await Bunker.serve(batch, via: NostrLink.shared, relays: i.allRelays, until: Date().addingTimeInterval(60), poll: poll)
             if o.taken + o.replies > 0 || o.error != nil {
                 Bunker.log("app: taken \(o.taken), replies \(o.replies), accepted \(o.sent)" + (o.error.map { ", \($0)" } ?? ""))
             }
             if let e = o.error { status = e }
-            if !o.later.isEmpty, active {
+            if !o.later.isEmpty, active || holding {
                 // The KEY was busy for these and stayed busy: try again in a few seconds.
                 try? await Task.sleep(nanoseconds: 3_000_000_000)
                 queue.append(contentsOf: o.later.filter { !Bunker.seen($0.0) })
             }
-        } while !queue.isEmpty && active
+        } while !queue.isEmpty && (active || holding)
     }
 }
 

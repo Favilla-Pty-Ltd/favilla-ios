@@ -317,6 +317,50 @@ enum SignIn {
         return nil
     }
 
+    /// The KEY's answer for a scanned app, collected with 0x3C. One poll that fails (a timeout, the KEY
+    /// busy with another request) does not end it: it keeps asking for `seconds` (the bench of 1 Jan
+    /// 2027, where one failed poll told the owner to scan again). Anything else in the outbox goes to `stray`.
+    static func collect(bunkerKey: String, client: String, via k: ChannelCaller, seconds: TimeInterval = 20,
+                        pause: TimeInterval = 0.5, stray: (Data) -> Void = { _ in }) async -> Data? {
+        let end = Date().addingTimeInterval(seconds)
+        repeat {
+            if let p = try? await k.request(Bunker.cPoll, Data(), timeout: 8), let replies = try? Bunker.replies(p).get() {
+                var found: Data?
+                for m in replies.messages { if found == nil, isAnswer(m, bunkerKey: bunkerKey, client: client) { found = m } else { stray(m) } }
+                if let found { return found }
+            }
+            if Task.isCancelled { return nil }
+            try? await Task.sleep(nanoseconds: UInt64(pause * 1_000_000_000))
+        } while Date() < end
+        return nil
+    }
+
+    /// What the page says once the answer is sent (firmware issue #183, 1 Jan 2027): "Signed in" only
+    /// when the other app has asked the KEY something. The same words in both apps.
+    enum Words {
+        /// How long the app is given to ask its first question.
+        static let patience: TimeInterval = 25
+        static func app(_ name: String) -> String { name.isEmpty ? "the app" : name }
+        static func waitingTitle(_ name: String) -> String { "Waiting for " + app(name) }
+        static func waiting(_ name: String) -> String { "Sent. Waiting for \(app(name)). If it is on this phone, go back to it now." }
+        static func signedIn(_ name: String) -> String { "\(name.isEmpty ? "The app" : name) is signed in. It has asked your KEY its first question." }
+        static func silent(_ name: String, byKey: Bool) -> String {
+            "\(name.isEmpty ? "The app" : name) has not answered. Reload its page and " + (byKey ? "scan the new code with your KEY." : "scan the new code.")
+        }
+        static func notCollected(_ name: String) -> String { "Your KEY scanned \(app(name))'s code, but its answer could not be collected in 20 seconds. On the KEY, scan the code again." }
+        static func notTaken(_ name: String, device: String) -> String {
+            "Your KEY said yes to \(app(name)), but none of the app's relays took the answer. Check this \(device)'s internet, reload the app's page and scan the new code."
+        }
+        static func turnedOn(device: String) -> String { "Sign for other apps was off. Favilla has turned it on, so this \(device) can carry the app's requests to your KEY." }
+    }
+
+    /// True when this reply is for an app that signed in with its own relays: it goes to every one of them.
+    static func forSignedInApp(_ message: Data, lines: String) -> Bool {
+        guard let ev = Bunker.event(of: message), let tags = ev["tags"] as? [[Any]] else { return false }
+        let clients = Set(lines.split(separator: "\n").compactMap { $0.split(separator: "|").first.map(String.init) })
+        return tags.contains { $0.count >= 2 && $0[0] as? String == "p" && ($0[1] as? String).map { clients.contains($0.lowercased()) } == true }
+    }
+
     // MARK: - The relays to listen on for apps signed in this way, beside the KEY's own
 
     static func relaysLine(_ r: Request) -> String { r.client + "|" + r.relays.joined(separator: ",") }

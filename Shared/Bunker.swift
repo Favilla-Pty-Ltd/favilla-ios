@@ -294,7 +294,10 @@ enum Bunker {
                     let own = r.messages.filter { kind(of: $0) != 24133 }
                     let keyTook = handed.map { Date().timeIntervalSince($0) }; handed = nil
                     let t0 = Date()
-                    let n = await publish(r.messages, to: relays, timeout: max(1, min(own.isEmpty ? 5 : 8, deadline.timeIntervalSinceNow + (own.isEmpty ? 0 : 6))), all: !own.isEmpty)
+                    // A reply to an app signed in with relays of its own goes to every relay (issue #183).
+                    let lines = SignIn.storedRelays
+                    let theirs = own.isEmpty && !lines.isEmpty && r.messages.contains { SignIn.forSignedInApp($0, lines: lines) }
+                    let n = await publish(r.messages, to: relays, timeout: max(1, min(own.isEmpty ? 5 : 8, deadline.timeIntervalSinceNow + (own.isEmpty ? 0 : 6))), all: !own.isEmpty, linger: theirs ? 1.5 : 0)
                     o.sent += n
                     let runs = own.filter { kind(of: $0) == 1888 }.compactMap { eventId(of: $0) }
                     if !runs.isEmpty { if n >= r.messages.count { o.shared += runs } else { o.sharedRefused = true } }
@@ -478,15 +481,36 @@ enum Bunker {
     /// Send each relay message to every relay; true if at least one relay took each.
     /// NIP-46 replies are ephemeral: the client is subscribed and waiting, so one
     /// relay accepting is enough.
-    private static func event(of m: Data) -> [String: Any]? {
+    static func event(of m: Data) -> [String: Any]? {
         guard let j = try? JSONSerialization.jsonObject(with: m) as? [Any], j.count >= 2, j[0] as? String == "EVENT" else { return nil }
         return j[1] as? [String: Any]
     }
     static func kind(of m: Data) -> Int? { event(of: m)?["kind"] as? Int }
     static func eventId(of m: Data) -> String? { event(of: m)?["id"] as? String }
 
-    static func publish(_ messages: [Data], to relays: [String], timeout: TimeInterval = 6, all: Bool = false) async -> Int {
+    /// `linger`: go to every relay, but once one has taken them all the rest get only this long.
+    /// For a reply to an app that listens on relays of its own (firmware issue #183): the first OK
+    /// may come from a relay that app is not on, and a dead relay must not hold every reply.
+    static func publish(_ messages: [Data], to relays: [String], timeout: TimeInterval = 6, all: Bool = false, linger: TimeInterval = 0) async -> Int {
         guard !messages.isEmpty else { return 0 }
+        if linger > 0, !all {
+            let tasks: [Task<Int, Never>] = relays.compactMap { r in URL(string: r).map { u in Task { await publish(messages, to: u, timeout: timeout) } } }
+            guard !tasks.isEmpty else { return 0 }
+            let results = AsyncStream<Int> { c in
+                let left = Countdown(tasks.count)
+                for t in tasks { Task { c.yield(await t.value); if left.down() == 0 { c.finish() } } }
+            }
+            var best = 0
+            var ender: Task<Void, Never>?
+            for await n in results {
+                best = max(best, n)
+                if best >= messages.count, ender == nil {
+                    ender = Task { try? await Task.sleep(nanoseconds: UInt64(linger * 1e9)); tasks.forEach { $0.cancel() } }
+                }
+            }
+            ender?.cancel()
+            return best
+        }
         return await withTaskGroup(of: Int.self) { g in
             for r in relays {
                 guard let url = URL(string: r) else { continue }
@@ -499,6 +523,13 @@ enum Bunker {
             }
             return best
         }
+    }
+
+    private final class Countdown: @unchecked Sendable {
+        private var n: Int
+        private let lock = NSLock()
+        init(_ n: Int) { self.n = n }
+        func down() -> Int { lock.lock(); defer { lock.unlock() }; n -= 1; return n }
     }
 
     /// One relay, bounded by `timeout` whatever it does. (9 Nov: a relay that

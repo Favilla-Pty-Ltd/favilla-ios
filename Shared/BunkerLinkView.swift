@@ -43,6 +43,9 @@ final class BunkerLinkRun: ObservableObject {
             guard Bunker.on else { self?.fail(BunkerLink.Words.turnOn, "Sign for other apps is off"); return }
             guard let creds = Credentials.load() else { self?.fail("This iPhone isn't paired with your KEY. Open Favilla to pair.", "not paired"); return }
             let s = KeySession(creds)
+            // The relays are asked while the KEY waits for ENTER, so the link gets the three that answer best.
+            let known = Bunker.Info.load()?.relays ?? []
+            let checking = Task { await BunkerLink.checkAll(known) }
             do {
                 try await s.open()
                 self?.note("Connected; asking the KEY")
@@ -52,10 +55,16 @@ final class BunkerLinkRun: ObservableObject {
                     Task { @MainActor in self?.line = shown ? BunkerLink.Words.press : BunkerLink.Words.pressMenu }
                 }
                 s.close()
-                guard let url = BunkerLink.url(bunkerKey: got.bunkerKey, relays: got.info.relays, secret: got.secret) else {
+                var found = await checking.value
+                let unasked = got.info.relays.filter { found[$0] == nil }
+                if !unasked.isEmpty { for (r, c) in await BunkerLink.checkAll(unasked) { found[r] = c } }
+                self?.note("Relays: " + BunkerLink.checkLine(found))
+                // The best three that answer. Never none: with nothing answering, the KEY's first three go in.
+                let chosen = BunkerLink.pick(got.info.relays, checks: BunkerLink.storedChecks)
+                guard let url = BunkerLink.url(bunkerKey: got.bunkerKey, relays: chosen, secret: got.secret) else {
                     self?.fail("The KEY's link couldn't be put together. Try again.", "link not built (\(got.info.relays.count) relays)"); return
                 }
-                self?.note("Allowed on the KEY; \(got.info.relays.count) relay\(got.info.relays.count == 1 ? "" : "s") in the link")
+                self?.note("Allowed on the KEY; in the link: " + chosen.map { $0.replacingOccurrences(of: "wss://", with: "") }.joined(separator: ", "))
                 self?.line = BunkerLink.Words.listening
                 // Listen before the text goes in: Continue can be pressed a second later with Favilla behind.
                 let heard = await BunkerLink.makeHeard(got.info, bunkerKey: got.bunkerKey)
@@ -63,6 +72,7 @@ final class BunkerLinkRun: ObservableObject {
                 if heard { self?.onLink?(url) } else { self?.link = url; self?.phase = .openFirst }
             } catch {
                 s.close()
+                checking.cancel()
                 self?.fail((error as? KeySession.Failure)?.description ?? "Couldn't reach your KEY. Check it's on and near this iPhone.", "failed: \(error)")
             }
         }

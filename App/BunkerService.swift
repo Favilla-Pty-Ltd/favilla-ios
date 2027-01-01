@@ -418,7 +418,15 @@ final class BunkerService: ObservableObject {
 
     // MARK: - App open: listen here
 
+    private var relaysAsked = Date.distantPast
+
     func appActive(_ yes: Bool) {
+        // The KEY's relays are asked in the background, an hour apart at most, so a new sign-in link
+        // (firmware issue #189) can name the three that answer best.
+        if yes, on, let rs = info?.relays, Date().timeIntervalSince(relaysAsked) > 3600 {
+            relaysAsked = Date()
+            Task.detached { let found = await BunkerLink.checkAll(rs); Bunker.log("relays: " + BunkerLink.checkLine(found)) }
+        }
         if yes {
             retryTakeBack()
             NostrLink.shared.stayUp()

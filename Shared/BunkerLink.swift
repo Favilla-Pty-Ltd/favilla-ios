@@ -31,7 +31,8 @@ enum BunkerLink {
     static let rResult: UInt8 = 0xC8
 
     /// The name the KEY shows under NEW APP: printable ASCII, 1 to 23 bytes, with a letter or digit.
-    /// A site's host is used as it is; anything else falls back to "Nostr app".
+    /// A site's host is used as it is. With nothing usable the KEY shows "New app": the name is
+    /// what the owner typed or what the phone was told, never a guess.
     static func label(_ site: String) -> String {
         var s = site.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         for p in ["https://", "http://"] where s.hasPrefix(p) { s = String(s.dropFirst(p.count)) }
@@ -39,7 +40,7 @@ enum BunkerLink {
         if s.hasPrefix("www.") { s = String(s.dropFirst(4)) }
         let kept = String(String.UnicodeScalarView(s.unicodeScalars.filter { $0.value > 0x20 && $0.value < 0x7F }))
         let short = String(kept.prefix(23))
-        return short.contains(where: { $0.isLetter || $0.isNumber }) ? short : "Nostr app"
+        return short.contains(where: { $0.isLetter || $0.isNumber }) ? short : "New app"
     }
 
     static func mintBody(_ label: String) -> Data { let n = Data(label.utf8.prefix(23)); return Data([UInt8(n.count)]) + n }
@@ -79,6 +80,31 @@ enum BunkerLink {
         ok.insert(charactersIn: "-._~")
         let parts = rs.prefix(6).map { "relay=" + ($0.addingPercentEncoding(withAllowedCharacters: ok) ?? "") }
         return "bunker://" + bunkerKey + "?" + parts.joined(separator: "&") + "&secret=" + secret
+    }
+
+    // MARK: - Which relays go into the link
+
+    /// How one relay answered the last time it was asked: nil never asked, or asked too long ago.
+    struct RelayCheck: Codable, Equatable {
+        /// Milliseconds to the end of a subscription. nil: it did not answer.
+        var ms: Int?
+        var at: Double
+        /// iOS's or OkHttp's word for the failure, for the log. Empty when it answered.
+        var why: String = ""
+    }
+    static let checkAge: TimeInterval = 6 * 3600
+
+    /// The best three relays for a new link: those that answered, fastest first; then those never
+    /// asked (or asked over six hours ago), in the KEY's order; then those that failed, so a link
+    /// is never left with none. The phone listens on every one of the KEY's relays whatever this
+    /// picks, so an app connected earlier is still heard on a slow relay it was given.
+    static func pick(_ relays: [String], checks: [String: RelayCheck], now: Double = Date().timeIntervalSince1970, count: Int = 3) -> [String] {
+        let all = relays.filter { $0.hasPrefix("wss://") }
+        func fresh(_ r: String) -> RelayCheck? { checks[r].flatMap { now - $0.at <= checkAge ? $0 : nil } }
+        let good = all.filter { fresh($0)?.ms != nil }.sorted { (fresh($0)?.ms ?? 0) < (fresh($1)?.ms ?? 0) }
+        let unknown = all.filter { fresh($0) == nil }
+        let bad = all.filter { if let c = fresh($0) { return c.ms == nil } else { return false } }
+        return Array((good + unknown + bad).prefix(count))
     }
 
     /// What the KEY refused with, in the owner's words.
@@ -132,7 +158,8 @@ enum BunkerLink {
         static let pressMenu = "Go back to the KEY's home page, then press ENTER"
         static let listening = "Getting ready to hear the app"
         static let keyShows = "Your KEY shows NEW APP and this name. ENTER allows it, BACK declines."
-        static let whatItIs = "The app will be able to sign as you and read your messages, through your KEY, until you remove it."
+        /// KEY 11kk: a new app can sign and cannot read messages until the owner turns that on.
+        static let whatItIs = "It will be able to ask your KEY to sign as you. It cannot read your messages unless you turn that on."
         static let notNostr = "Your KEY has to be in NOSTR over Bluetooth for this. On the KEY, switch to NOSTR, then try again."
         static let locked = "Your KEY is locked. Enter the NOSTR PIN on the KEY, then try again."
         static let declined = "Declined on the KEY. Nothing was made."
@@ -150,6 +177,67 @@ enum BunkerLink {
     #else
     static let pushEnv = "production"
     #endif
+
+    // MARK: - Asking the relays (in the background, while the KEY waits for ENTER)
+
+    private static let checksKey = "bunkerRelayChecks"
+    static var storedChecks: [String: RelayCheck] {
+        get { Bunker.store.data(forKey: checksKey).flatMap { try? JSONDecoder().decode([String: RelayCheck].self, from: $0) } ?? [:] }
+        set { Bunker.store.set(try? JSONEncoder().encode(newValue), forKey: checksKey) }
+    }
+
+    /// One relay: a subscription that matches nothing, timed to its end (EOSE).
+    static func check(_ relay: String, timeout: TimeInterval = 4) async -> RelayCheck {
+        let t0 = Date()
+        func failed(_ why: String) -> RelayCheck { RelayCheck(ms: nil, at: Date().timeIntervalSince1970, why: why) }
+        guard let url = URL(string: relay) else { return failed("not an address") }
+        let ws = URLSession.shared.webSocketTask(with: url)
+        ws.resume()
+        defer { ws.cancel(with: .goingAway, reason: nil) }
+        return await withTaskGroup(of: RelayCheck?.self) { g in
+            g.addTask {
+                do {
+                    try await ws.send(.string("[\"REQ\",\"fvcheck\",{\"kinds\":[24133],\"limit\":0}]"))
+                    while true {
+                        if case .string(let s) = try await ws.receive(), s.hasPrefix("[\"EOSE\"") {
+                            return RelayCheck(ms: Int(Date().timeIntervalSince(t0) * 1000), at: Date().timeIntervalSince1970)
+                        }
+                    }
+                } catch { return failed(String((error as NSError).localizedDescription.prefix(80))) }
+            }
+            // The time limit closes the socket itself, so a relay that never answers cannot hold the check.
+            g.addTask { try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000)); ws.cancel(with: .goingAway, reason: nil); return nil }
+            let first = await g.next() ?? nil
+            g.cancelAll()
+            // A failure that came early is the relay's own (refused, no such host); one at the limit is "no answer".
+            if let first, first.ms != nil || Date().timeIntervalSince(t0) < timeout - 0.2 { return first }
+            return failed("no answer in \(Int(timeout)) s")
+        }
+    }
+
+    /// Ask every relay at once and keep the answers. Returns them for the log.
+    @discardableResult
+    static func checkAll(_ relays: [String]) async -> [String: RelayCheck] {
+        let found = await withTaskGroup(of: (String, RelayCheck).self) { g -> [String: RelayCheck] in
+            for r in relays { g.addTask { (r, await check(r)) } }
+            var out: [String: RelayCheck] = [:]
+            for await (r, c) in g { out[r] = c }
+            return out
+        }
+        var kept = storedChecks.filter { relays.contains($0.key) }
+        for (r, c) in found { kept[r] = c }
+        storedChecks = kept
+        return found
+    }
+
+    /// One line for the log: each relay by name and how it answered. No address but the relay's own.
+    static func checkLine(_ found: [String: RelayCheck]) -> String {
+        found.keys.sorted().map { r in
+            let host = r.replacingOccurrences(of: "wss://", with: "")
+            if let ms = found[r]?.ms { return "\(host) \(ms) ms" }
+            return "\(host) failed (\(found[r]?.why ?? ""))"
+        }.joined(separator: "; ")
+    }
 
     /// The new bunker key, where the main app and the notification extension find it, and with the
     /// push bridge (the KEY's own relays). True when the bridge confirmed inside `seconds`.

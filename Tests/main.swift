@@ -1074,8 +1074,8 @@ check(AppChannel.cPwPutBack == 0x60 && AppChannel.pwPutBackBody(Data(repeating: 
 // A bunker:// link from the AutoFill sheet (firmware issue #189). The same checks as the Android
 // app's BunkerLinkTest. Not run against a KEY.
 do {
-    check(BunkerLink.label("https://www.Coracle.social/login?x=1") == "coracle.social" && BunkerLink.label("  ") == "Nostr app"
-        && BunkerLink.label("ünï") == "n" && BunkerLink.label("....") == "Nostr app"
+    check(BunkerLink.label("https://www.Coracle.social/login?x=1") == "coracle.social" && BunkerLink.label("  ") == "New app"
+        && BunkerLink.label("ünï") == "n" && BunkerLink.label("....") == "New app"
         && BunkerLink.label("a-very-long-subdomain.of.example.com") == "a-very-long-subdomain.o", "bunker link: the name the KEY shows")
     check(hx(BunkerLink.mintBody("coracle.social")) == "0e636f7261636c652e736f6369616c", "bunker link: BUNKER_MINT's body")
     let key = String(repeating: "22", count: 32), secret = "0123456789abcdef0123456789abcdef"
@@ -1092,6 +1092,18 @@ do {
         && BunkerLink.url(bunkerKey: "22", relays: ["wss://a.example"], secret: secret) == nil
         && BunkerLink.url(bunkerKey: key, relays: ["wss://a.example"], secret: "x&relay=wss://evil.example") == nil, "bunker link: no relay, a relay that is not wss, a bad key or secret: no link")
     check(AppChannel.encrypted.contains(BunkerLink.rResult), "bunker link: the answer is encrypted")
+
+    // The best three relays: answered and fastest first, then never asked, then failed. Never none.
+    let rs = ["wss://a.example", "wss://b.example", "wss://c.example", "wss://d.example", "wss://e.example"]
+    func ck(_ ms: Int?, _ at: Double = 1000) -> BunkerLink.RelayCheck { BunkerLink.RelayCheck(ms: ms, at: at) }
+    check(BunkerLink.pick(rs, checks: ["wss://a.example": ck(900), "wss://b.example": ck(nil), "wss://c.example": ck(120), "wss://d.example": ck(300), "wss://e.example": ck(50)], now: 1000)
+        == ["wss://e.example", "wss://c.example", "wss://d.example"], "relays: the three that answered fastest")
+    check(BunkerLink.pick(rs, checks: ["wss://a.example": ck(nil), "wss://b.example": ck(nil), "wss://c.example": ck(400)], now: 1000)
+        == ["wss://c.example", "wss://d.example", "wss://e.example"], "relays: one that answered, then ones never asked, before ones that failed")
+    check(BunkerLink.pick(Array(rs.prefix(2)), checks: ["wss://a.example": ck(nil), "wss://b.example": ck(nil)], now: 1000) == ["wss://a.example", "wss://b.example"]
+        && BunkerLink.pick(rs, checks: [:], now: 1000) == Array(rs.prefix(3)), "relays: all failed or none asked: never a link with none")
+    check(BunkerLink.pick(rs, checks: ["wss://e.example": ck(50, 1000)], now: 1000 + 7 * 3600) == Array(rs.prefix(3)), "relays: an answer over six hours old is not trusted")
+    check(BunkerLink.label("") == "New app", "bunker link: no name is New app, never a guess")
 
     // The run against a pretend KEY: BUNKER_INFO with bit 0 first, then the mint, then the result each second.
     final class MintKey: ChannelCaller, @unchecked Sendable {

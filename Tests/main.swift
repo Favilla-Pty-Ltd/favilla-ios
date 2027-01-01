@@ -1188,9 +1188,6 @@ do {
 check(AppChannel.cPwPutBack == 0x60 && AppChannel.pwPutBackBody(Data(repeating: 7, count: 8)) == Data(repeating: 7, count: 8) && AppChannel.pwPutBackBody(Data(repeating: 7, count: 7)) == nil
       && !AppChannel.encryptedRequests.contains(AppChannel.cPwPutBack), "put back: 0x60 carries the old copy's id, not encrypted")
 
-print(failures == 0 ? "ALL PASSED" : "\(failures) FAILED")
-exit(failures == 0 ? 0 : 1)
-
 // A code the KEY scanned itself (firmware issue #183, KEY 11js): the firmware's worked example
 // (tests/app_chan_vector.py), the same bytes as the Android app's SignInTest. Not run against a KEY.
 do {
@@ -1246,3 +1243,6 @@ do {
     check(SignIn.extraRelays(lines, own: ["wss://relay.favillakey.io"]) == coracle.relays, "scanned: the app's relays are kept")
     check(SignIn.extraRelays(SignIn.withRelays(lines, client: coracle.client.uppercased(), relays: ["wss://nos.lol"]), own: []) == ["wss://nos.lol"], "scanned: scanned again, its line is replaced")
 }
+
+print(failures == 0 ? "ALL PASSED" : "\(failures) FAILED")
+exit(failures == 0 ? 0 : 1)

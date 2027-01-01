@@ -47,7 +47,10 @@ struct DemoGallery: View {
                     .onAppear { link.site = "example.com"; link.demoWaiting() }
             case "x-text-choice":
                 // A box iOS hands over as plain text: a code, or the password again (issue #129).
-                TextChoiceView(site: "portal.example-exchange.com", user: "you@example.com", onCode: {}, onPassword: {}, onClose: {})
+                TextChoiceView(site: "portal.example-exchange.com", user: "you@example.com", onCode: {}, onPassword: {}, onBunkerLink: {}, onClose: {})
+            case "x-bunker-name", "x-bunker-key", "x-bunker-open", "x-bunker-failed":
+                // A bunker:// link for another Nostr app's sign-in box (issue #189).
+                BunkerLinkSample(mode: Demo.mode ?? "")
             case "x-passkey-none":
                 // A passkey sign-in the KEY has no passkey for (issue #104).
                 SignInView(link: link, purpose: .passkeySignIn(rp: "login.example.com"), onPassword: {}, onClose: {})
@@ -93,3 +96,10 @@ struct DemoGallery: View {
     }
 }
 #endif
+
+/// Sample pages for the bunker link (no KEY).
+private struct BunkerLinkSample: View {
+    let mode: String
+    @StateObject private var run = BunkerLinkRun()
+    var body: some View { BunkerLinkView(run: run, onClose: {}).onAppear { run.sample(mode) } }
+}

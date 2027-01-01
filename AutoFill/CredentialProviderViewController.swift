@@ -50,6 +50,8 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     /// on a code box iOS does not serve as a one-time code): the owner says what
     /// goes in before the KEY is asked. Nothing is sent to the box unasked.
     private var choosingText = false
+    /// A bunker:// link for another Nostr app's box (firmware issue #189).
+    private var bunkerRun: BunkerLinkRun?
     private var lastForText: (site: String, user: String)?
 
     // Firmware issue #151 (23 Dec 2026): making a passkey was always told "Bluetooth is off" while a
@@ -125,10 +127,13 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         let onRetry: () -> Void = { [weak self] in self?.retry() }
         let root: AnyView = configuring
             ? AnyView(ProbeView(link: link, onClose: onClose))
+            : bunkerRun != nil
+            ? AnyView(BunkerLinkView(run: bunkerRun!, onClose: onClose))
             : choosingText
             ? AnyView(TextChoiceView(site: lastForText?.site, user: lastForText?.user ?? "",
                                      onCode: { [weak self] in if #available(iOS 18.0, *) { self?.textCode() } },
                                      onPassword: lastForText == nil ? nil : { [weak self] in self?.textPassword() },
+                                     onBunkerLink: Credentials.isPaired ? { [weak self] in if #available(iOS 18.0, *) { self?.textBunkerLink() } } : nil,
                                      onClose: onClose))
             : AnyView(SignInView(link: link, purpose: purpose, user: user, notice: notice, onRetry: onRetry, onName: onName,
                                  onNewPassword: purpose == .password && notice == nil ? { [weak self] in self?.startNewPassword() } : nil,
@@ -429,6 +434,22 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         oneTimeCode(site: site, isApp: isApp, insertText: true)
     }
 
+    /// A new bunker link from the KEY, as text (firmware issue #189). The link holds the secret:
+    /// it goes to iOS for the box and nowhere else.
+    @available(iOS 18.0, *)
+    private func textBunkerLink() {
+        choosingText = false
+        let run = BunkerLinkRun()
+        run.onLink = { [weak self, weak run] link in
+            guard let self, !self.closed else { return }
+            LastRequest.save("Sign-in link for a Nostr app", (run?.lines ?? []) + ["Handed to iOS for the box"])
+            self.closed = true
+            self.extensionContext.completeRequest(withTextToInsert: link, completionHandler: nil)
+        }
+        bunkerRun = run
+        show()
+    }
+
     private func textPassword() {
         guard let last = lastForText else { return }
         choosingText = false
@@ -642,7 +663,9 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         pending = nil
         link.cancel()
         if configuring { extensionContext.completeExtensionConfigurationRequest(); return }
-        LastRequest.save("Request closed on the sheet", link.lines)
+        if let r = bunkerRun { r.leave(); LastRequest.save("Sign-in link: closed on the sheet", r.lines) } else {
+            LastRequest.save("Request closed on the sheet", link.lines)
+        }
         extensionContext.cancelRequest(withError: NSError(domain: ASExtensionErrorDomain,
                                                           code: ASExtensionError.userCanceled.rawValue))
     }

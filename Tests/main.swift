@@ -1320,6 +1320,76 @@ do {
     let lines = SignIn.withRelays("", client: client, relays: ["wss://relay.nip46.com"])
     check(SignIn.forSignedInApp(answer, lines: lines) && !SignIn.forSignedInApp(relayMessage(bunkerKey, to: String(repeating: "44", count: 32)), lines: lines)
         && !SignIn.forSignedInApp(answer, lines: ""), "sign-in: a reply to an app with relays of its own is told apart")
+// A bunker:// link from the AutoFill sheet (firmware issue #189). The same checks as the Android
+// app's BunkerLinkTest. Not run against a KEY.
+do {
+    check(BunkerLink.label("https://www.Coracle.social/login?x=1") == "coracle.social" && BunkerLink.label("  ") == "New app"
+        && BunkerLink.label("ünï") == "n" && BunkerLink.label("....") == "New app"
+        && BunkerLink.label("a-very-long-subdomain.of.example.com") == "a-very-long-subdomain.o", "bunker link: the name the KEY shows")
+    check(hx(BunkerLink.mintBody("coracle.social")) == "0e636f7261636c652e736f6369616c", "bunker link: BUNKER_MINT's body")
+    let key = String(repeating: "22", count: 32), secret = "0123456789abcdef0123456789abcdef"
+    let allowed = Data([1]) + hex(key) + Data(secret.utf8)
+    check(BunkerLink.parseResult(allowed) == .allowed(bunkerKey: key, secret: secret)
+        && BunkerLink.parseResult(Data([0, 1])) == .asking(shown: true) && BunkerLink.parseResult(Data([0, 0])) == .asking(shown: false)
+        && BunkerLink.parseResult(Data([2])) == .declined && BunkerLink.parseResult(Data([3])) == .timedOut && BunkerLink.parseResult(Data([4])) == .nothing, "bunker link: the KEY's answers")
+    check(BunkerLink.parseResult(Data()) == nil && BunkerLink.parseResult(allowed.dropLast()) == nil && BunkerLink.parseResult(Data([9])) == nil
+        && BunkerLink.parseResult(Data([1]) + hex(key) + Data("0123456789ABCDEF0123456789abcdef".utf8)) == nil
+        && BunkerLink.parseResult(Data([1]) + hex(key)) == nil, "bunker link: an answer that is not one is refused (a 33-byte one too: no secret, no link)")
+    check(BunkerLink.url(bunkerKey: key, relays: ["wss://relay.favillakey.io", "wss://nos.lol/"], secret: secret)
+        == "bunker://" + key + "?relay=wss%3A%2F%2Frelay.favillakey.io&relay=wss%3A%2F%2Fnos.lol%2F&secret=" + secret, "bunker link: the link")
+    check(BunkerLink.url(bunkerKey: key, relays: [], secret: secret) == nil && BunkerLink.url(bunkerKey: key, relays: ["ws://a.example"], secret: secret) == nil
+        && BunkerLink.url(bunkerKey: "22", relays: ["wss://a.example"], secret: secret) == nil
+        && BunkerLink.url(bunkerKey: key, relays: ["wss://a.example"], secret: "x&relay=wss://evil.example") == nil, "bunker link: no relay, a relay that is not wss, a bad key or secret: no link")
+    check(AppChannel.encrypted.contains(BunkerLink.rResult), "bunker link: the answer is encrypted")
+
+    // The best three relays: answered and fastest first, then never asked, then failed. Never none.
+    let rs = ["wss://a.example", "wss://b.example", "wss://c.example", "wss://d.example", "wss://e.example"]
+    func ck(_ ms: Int?, _ at: Double = 1000) -> BunkerLink.RelayCheck { BunkerLink.RelayCheck(ms: ms, at: at) }
+    check(BunkerLink.pick(rs, checks: ["wss://a.example": ck(900), "wss://b.example": ck(nil), "wss://c.example": ck(120), "wss://d.example": ck(300), "wss://e.example": ck(50)], now: 1000)
+        == ["wss://e.example", "wss://c.example", "wss://d.example"], "relays: the three that answered fastest")
+    check(BunkerLink.pick(rs, checks: ["wss://a.example": ck(nil), "wss://b.example": ck(nil), "wss://c.example": ck(400)], now: 1000)
+        == ["wss://c.example", "wss://d.example", "wss://e.example"], "relays: one that answered, then ones never asked, before ones that failed")
+    check(BunkerLink.pick(Array(rs.prefix(2)), checks: ["wss://a.example": ck(nil), "wss://b.example": ck(nil)], now: 1000) == ["wss://a.example", "wss://b.example"]
+        && BunkerLink.pick(rs, checks: [:], now: 1000) == Array(rs.prefix(3)), "relays: all failed or none asked: never a link with none")
+    check(BunkerLink.pick(rs, checks: ["wss://e.example": ck(50, 1000)], now: 1000 + 7 * 3600) == Array(rs.prefix(3)), "relays: an answer over six hours old is not trusted")
+    check(BunkerLink.label("") == "New app" && BunkerLink.label("Amethyst") == "Amethyst" && BunkerLink.label("  Nostr   Vault ") == "Nostr Vault", "bunker link: no name is New app, and a typed name is kept as typed")
+
+    // The run against a pretend KEY: BUNKER_INFO with bit 0 first, then the mint, then the result each second.
+    final class MintKey: ChannelCaller, @unchecked Sendable {
+        var asked: [UInt8] = [], bodies: [Data] = [], polls = 0
+        let results: [Data], mintStatus: UInt8, mintRsp: UInt8
+        init(_ results: [Data], mint: UInt8 = 0, rsp: UInt8 = 0xB1) { self.results = results; mintStatus = mint; mintRsp = rsp }
+        func request(_ cmd: UInt8, _ body: Data, timeout: TimeInterval) async throws -> AppChannel.Answer {
+            asked.append(cmd); bodies.append(body)
+            switch cmd {
+            case 0x3D:
+                let host = Data("relay.favillakey.io".utf8)
+                return AppChannel.Answer(rsp: 0xBA, ctr: 1, body: hex(String(repeating: "33", count: 32)) + Data([1, UInt8(host.count)]) + host + Data([0]))
+            case 0x5C: return AppChannel.Answer(rsp: mintRsp, ctr: 1, body: Data([mintStatus]))
+            default: defer { polls += 1 }; return AppChannel.Answer(rsp: 0xC8, ctr: 1, body: results[min(polls, results.count - 1)])
+            }
+        }
+    }
+    func mint(_ k: MintKey, seconds: TimeInterval = 5) -> (key: String, secret: String, relays: [String], why: String, menu: Int) {
+        final class W: @unchecked Sendable { var key = "", secret = "", relays: [String] = [], why = "", menu = 0 }
+        let w = W(); let s = DispatchSemaphore(value: 0)
+        Task {
+            do { let g = try await BunkerLink.mint(name: "coracle.social", via: k, seconds: seconds, poll: 0.01) { shown in if !shown { w.menu += 1 } }
+                 w.key = g.bunkerKey; w.secret = g.secret; w.relays = g.info.relays } catch { w.why = "\(error)" }
+            s.signal()
+        }
+        s.wait()
+        return (w.key, w.secret, w.relays, w.why, w.menu)
+    }
+    let good = MintKey([Data([0, 0]), Data([0, 1]), allowed])
+    let g = mint(good)
+    check(g.key == key && g.secret == secret && g.menu == 1 && !g.relays.isEmpty && good.asked == [0x3D, 0x5C, 0x5D, 0x5D, 0x5D]
+        && good.bodies[0] == Data([1]) && good.bodies[1] == BunkerLink.mintBody("coracle.social"), "bunker link: BUNKER_INFO with bit 0, the mint, then the result until the owner has pressed")
+    check(mint(MintKey([Data([2])])).why == BunkerLink.Words.declined && mint(MintKey([Data([3])])).why == BunkerLink.Words.timedOut
+        && mint(MintKey([Data([0, 1])]), seconds: 0.1).why == BunkerLink.Words.timedOut, "bunker link: declined, timed out on the KEY, and nobody pressed")
+    let vault = MintKey([allowed], mint: 0x04, rsp: 0xBF), old = MintKey([allowed], mint: 0x07), full = MintKey([allowed], mint: 0x0C)
+    check(mint(vault).why == BunkerLink.Words.notNostr && vault.polls == 0 && mint(old).why.contains("too old") && mint(full).why.contains("16 apps"), "bunker link: not in NOSTR, old firmware, 16 apps: said plainly, nothing collected")
+    check(BunkerLink.Words.openFirst == "Open Favilla, then press Continue" && BunkerLink.Words.row == "Sign-in link for a Nostr app", "bunker link: the words, the same as the Android app's")
 }
 
 print(failures == 0 ? "ALL PASSED" : "\(failures) FAILED")

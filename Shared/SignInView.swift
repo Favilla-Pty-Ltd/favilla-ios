@@ -251,6 +251,8 @@ struct TextChoiceView: View {
     var onCode: () -> Void
     /// Nil when no login was filled lately: there is nothing to send again.
     var onPassword: (() -> Void)?
+    /// A bunker:// link for another Nostr app's sign-in box (firmware issue #189). Nil: not offered.
+    var onBunkerLink: (() -> Void)? = nil
     var onClose: () -> Void
 
     private func row(_ icon: String, _ title: String, _ detail: String, _ action: @escaping () -> Void) -> some View {
@@ -299,6 +301,9 @@ struct TextChoiceView: View {
                 site == nil ? "The 2FA code from your KEY. You type the site's name next." : "The 2FA code for this site, from your KEY.", onCode)
             if let onPassword {
                 row("key", "Password again", "The password just sent, for a box that asks you to type it twice.", onPassword)
+            }
+            if let onBunkerLink {
+                row("link", BunkerLink.Words.row, BunkerLink.Words.rowDetail, onBunkerLink)
             }
             Spacer()
         }

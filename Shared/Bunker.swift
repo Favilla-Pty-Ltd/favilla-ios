@@ -386,6 +386,48 @@ enum Bunker {
         return out
     }
 
+    /// The order registrations go in (2 Jan 2027, firmware issue #189: a new key came last and was
+    /// never reached while the bridge was refusing): the key the owner is waiting on first, then the
+    /// app keys newest first (the KEY lists them oldest first), then the rest as planned.
+    static func registerOrder(_ plan: [PushEntry], first: String) -> [PushEntry] {
+        let waited = plan.filter { $0.pubkey == first && !first.isEmpty }
+        let rest = plan.filter { !($0.pubkey == first && !first.isEmpty) }
+        let own = plan.first?.pubkey ?? ""                         // the KEY's own key, as planned
+        let head = rest.filter { $0.pubkey == own }
+        let apps = rest.filter { $0.pubkey != own && !$0.ring }.reversed()
+        let rings = rest.filter { $0.pubkey != own && $0.ring }
+        return waited + head + Array(apps) + rings
+    }
+
+    /// One call for several keys with the same phone and relays (the bridge from 2 Jan 2027 on).
+    /// An older bridge answers 400: the caller then sends one key a call.
+    static func registerMany(token: String, env: String, pubkeys: [String], relays: [String]) async throws {
+        var q = URLRequest(url: bridge.appendingPathComponent("register"), timeoutInterval: 15)
+        q.httpMethod = "POST"
+        q.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        q.httpBody = try JSONSerialization.data(withJSONObject: ["pubkeys": pubkeys, "token": token, "env": env, "relays": relays] as [String: Any])
+        let (d, r) = try await URLSession.shared.data(for: q)
+        guard (r as? HTTPURLResponse)?.statusCode == 200 else {
+            throw NSError(domain: "bunker", code: (r as? HTTPURLResponse)?.statusCode ?? 0,
+                          userInfo: [NSLocalizedDescriptionKey: "The push bridge refused the registration: " + (String(data: d, encoding: .utf8) ?? "")])
+        }
+    }
+
+    /// Every key's waiting requests in one call. nil: the bridge does not take a list (an older one).
+    static func pending(pubkeys: [String], link: Bool = false) async -> [(String, Data)]? {
+        var c = URLComponents(url: bridge.appendingPathComponent("pending"), resolvingAgainstBaseURL: false)!
+        c.queryItems = [URLQueryItem(name: "pubkeys", value: pubkeys.joined(separator: ","))] + (link ? [URLQueryItem(name: "via", value: "link")] : [])
+        guard let (d, r) = try? await URLSession.shared.data(for: URLRequest(url: c.url!, timeoutInterval: 8)) else { return [] }
+        let code = (r as? HTTPURLResponse)?.statusCode ?? 0
+        if code == 400 { return nil }
+        guard code == 200, let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+              let evs = j["events"] as? [[String: Any]] else { return [] }
+        return evs.compactMap { e in
+            guard let id = e["id"] as? String, !seen(id), let data = try? JSONSerialization.data(withJSONObject: e) else { return nil }
+            return (id, data)
+        }
+    }
+
     /// Unregistrations the bridge has not confirmed yet ("token|pubkey"): tried again when the app opens.
     static var unregisterDue: [String] {
         get { store.stringArray(forKey: "unregisterDue") ?? [] }

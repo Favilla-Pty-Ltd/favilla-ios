@@ -247,16 +247,28 @@ enum BunkerLink {
     /// The new bunker key, where the main app and the notification extension find it, and with the
     /// push bridge (the KEY's own relays). True when the bridge confirmed inside `seconds`.
     static func makeHeard(_ info: Bunker.Info, bunkerKey: String, seconds: TimeInterval = 4) async -> Bool {
+        await makeHeardWhy(info, bunkerKey: bunkerKey, seconds: seconds).isEmpty
+    }
+
+    /// The same, saying why when it is not confirmed (empty when it is): no push token, the
+    /// bridge's own refusal, or no answer in time.
+    static func makeHeardWhy(_ info: Bunker.Info, bunkerKey: String, seconds: TimeInterval = 4) async -> String {
         var i = info
         if !i.all.contains(bunkerKey) { i.keys = (i.keys ?? []) + [bunkerKey] }
         i.save()
         let token = Bunker.store.string(forKey: "pushToken") ?? ""
-        guard !token.isEmpty else { return false }
+        guard !token.isEmpty else { return "this iPhone has no push token yet (open Favilla and allow notifications)" }
         let relays = info.relays
-        return await withTaskGroup(of: Bool.self) { g in
-            g.addTask { (try? await Bunker.register(token: token, env: pushEnv, info: Bunker.Info(pubkey: bunkerKey, relays: relays))) != nil }
-            g.addTask { try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000)); return false }
-            let first = await g.next() ?? false
+        return await withTaskGroup(of: String.self) { g in
+            g.addTask {
+                do { try await Bunker.register(token: token, env: pushEnv, info: Bunker.Info(pubkey: bunkerKey, relays: relays)); return "" }
+                catch {
+                    let n = error as NSError
+                    return n.domain == "bunker" ? "the bridge refused (\(n.code)\(n.code == 429 ? ", slow down" : ""))" : "the bridge could not be reached: " + Bunker.reason(error)
+                }
+            }
+            g.addTask { try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000)); return "no answer from the bridge in \(Int(seconds)) s" }
+            let first = await g.next() ?? "no answer"
             g.cancelAll()
             return first
         }

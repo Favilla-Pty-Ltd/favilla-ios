@@ -181,6 +181,44 @@ struct RoutePage: View {
     }
 }
 
+/// A sign-in link made inside Favilla and copied (firmware issue #189, the owner's bench of
+/// 2 Jan 2027: the AutoFill menu on a plain text box is hard to find). Never logged or stored.
+struct SignInLinkCard: View {
+    @StateObject private var run = LinkInstead()
+    @State private var name = Demo.mode == "settings-link" ? "Coracle" : ""
+    @FocusState private var typing: Bool
+
+    var body: some View {
+        SettingsCard {
+            Text("Sign-in link").font(Brand.body).foregroundStyle(Brand.ink)
+            switch run.phase {
+            case .idle, .failed:
+                Text("For an app that takes a bunker link. Favilla makes the link with your KEY and copies it; you paste it into the app. A test.")
+                    .font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
+                TextField("The app's name", text: $name)
+                    .font(Brand.font(17, .semibold)).foregroundStyle(Brand.ink)
+                    .autocorrectionDisabled().submitLabel(.go).focused($typing)
+                    .onSubmit { typing = false; run.start(name: name) }
+                    .padding(12)
+                    .background(RoundedRectangle(cornerRadius: 12).fill(Brand.bg))
+                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(Brand.brass.opacity(0.5), lineWidth: 1))
+                Text("Your KEY shows this name when it asks. It has to be in NOSTR over Bluetooth.").font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
+                if run.phase == .failed { Text(run.failure).font(Brand.small).foregroundStyle(Brand.danger).fixedSize(horizontal: false, vertical: true) }
+                BrandButton(title: "MAKE A SIGN-IN LINK", filled: false) { typing = false; run.start(name: name) }
+            case .working:
+                Text(run.line).font(Brand.font(17, .semibold)).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true)
+                Text("Your KEY shows NEW APP and the app's name. ENTER allows it, BACK declines.").font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
+            case .copied:
+                Text("Link copied").font(Brand.font(17, .semibold)).foregroundStyle(Brand.ink)
+                Text(SignIn.Words.linkCopied(name.trimmingCharacters(in: .whitespaces))).font(Brand.small).foregroundStyle(Brand.ink).fixedSize(horizontal: false, vertical: true)
+                Text(BunkerLink.Words.whatItIs).font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
+                BrandButton(title: "MAKE ANOTHER", filled: false) { name = ""; run.reset() }
+            }
+        }
+        .onDisappear { run.leave() }
+    }
+}
+
 /// NOSTR > Sign for other apps: the Bluetooth bunker.
 struct BunkerPage: View {
     @ObservedObject private var b = BunkerService.shared
@@ -212,6 +250,7 @@ struct BunkerPage: View {
                         .font(Brand.small).foregroundStyle(Brand.grey).fixedSize(horizontal: false, vertical: true)
                     BrandButton(title: "SCAN AN APP'S CODE", filled: false) { scanning = true }
                 }
+                SignInLinkCard()
             }
             Footnote("Lets Nostr apps like Amethyst, Primal and Coracle sign with your KEY while it is in Bluetooth mode. This iPhone passes each request to the KEY over Bluetooth and sends the answer back, even with Favilla closed. Make each app's bunker link in the Nostr client: Settings > Connect apps.")
             if !b.log.isEmpty {
@@ -878,6 +917,7 @@ struct ThisPhoneView: View {
                 if let s = SettingsStart.next { SettingsStart.next = nil; path = [s] }
                 else if sample == "settings-key" { path = [.yourKey] }
                 else if sample == "settings-help" { path = [.troubleshooting] }
+                else if sample == "settings-link" { path = [.bunker] }
                 autofill.refresh()
             }
             .navigationDestination(for: SettingsDest.self) { d in

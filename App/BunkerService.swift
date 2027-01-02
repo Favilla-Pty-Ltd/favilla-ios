@@ -227,7 +227,13 @@ final class BunkerService: ObservableObject {
     private func pendingAll(_ i: Bunker.Info, link: Bool = false, only: Set<String> = []) async -> [(String, Data)] {
         var out: [(String, Data)] = []
         let asked = i.all.filter { only.contains($0) }
-        for pk in asked.isEmpty ? i.all : asked {
+        let keys = asked.isEmpty ? i.all : asked
+        // One call for every key, where the bridge takes a list (a call a key used up its limit).
+        if keys.count > 1, bridgeLists != false {
+            if let got = await Bunker.pending(pubkeys: keys, link: link) { bridgeLists = true; return got }
+            bridgeLists = false
+        }
+        for pk in keys {
             for r in (try? await Bunker.pending(pubkey: pk, link: link)) ?? [] where !out.contains(where: { $0.0 == r.0 }) { out.append(r) }
         }
         return out
@@ -305,6 +311,20 @@ final class BunkerService: ObservableObject {
     }
     /// One registration run at a time, and the bridge is not called twice within 1.5 s: four calls
     /// in two seconds were answered "slow down" (the bench of 2 Jan 2027, firmware issue #183).
+    /// Does the bridge take a list of keys in one call? Learnt from its own answer; nil until then.
+    private var bridgeLists: Bool?
+    private func digest(_ token: String, _ relays: [String], _ voip: String?) -> String {
+        SHA256.hash(data: Data(([token, BunkerService.env, voip ?? ""] + relays.sorted()).joined(separator: "|").utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
+    }
+    private func taken(_ pubkey: String, _ what: String) -> Bool {
+        if let h = bridgeHas[pubkey], h.what == what, Date().timeIntervalSince(h.at) < 3600 { return true }
+        return false
+    }
+    private func pace() async {
+        let gap = 1.5 - Date().timeIntervalSince(bridgeLast)
+        if gap > 0 { try? await Task.sleep(nanoseconds: UInt64(gap * 1e9)) }
+        bridgeLast = Date()
+    }
     private var bridgeBusy = false
     private var bridgeAgain = false
     private var bridgeLast = Date.distantPast
@@ -313,11 +333,9 @@ final class BunkerService: ObservableObject {
 
     private func registerOnce(token: String, pubkey: String, relays: [String], voip: String? = nil) async throws {
         // A digest, so the token itself is not what is kept.
-        let what = SHA256.hash(data: Data(([token, BunkerService.env, voip ?? ""] + relays.sorted()).joined(separator: "|").utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
-        if let h = bridgeHas[pubkey], h.what == what, Date().timeIntervalSince(h.at) < 3600 { return }
-        let gap = 1.5 - Date().timeIntervalSince(bridgeLast)
-        if gap > 0 { try? await Task.sleep(nanoseconds: UInt64(gap * 1e9)) }
-        bridgeLast = Date()
+        let what = digest(token, relays, voip)
+        if taken(pubkey, what) { return }
+        await pace()
         try await Bunker.register(token: token, env: BunkerService.env, info: Bunker.Info(pubkey: pubkey, relays: relays), voip: voip)
         bridgeHas[pubkey] = (what, Date())
     }
@@ -348,8 +366,32 @@ final class BunkerService: ObservableObject {
         }
         let voip = CallRing.shared.voipToken
         do {
-            // A key the owner is waiting on (a sign-in just allowed) goes first.
-            for e in plan.sorted(by: { a, b in a.pubkey == heldKey && b.pubkey != heldKey }) {
+            // A key the owner is waiting on (a sign-in just allowed) goes first, then the newest.
+            let order = Bunker.registerOrder(plan, first: heldKey)
+            // One call for the keys that share relays, where the bridge takes a list.
+            if bridgeLists != false {
+                let plain = order.filter { !$0.ring && !taken($0.pubkey, digest(tok, $0.relays, nil)) }
+                var groups: [[Bunker.PushEntry]] = []
+                for e in plain {
+                    if let i = groups.firstIndex(where: { Set($0[0].relays) == Set(e.relays) }) { groups[i].append(e) } else { groups.append([e]) }
+                }
+                for g in groups where g.count > 1 && bridgeLists != false {
+                    do {
+                        await pace()
+                        try await Bunker.registerMany(token: tok, env: BunkerService.env, pubkeys: g.map { $0.pubkey }, relays: g[0].relays)
+                        bridgeLists = true
+                        for e in g {
+                            bridgeHas[e.pubkey] = (digest(tok, e.relays, nil), Date())
+                            Bunker.unregisterDue.removeAll { $0 == tok + "|" + e.pubkey }
+                        }
+                        Bunker.log("push bridge: \(g.count) keys registered in one call")
+                    } catch let e as NSError where e.domain == "bunker" && e.code == 400 {
+                        bridgeLists = false
+                        Bunker.log("push bridge: it does not take a list of keys (an older bridge); one key a call, the newest first")
+                    }
+                }
+            }
+            for e in order {
                 try await registerOnce(token: tok, pubkey: e.pubkey, relays: e.relays, voip: e.ring ? voip : nil)
                 Bunker.unregisterDue.removeAll { $0 == tok + "|" + e.pubkey }     // registered again: nothing to take back
             }

@@ -360,6 +360,7 @@ final class LinkInstead: ObservableObject {
     private var task: Task<Void, Never>?
 
     func sample() { phase = .copied }
+    func reset() { phase = .idle; failure = "" }
     func leave() { task?.cancel(); task = nil }
 
     func start(name: String) {

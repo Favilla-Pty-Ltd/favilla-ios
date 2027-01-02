@@ -67,8 +67,9 @@ final class BunkerLinkRun: ObservableObject {
                 self?.note("Allowed on the KEY; in the link: " + chosen.map { $0.replacingOccurrences(of: "wss://", with: "") }.joined(separator: ", "))
                 self?.line = BunkerLink.Words.listening
                 // Listen before the text goes in: Continue can be pressed a second later with Favilla behind.
-                let heard = await BunkerLink.makeHeard(got.info, bunkerKey: got.bunkerKey)
-                self?.note(heard ? "Push bridge: the new key is registered" : "Push bridge: not confirmed in time; asking the owner to open Favilla")
+                let why = await BunkerLink.makeHeardWhy(got.info, bunkerKey: got.bunkerKey)
+                let heard = why.isEmpty
+                self?.note(heard ? "Push bridge: the new key is registered" : "Push bridge: not confirmed (\(why)); asking the owner to open Favilla")
                 if heard { self?.onLink?(url) } else { self?.link = url; self?.phase = .openFirst }
             } catch {
                 s.close()

@@ -1414,5 +1414,15 @@ do {
     } else { check(false, "relay: the sample request parses") }
 }
 
+// The order keys go to the push bridge (firmware issue #189, the bench of 2 Jan 2027).
+do {
+    func e(_ k: String, ring: Bool = false) -> Bunker.PushEntry { Bunker.PushEntry(pubkey: k, relays: ["wss://a.example"], ring: ring) }
+    let plan = [e("key"), e("app1"), e("app2"), e("app3"), e("client", ring: true)]
+    check(Bunker.registerOrder(plan, first: "").map { $0.pubkey } == ["key", "app3", "app2", "app1", "client"], "bridge: the newest app key is registered before the older ones")
+    check(Bunker.registerOrder(plan, first: "app2").map { $0.pubkey } == ["app2", "key", "app3", "app1", "client"], "bridge: a key the owner is waiting on goes first of all")
+    check(Bunker.registerOrder([], first: "x").isEmpty && Bunker.registerOrder([e("key")], first: "key").map { $0.pubkey } == ["key"], "bridge: an empty plan, and a plan of one")
+    check(Bunker.registerOrder(plan, first: "key").map { $0.pubkey } == ["key", "app3", "app2", "app1", "client"], "bridge: waiting on the KEY's own key changes nothing else")
+}
+
 print(failures == 0 ? "ALL PASSED" : "\(failures) FAILED")
 exit(failures == 0 ? 0 : 1)

@@ -18,9 +18,17 @@ no login for that reason; it only decides which phone gets woken.
 HTTP (behind nginx at https://relay.favillakey.io/push/):
   POST /push/register    {"pubkey": hex64, "token": hex, "env": "production"|"development",
                           "relays": ["wss://...", ...]}   -> {"ok": true}
+                         or "pubkeys": [hex64, ...] (1 to 64) in place of "pubkey": one call
+                         for every key of a KEY, the same phone and relays -> {"ok": true, "n": count}
   POST /push/unregister  {"pubkey": hex64, "token": hex}  -> {"ok": true}
   GET  /push/pending?pubkey=hex64                         -> {"events": [event, ...]}
-  GET  /push/health                                       -> {"ok": true, ...}
+                         or ?pubkeys=hex64,hex64,... (1 to 64): every key's waiting requests in one call
+  GET  /push/health                                       -> {"ok": true, "v": 2, ...}
+
+Limits (2 Jan 2027, firmware issue #189): each route has its own count per address and
+minute, and a refused call is not counted. Before, one count served every route: a phone
+asking `pending` for 12 keys twice had used up `register`'s 20, and each refused call
+kept the count full, so a new key was never registered.
 
 Config: /etc/favilla-push/config.json (see config.example.json).
 """
@@ -50,6 +58,11 @@ PUSH_GAP_S = 1.0        # at most one push per phone per second (a trailing one 
 AGAIN_MAX = 6           # follow-up pushes per request chain (about 3 minutes of waiting for an approval)
 AGAIN_DELAY_S = 2       # after the extension asks (it has just stopped)
 AGAIN_GAP_S = 3         # at most one follow-up per phone per 3 s
+VERSION = 2             # 2: a count per route, refused calls not counted, lists of keys
+MAX_KEYS = 64           # keys in one register or pending call (a KEY has its own and one per app)
+# Calls a minute from one address, by route. A KEY with 16 apps has 17 keys, and several phones
+# can share an address.
+LIMITS = {"register": 120, "unregister": 120, "pending": 600, "calls": 240, "incall": 60, "again": 60}
 
 
 # ---------------------------------------------------------------- state ------
@@ -461,14 +474,36 @@ class Bridge:
 def make_app(bridge):
     hits = collections.defaultdict(collections.deque)
 
-    def limited(req, n=20):
+    def limited(req, route):
+        """True when this address has used up this route's minute. Each route counts for
+        itself, and a call that is refused is not counted."""
         ip = req.headers.get("X-Real-IP") or req.remote or "?"
-        q = hits[ip]
+        q = hits[(ip, route)]
         now = time.time()
         while q and q[0] < now - 60:
             q.popleft()
+        if len(q) >= LIMITS[route]:
+            bridge.stats["refused"] = bridge.stats.get("refused", 0) + 1
+            return True
         q.append(now)
-        return len(q) > n
+        if len(hits) > 20000:      # addresses that have gone quiet
+            for k in [k for k, v in hits.items() if not v or v[-1] < now - 60]:
+                del hits[k]
+        return False
+
+    def keys_of(one, many):
+        """The keys a call names: "pubkey", or a list of 1 to MAX_KEYS. None if any is bad."""
+        if many is None or many == "":
+            pks = [str(one or "").lower()]
+        else:
+            if isinstance(many, str):
+                many = many.split(",")
+            if not isinstance(many, list) or not 1 <= len(many) <= MAX_KEYS:
+                return None
+            pks = [str(k).lower() for k in many]
+        if not all(HEX64.match(k) for k in pks):
+            return None
+        return list(dict.fromkeys(pks))
 
     async def body(req):
         try:
@@ -478,28 +513,30 @@ def make_app(bridge):
             return None
 
     async def register(req):
-        if limited(req):
+        if limited(req, "register"):
             return web.json_response({"error": "slow down"}, status=429)
         b = await body(req)
         if not b:
             return web.json_response({"error": "json body needed"}, status=400)
-        pk, tok = str(b.get("pubkey", "")).lower(), str(b.get("token", "")).lower()
+        pks, tok = keys_of(b.get("pubkey"), b.get("pubkeys")), str(b.get("token", "")).lower()
         env = b.get("env", "production")
         relays = b.get("relays") or []
         voip = b.get("voip")
         if voip is not None and (not isinstance(voip, str) or not TOKEN.match(voip.lower())):
             return web.json_response({"error": "bad voip token"}, status=400)
-        if not HEX64.match(pk) or not TOKEN.match(tok) or env not in ("production", "development"):
+        if not pks or not TOKEN.match(tok) or env not in ("production", "development"):
             return web.json_response({"error": "bad pubkey, token or env"}, status=400)
         if not isinstance(relays, list) or not relays or len(relays) > MAX_RELAYS or not all(isinstance(r, str) and RELAY.match(r) for r in relays):
             return web.json_response({"error": f"relays: 1 to {MAX_RELAYS} wss:// URLs"}, status=400)
-        bridge.store.add(pk, tok, env, sorted(set(relays)), voip.lower() if voip else None)
+        for pk in pks:
+            bridge.store.add(pk, tok, env, sorted(set(relays)), voip.lower() if voip else None)
         bridge.sync()
-        log.info("registered phone %s… for %s… on %d relay(s)", tok[:8], pk[:12], len(set(relays)))
-        return web.json_response({"ok": True})
+        log.info("registered phone %s… for %s…%s on %d relay(s)", tok[:8], pks[0][:12],
+                 f" and {len(pks) - 1} more" if len(pks) > 1 else "", len(set(relays)))
+        return web.json_response({"ok": True, "n": len(pks)})
 
     async def unregister(req):
-        if limited(req):
+        if limited(req, "unregister"):
             return web.json_response({"error": "slow down"}, status=429)
         b = await body(req) or {}
         pk, tok = str(b.get("pubkey", "")).lower(), str(b.get("token", "")).lower()
@@ -508,19 +545,25 @@ def make_app(bridge):
         return web.json_response({"ok": True})
 
     async def pending(req):
-        if limited(req, 120):
+        if limited(req, "pending"):
             return web.json_response({"error": "slow down"}, status=429)
-        pk = req.query.get("pubkey", "").lower()
-        if not HEX64.match(pk):
+        pks = keys_of(req.query.get("pubkey"), req.query.get("pubkeys"))
+        if not pks:
             return web.json_response({"error": "bad pubkey"}, status=400)
-        evs = bridge.pending.get(pk)
-        bridge.handed_out(pk, evs, req.query.get("via") == "link")
-        return web.json_response({"events": evs})
+        out, have = [], set()
+        for pk in pks:
+            evs = bridge.pending.get(pk)
+            bridge.handed_out(pk, evs, req.query.get("via") == "link")
+            for e in evs:
+                if e.get("id") not in have:
+                    have.add(e.get("id"))
+                    out.append(e)
+        return web.json_response({"events": out})
 
     async def calls(req):
         """The recent call wraps for a pubkey: the phone feeds them to the client
         (they are ephemeral, so a client that wasn't connected never sees them)."""
-        if limited(req, 120):
+        if limited(req, "calls"):
             return web.json_response({"error": "slow down"}, status=429)
         pk = req.query.get("pubkey", "").lower()
         if not HEX64.match(pk):
@@ -530,7 +573,7 @@ def make_app(bridge):
 
     async def incall(req):
         """The app is in a call (or just left one): no VoIP pushes meanwhile."""
-        if limited(req):
+        if limited(req, "incall"):
             return web.json_response({"error": "slow down"}, status=429)
         b = await body(req) or {}
         pk = str(b.get("pubkey", "")).lower()
@@ -544,7 +587,7 @@ def make_app(bridge):
         return web.json_response({"ok": True})
 
     async def again(req):
-        if limited(req):
+        if limited(req, "again"):
             return web.json_response({"error": "slow down"}, status=429)
         b = await body(req) or {}
         pk, tok = str(b.get("pubkey", "")).lower(), str(b.get("token", "")).lower()
@@ -562,7 +605,7 @@ def make_app(bridge):
         return web.json_response({"ok": ok})
 
     async def health(req):
-        return web.json_response({"ok": True, "keys": len(bridge.store.reg),
+        return web.json_response({"ok": True, "v": VERSION, "keys": len(bridge.store.reg),
                                   "relays": sorted(bridge.wanted), **bridge.stats})
 
     app = web.Application(client_max_size=16 * 1024)

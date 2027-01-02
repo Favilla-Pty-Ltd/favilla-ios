@@ -1320,6 +1320,8 @@ do {
     let lines = SignIn.withRelays("", client: client, relays: ["wss://relay.nip46.com"])
     check(SignIn.forSignedInApp(answer, lines: lines) && !SignIn.forSignedInApp(relayMessage(bunkerKey, to: String(repeating: "44", count: 32)), lines: lines)
         && !SignIn.forSignedInApp(answer, lines: ""), "sign-in: a reply to an app with relays of its own is told apart")
+}
+
 // A bunker:// link from the AutoFill sheet (firmware issue #189). The same checks as the Android
 // app's BunkerLinkTest. Not run against a KEY.
 do {

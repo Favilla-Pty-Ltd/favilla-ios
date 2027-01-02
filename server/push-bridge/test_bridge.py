@@ -202,6 +202,49 @@ async def main():
 
     r = await client.post("/push/unregister", json={"pubkey": KEY, "token": TOK})
     ok(r.status == 200 and TOK not in store.reg.get(KEY, {}), "unregister")
+
+    # limits (firmware issue #189): a count for each route, a refused call not counted, lists of keys
+    r = await client.get("/push/health")
+    ok((await r.json()).get("v") == 2, "health says which version runs")
+    many = [f"{i:064x}" for i in range(1000, 1012)]
+    for _ in range(4):                         # 12 keys asked four times over: 48 calls
+        for k in many:
+            r = await client.get("/push/pending", params={"pubkey": k})
+    ok(r.status == 200, "limits: 48 pending calls in a minute are fine")
+    r = await client.post("/push/register", json={"pubkey": many[0], "token": TOK, "relays": ["wss://relay.favillakey.io"]})
+    ok(r.status == 200, "limits: pending calls do not use up register's count")
+    r = await client.post("/push/register", json={"pubkeys": many, "token": TOK, "env": "production", "relays": ["wss://relay.favillakey.io"]})
+    ok(r.status == 200 and (await r.json()).get("n") == 12 and all(TOK in store.reg.get(k, {}) for k in many), "register: twelve keys in one call")
+    r = await client.post("/push/register", json={"pubkeys": many + ["nothex"], "token": TOK, "relays": ["wss://relay.favillakey.io"]})
+    ok(r.status == 400, "register: one bad key in a list refuses the call")
+    r = await client.post("/push/register", json={"pubkeys": [], "token": TOK, "relays": ["wss://relay.favillakey.io"]})
+    ok(r.status == 400, "register: an empty list is refused")
+    r = await client.post("/push/register", json={"pubkeys": [f"{i:064x}" for i in range(2000, 2065)], "token": TOK, "relays": ["wss://relay.favillakey.io"]})
+    ok(r.status == 400, "register: more than 64 keys are refused")
+    for k in many:
+        store.reg[k][TOK]["relays"] = [url]
+    br.sync()
+    await asyncio.sleep(0.5)
+    ws = clients[-1]
+    await ws.send(json.dumps(["EVENT", "fvpush", ev(400, p=many[3])]))
+    await ws.send(json.dumps(["EVENT", "fvpush", ev(401, p=many[7])]))
+    await asyncio.sleep(0.3)
+    r = await client.get("/push/pending", params={"pubkeys": ",".join(many)})
+    ok(r.status == 200 and sorted(e["id"] for e in (await r.json())["events"]) == [f"{400:064x}", f"{401:064x}"], "pending: every key's requests in one call")
+    r = await client.get("/push/pending", params={"pubkeys": "nothex"})
+    ok(r.status == 400, "pending: a bad list is refused")
+    B.LIMITS["register"], keep = 3, B.LIMITS["register"]
+    codes = []
+    for _ in range(6):
+        r = await client.post("/push/register", json={"pubkey": many[1], "token": TOK, "relays": ["wss://relay.favillakey.io"]}, headers={"X-Real-IP": "10.9.9.9"})
+        codes.append(r.status)
+    ok(codes == [200, 200, 200, 429, 429, 429], "limits: over the count is refused: " + str(codes))
+    r = await client.get("/push/pending", params={"pubkey": many[1]}, headers={"X-Real-IP": "10.9.9.9"})
+    ok(r.status == 200, "limits: a refused register does not stop pending")
+    B.LIMITS["register"] = 4
+    r = await client.post("/push/register", json={"pubkey": many[1], "token": TOK, "relays": ["wss://relay.favillakey.io"]}, headers={"X-Real-IP": "10.9.9.9"})
+    ok(r.status == 200, "limits: the three refused calls were not counted (with room for a fourth, the fourth is taken)")
+    B.LIMITS["register"] = keep
     await client.close()
 
     for t in br.listeners.values():
